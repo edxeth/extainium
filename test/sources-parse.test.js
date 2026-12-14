@@ -287,6 +287,11 @@ test("property: a document the parser accepts after a random edit is one expat r
 // \s also matches these characters, which XML allows in text but not between
 // the parts of a tag or declaration.
 const NOT_XML_SPACE = ["\u00a0", "\u1680", "\u2000", "\u2009", "\u200a", "\u2028", "\u2029", "\u202f", "\u205f", "\u3000", "\ufeff"];
+// U+1680 and U+FEFF are NameStartChars in XML 1.0 fifth edition, which expat
+// 2.11 follows: after a real space they start a valid name there. The parser
+// still refuses them (stricter than expat); expat's verdict is compared only
+// for the other characters.
+const XML5_NAME_CHARS = new Set(["\u1680", "\ufeff"]);
 // Offsets of the whitespace between the parts of tags and declarations:
 // inside <...>, outside attribute values and comments.
 function markupSpaces(doc) {
@@ -314,8 +319,10 @@ test("property: a tag or declaration with a non-XML whitespace character between
     const spaces = markupSpaces(doc);
     const i = spaces[n % spaces.length]; // every document has one inside <gupdate ...>
     const changed = doc.slice(0, i) + ch + doc.slice(i + 1);
-    const ref = await expat(changed);
-    assert.equal(ref.ok, false, `expat accepts ${JSON.stringify(changed)}`);
+    if (!XML5_NAME_CHARS.has(ch)) {
+      const ref = await expat(changed);
+      assert.equal(ref.ok, false, `expat accepts ${JSON.stringify(changed)}`);
+    }
     assert.throws(() => parseUpdateManifest(changed), /^Error: parse update manifest: /, JSON.stringify(changed));
   }), { numRuns: 300 });
 });
