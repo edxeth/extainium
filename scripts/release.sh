@@ -37,7 +37,7 @@ export EXTAINIUM_CODEBASE="https://github.com/$repo/releases/download/$tag/extai
 npm test
 ./build.sh
 
-gh release create "$tag" --repo "$repo" --target "$head" --title "Extainium $version" \
+gh release create "$tag" --repo "$repo" --target "$head" --title "$tag" \
   --notes "Install: download extainium.crx below, then in Titanium open the extensions menu > Titanium > Options > Install from file and pick it. Installed copies update themselves from this repo's latest release." \
   dist/extainium.crx dist/extainium.zip dist/updates.xml
 echo "released $tag to https://github.com/$repo/releases/tag/$tag"
