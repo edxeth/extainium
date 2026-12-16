@@ -41,3 +41,16 @@ Phone: single column, max 720px (desktop: see Build decisions), fluid padding cl
 
 - Popup: brand row, a status circle with the headline (update count / N updates not applied yet (neutral circle) / All up to date / No tracked extensions), a last-check line, one card listing the repos with updates (48px avatar, installed → latest), an inline error box, then Check now and Open Extainium.
 - Icon: an accent-blue block with one connector knob and a white up arrow. Source `src/icons/icon.svg`; the PNGs are made with `rsvg-convert -w N -h N src/icons/icon.svg -o src/icons/icon-N.png` for N = 16, 32, 48, 128.
+
+## Chrome Web Store handoff
+
+The toolbar popup offers **Add this extension to Extainium** when the current
+tab is a Chrome Web Store listing. It opens Extensions with a canonical listing
+URL in the Add form. It does not claim compatibility before the store check.
+The user explicitly clicks Add to grant update hosts, then installs from the card.
+
+Files & settings offers an optional store-page button, with scripting and store
+host access requested only on Enable. A dynamically registered content script
+adds **Add to Extainium** to listings and follows store navigation. The worker
+validates the browser-supplied top-frame sender URL before opening the form.
+Disabling unregisters the script and releases the host; open pages need a refresh.

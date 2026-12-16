@@ -1,14 +1,15 @@
 {
   "manifest_version": 3,
   "name": "Extainium",
-  "version": "0.1.21",
+  "version": "0.1.22",
   "description": "Install and update browser extensions from GitHub releases (.crx or .zip), like Obtainium does for apps. Built for Titanium on Android.",
   "permissions": [
     "downloads",
     "storage",
     "alarms",
     "management",
-    "webRequest"
+    "webRequest",
+    "activeTab"
   ],
   "host_permissions": [
     "https://api.github.com/*",
@@ -42,5 +43,8 @@
   "options_ui": {
     "page": "options.html",
     "open_in_tab": true
-  }
+  },
+  "optional_permissions": [
+    "scripting"
+  ]
 }
