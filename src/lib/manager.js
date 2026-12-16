@@ -825,7 +825,7 @@ const promptTime = (e) => e.promptAt ?? e.at;
 
 // Unconfirmed entries in the order their prompts appeared, newest first:
 // entries whose download completed, by promptTime; then those still in flight, newest first.
-const promptOrder = (a, b) => Number(b.downloadDone) - Number(a.downloadDone) || promptTime(b) - promptTime(a) || b.at - a.at;
+const promptOrder = (a, b) => Number(b.downloadDone) - Number(a.downloadDone) || promptTime(b) - promptTime(a) || b.at - a.at || (b.sequence ?? 0) - (a.sequence ?? 0);
 
 // True while install entry e is in flight: its download may still complete.
 const inFlight = (e, now) => !e.downloadDone && (e.downloadId !== null || now - e.at < NO_DOWNLOAD_ID_MS);
@@ -864,6 +864,9 @@ async function handOff(crx, { repoKey: key, extensionId, manifest, installed, cl
   const fromVersion = exts.has(extensionId) ? exts.get(extensionId).version : null;
   const conflict = await withStateLock(async () => {
     const at = Date.now();
+    // A clock tick can contain several prompts. A persisted sequence breaks
+    // timestamp ties without depending on random UUIDs or object iteration.
+    const sequence = (await listInstalls()).reduce((max, e) => Math.max(max, e.sequence ?? 0), 0) + 1;
     if (claim) {
       const changed = await claimLocked(claim, extensionId, exts);
       if (changed) return changed;
@@ -872,7 +875,7 @@ async function handOff(crx, { repoKey: key, extensionId, manifest, installed, cl
     await putInstall({
       token, repoKey: key, extensionId, version: manifest.version, installed, crxHash, fromVersion,
       signedWith: claim && claim.keyPkcs8 ? claim.key : null,
-      downloadId: null, downloadDone: false, promptAt: null, at, confirmedAt: null, fileGone: false, removeError: null,
+      downloadId: null, downloadDone: false, promptAt: null, at, sequence, confirmedAt: null, fileGone: false, removeError: null,
     });
     return null;
   });
