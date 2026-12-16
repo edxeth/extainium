@@ -241,8 +241,9 @@ export function parseUpdateManifest(text) {
   return { apps };
 }
 
-const VERSION_RE = /^(0|[1-9]\d{0,4})(\.(0|[1-9]\d{0,4})){0,3}$/;
-// True for a Chromium extension version: 1-4 dot-separated integers 0-65535 without leading zeros.
+const VERSION_RE = /^\d{1,5}(\.\d{1,5}){0,3}$/;
+// Store feeds and signed legacy packages can contain leading zeros (e.g. 1.03).
+// Preserve their spelling for package matching; retain 1-4 components, each 0-65535.
 export const isExtensionVersion = (v) => typeof v === "string" && VERSION_RE.test(v) && v.split(".").every((p) => Number(p) <= 65535);
 
 // The outcome of one app of an update manifest:

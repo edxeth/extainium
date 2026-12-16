@@ -388,3 +388,13 @@ test("the update-URL check appends x=id&v&uc and keeps the URL's own query as wr
   assert.equal(updateUrlCheckUrl("https://gitflic.ru/u.xml?ref=a%20b&p=1#frag", id, "0.0.0.0"), `https://gitflic.ru/u.xml?ref=a%20b&p=1&x=id%3D${id}%26v%3D0.0.0.0%26uc`);
   assert.equal(new URL(updateUrlCheckUrl("https://h/u.xml?", id, "1.0")).searchParams.get("x"), `id=${id}&v=1.0&uc`);
 });
+
+// Google serves this legacy spelling in both its signed CRX and update feed.
+test("Kill the Referrer's real store response accepts and preserves version 1.03", () => {
+  const app = parseUpdateManifest(fixtureText("kill-referrer-update.xml")).apps[0];
+  assert.equal(app.appid, "bbanejjnomfdapclboglpaldknagccia");
+  const result = readUpdatecheck(app, { needHashAndSize: true });
+  assert.equal(result.latest.version, "1.03");
+  assert.equal(result.latest.size, 511630);
+  assert.equal(result.latest.hash, "5622efc3376e6665cc501d9a0c32c2cfb8e548005832dc6b9bb8d3c99e519200");
+});
