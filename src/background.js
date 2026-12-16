@@ -88,3 +88,14 @@ chrome.runtime.onInstalled.addListener(discovery);
 chrome.runtime.onStartup.addListener(discovery);
 chrome.permissions.onAdded.addListener(discovery);
 chrome.permissions.onRemoved.addListener(discovery);
+
+// The worker is the sole badge writer; popup and worker must share one queue.
+chrome.runtime.onMessage.addListener((msg, sender, respond) => {
+  if (msg?.type !== "refresh-store-badge") return;
+  if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL("popup.html") || !Number.isInteger(msg.tabId)) {
+    respond({ error: "Only the popup can request a badge refresh." });
+    return;
+  }
+  refreshStoreTab(msg.tabId).then(() => respond({ ok: true }));
+  return true;
+});

@@ -32,6 +32,9 @@ export function fakeChrome({ extensions = [], hooks = {} } = {}) {
     cancelled: [],
     uninstalled: [],
     badge: "",
+    tabBadges: new Map(),
+    tabTitles: new Map(),
+    tabs: new Map(),
     alarms: new Map(), // name -> info of the last chrome.alarms.create
     hooks,
     nextDownloadId: 1,
@@ -112,6 +115,7 @@ export function fakeChrome({ extensions = [], hooks = {} } = {}) {
     },
     runtime: {
       get id() { return env.runtimeId; },
+      getURL: (path) => `chrome-extension://${env.runtimeId}/${path}`,
       getManifest: () => ({ manifest_version: 3, name: "Extainium", version: env.manifestVersion, host_permissions: [...REQUIRED_HOSTS] }),
       getPlatformInfo: async () => ({ os: env.platformOs, arch: "arm64" }),
     },
@@ -124,9 +128,21 @@ export function fakeChrome({ extensions = [], hooks = {} } = {}) {
         dispatch: (details) => { for (const l of [...env.redirectListeners]) l(details); },
       },
     },
+    tabs: {
+      query: async () => [...env.tabs.values()].map(clone),
+      get: async (id) => {
+        if (!env.tabs.has(id)) throw new Error("No tab");
+        return clone(env.tabs.get(id));
+      },
+    },
     action: {
       setBadgeBackgroundColor: async () => {},
-      setBadgeText: async ({ text }) => { env.badge = text; },
+      setBadgeText: async ({ tabId, text }) => {
+        if (tabId === undefined) env.badge = text;
+        else if (text === null) env.tabBadges.delete(tabId);
+        else env.tabBadges.set(tabId, text);
+      },
+      setTitle: async ({ tabId, title }) => { env.tabTitles.set(tabId, title); },
     },
     alarms: {
       create: async (name, info) => { env.alarms.set(name, info); },

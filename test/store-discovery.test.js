@@ -1,45 +1,52 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { fakeChrome } from "./helpers/fake-chrome.js";
 import { refreshStoreTab, refreshStoreTabs } from "../src/store-discovery.js";
 const listing = "https://chromewebstore.google.com/detail/bdiifdefkgmcblbcghdlonllpjhhjgof";
 
-test("a store tab gets a discovery badge; other tabs inherit the update count", async () => {
-  let url = listing;
-  const badges = new Map(); const titles = new Map();
-  const globalCount = "3";
-  globalThis.chrome = {
-    tabs: { get: async (id) => ({ id, url }), query: async () => [{ id: 7 }] },
-    action: {
-      setBadgeText: async ({ tabId, text }) => { assert.equal(tabId, 7); badges.set(tabId, text === null ? globalCount : text); },
-      setTitle: async ({ tabId, title }) => titles.set(tabId, title),
-    },
-  };
+test("store and ordinary tabs get distinct badges; leaving restores the live global count", async () => {
+  const env = fakeChrome();
+  env.badge = "3";
+  env.tabs.set(7, { id: 7, url: listing });
+  env.tabs.set(8, { id: 8, url: "https://example.test" });
   await refreshStoreTabs();
-  assert.equal(badges.get(7), "+");
-  assert.match(titles.get(7), /Add this extension/);
-  url = "https://example.test";
+  assert.equal(env.tabBadges.get(7), "+");
+  assert.match(env.tabTitles.get(7), /Add this extension/);
+  assert.equal(env.tabBadges.get(8), undefined);
+  assert.equal(env.tabTitles.get(8), "Extainium");
+  env.tabs.set(7, { id: 7, url: "https://example.test" });
   await refreshStoreTab(7);
-  assert.equal(badges.get(7), "3");
-  assert.equal(titles.get(7), "Extainium");
-  url = undefined; // revoked host grant
+  assert.equal(env.tabBadges.get(7), undefined);
+  env.badge = "4";
+  assert.equal(env.tabBadges.get(7) ?? env.badge, "4");
+  env.tabs.set(7, { id: 7 }); // no URL after host access is revoked
   await refreshStoreTab(7);
-  assert.equal(badges.get(7), "3");
-  chrome.tabs.get = async () => { throw new Error("No tab"); };
+  assert.equal(env.tabBadges.get(7), undefined);
+  env.tabs.delete(7);
   await assert.doesNotReject(refreshStoreTab(7));
 });
 
-test("queued navigation reads the latest URL rather than a stale event payload", async () => {
-  let release; let calls = 0; let url = listing;
-  const badges = [];
-  globalThis.chrome = {
-    tabs: { get: async () => { if (++calls === 1) await new Promise((r) => { release = r; }); return { url }; } },
-    action: { setBadgeText: async ({ text }) => badges.push(text), setTitle: async () => {} },
+test("navigation refreshes serialize even when tabs.get returns an old URL", async () => {
+  const env = fakeChrome();
+  env.tabs.set(7, { id: 7, url: listing });
+  const get = chrome.tabs.get;
+  let release; let calls = 0; let active = 0; let maxActive = 0;
+  chrome.tabs.get = async (id) => {
+    ++calls; ++active; maxActive = Math.max(maxActive, active);
+    const snapshot = await get(id);
+    if (calls === 1) await new Promise((r) => { release = r; });
+    --active;
+    return snapshot;
   };
-  const first = refreshStoreTab(8);
+  const first = refreshStoreTab(7);
   await new Promise((r) => setImmediate(r));
-  url = "https://example.test";
-  const second = refreshStoreTab(8);
+  env.tabs.set(7, { id: 7, url: "https://example.test" });
+  const second = refreshStoreTab(7);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(calls, 1, "the second lookup waits for the first task");
   release();
   await Promise.all([first, second]);
-  assert.deepEqual(badges, [null, null]);
+  assert.equal(maxActive, 1);
+  assert.equal(env.tabBadges.get(7), undefined, "the newer navigation wins");
+  assert.equal(env.tabTitles.get(7), "Extainium");
 });
