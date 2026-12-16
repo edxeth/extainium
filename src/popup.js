@@ -1,3 +1,4 @@
+import { refreshStoreTab } from "./store-discovery.js";
 import { storeListing, storeOptionsUrl } from "./web-store.js";
 import { trackedView } from "./lib/manager.js";
 import { friendly } from "./friendly.js";
@@ -127,6 +128,7 @@ render();
 
 // activeTab grants access only when the user opens this popup.
 chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
+  if (tab?.id !== undefined) refreshStoreTab(tab.id);
   const listing = storeListing(tab?.url);
   if (!listing) return;
   $("addCurrentStore").hidden = false;

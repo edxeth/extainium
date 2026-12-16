@@ -1,3 +1,4 @@
+import { refreshStoreTab, refreshStoreTabs } from "./store-discovery.js";
 import { storeListing, storeOptionsUrl, storeButtonEnabled, syncStoreButton } from "./web-store.js";
 import {
   SWEEP_ALARM, checkAll, confirmOwnInstall, handleExtensionInstalled, reconcileInstalls, refreshBadge, releaseUnusedOrigins,
@@ -75,3 +76,15 @@ const syncButton = step("register store button", syncStoreButton);
 chrome.permissions.onRemoved.addListener(syncButton);
 chrome.runtime.onInstalled.addListener(syncButton);
 chrome.runtime.onStartup.addListener(syncButton);
+
+// Host access is optional: store URLs become visible after enabling the store
+// integration. activeTab also lets the popup detect the page on a user click.
+chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (change.url !== undefined || change.status) refreshStoreTab(tabId);
+});
+chrome.tabs.onActivated.addListener(({ tabId }) => refreshStoreTab(tabId));
+const discovery = step("refresh store badges", refreshStoreTabs);
+chrome.runtime.onInstalled.addListener(discovery);
+chrome.runtime.onStartup.addListener(discovery);
+chrome.permissions.onAdded.addListener(discovery);
+chrome.permissions.onRemoved.addListener(discovery);

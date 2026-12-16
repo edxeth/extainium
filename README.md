@@ -230,3 +230,7 @@ Extainium is a fork of the
 [Titanium extension](https://github.com/jqssun/android-titanium-extension) by
 jqssun, whose CRX3 packer and zip handling it builds on. GPL-2.0, see
 [LICENSE](LICENSE).
+
+Store listings show a **+** toolbar badge when store access is enabled. Other
+pages keep the update-count badge. A **+** identifies a listing; availability
+and browser compatibility are checked when adding it.

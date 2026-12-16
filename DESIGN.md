@@ -61,3 +61,10 @@ existing update-URL flow. The real Edge XML's schema namespace declarations
 are accepted only on the root with their exact standard namespace values.
 Microsoft's HTTP `.f` delivery URLs are mapped to its HTTPS `.sf` endpoint;
 other HTTP URLs remain rejected. The package hash and signed ID are checked.
+
+## Store discovery badge
+
+A supported listing gets a tab-specific `+` badge and an Add tooltip. Navigation
+away clears the override with `text: null`, restoring the global update count.
+Reading store URLs uses existing optional host grants, or activeTab when the
+user opens the popup; no browsing permission is added. Closed tabs are benign.
