@@ -12,3 +12,9 @@ Fetched with curl on 2026-11-24 (anonymous, no cookies), saved unchanged:
   `https://edge.microsoft.com/extensionwebstorebase/v1/crx` with
   `response=updatecheck&prod=edgecrx&acceptformat=crx3&prodversion=158.0.0.0`
   and the ID/version in `x`. The signed delivery URL is an expiring fixture.
+
+- `kill-referrer-update.xml`: Chrome Web Store response for
+  `bbanejjnomfdapclboglpaldknagccia`, retrieved 2026-12-16 from
+  `https://clients2.google.com/service/update2/crx` with response=updatecheck,
+  acceptformat=crx3, prodversion=158.0.0.0 and x=id/version/uc. Both its feed
+  and verified signed CRX manifest spell the version `1.03`.

@@ -405,3 +405,13 @@ test("real Edge XML parses and upgrades only its known delivery host to HTTPS", 
   }
   assert.throws(() => readUpdatecheck(edgeUpdatecheck(app, "https://other.test/update.xml")), /not an https URL/);
 });
+
+// Google serves this legacy spelling in both its signed CRX and update feed.
+test("Kill the Referrer's real store response accepts and preserves version 1.03", () => {
+  const app = parseUpdateManifest(fixtureText("kill-referrer-update.xml")).apps[0];
+  assert.equal(app.appid, "bbanejjnomfdapclboglpaldknagccia");
+  const result = readUpdatecheck(app, { needHashAndSize: true });
+  assert.equal(result.latest.version, "1.03");
+  assert.equal(result.latest.size, 511630);
+  assert.equal(result.latest.hash, "5622efc3376e6665cc501d9a0c32c2cfb8e548005832dc6b9bb8d3c99e519200");
+});
