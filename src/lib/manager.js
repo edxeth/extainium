@@ -1550,6 +1550,11 @@ function patternCovers(p, o) {
 export async function releaseUnusedOrigins() {
   const required = new Set(chrome.runtime.getManifest().host_permissions || []);
   const needed = (await listRepos()).flatMap(neededOrigins);
+  // The optional store-page button owns its host grant independently of records.
+  if (chrome.scripting && await chrome.permissions.contains({ permissions: ["scripting"] })) {
+    const scripts = await chrome.scripting.getRegisteredContentScripts({ ids: ["extainium-web-store"] });
+    if (scripts.length) needed.push("https://chromewebstore.google.com/*");
+  }
   const { origins = [] } = await chrome.permissions.getAll();
   const unused = origins.filter((p) => !required.has(p) && !needed.some((o) => patternCovers(p, o)));
   if (unused.length) await chrome.permissions.remove({ origins: unused });

@@ -1,3 +1,4 @@
+import { STORE_ORIGIN, storeListing, storeButtonEnabled, syncStoreButton } from "./web-store.js";
 import {
   addRepo, checkAll, checkRepo, chooseAsset, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
   handOffState, importBackup, installFile, installRelease, installedOverview, linkInstalledToGithub, refreshBadge,
@@ -1164,3 +1165,30 @@ Promise.resolve(environment()).then((e) => {
   document.body.dataset.platform = e.platform;
   render();
 });
+
+// The listing only fills the form; Add retains the existing permission and
+// verification flow, and installation still requires the browser's approval.
+const storeInput = storeListing(new URLSearchParams(location.search).get("store"));
+if (storeInput) {
+  $("addInput").value = storeInput;
+  $("addInput").focus();
+  history.replaceState(null, "", location.pathname);
+}
+async function renderStoreButton() {
+  $("storeButton").textContent = await storeButtonEnabled() ? "Disable store button" : "Enable store button";
+}
+$("storeButton").addEventListener("click", () => {
+  const disabling = $("storeButton").textContent === "Disable store button";
+  // Request in the click gesture, before awaiting anything.
+  const request = disabling ? null : chrome.permissions.request({ permissions: ["scripting"], origins: [STORE_ORIGIN] });
+  act($("storeButton"), async () => {
+    if (disabling) {
+      await chrome.scripting.unregisterContentScripts({ ids: ["extainium-web-store"] });
+      await chrome.permissions.remove({ origins: [STORE_ORIGIN] });
+    } else if (!await request) return "Store button permission was declined.";
+    await syncStoreButton();
+    await renderStoreButton();
+    return disabling ? "Store button disabled. Refresh open store pages." : "Store button enabled. Refresh open store pages.";
+  }, "storeStatus");
+});
+renderStoreButton().catch((e) => say("storeStatus", e.message));

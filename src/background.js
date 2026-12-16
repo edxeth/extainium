@@ -1,3 +1,4 @@
+import { storeListing, storeOptionsUrl, storeButtonEnabled, syncStoreButton } from "./web-store.js";
 import {
   SWEEP_ALARM, checkAll, confirmOwnInstall, handleExtensionInstalled, reconcileInstalls, refreshBadge, releaseUnusedOrigins,
   sweepDownloads, trackSelf,
@@ -57,3 +58,20 @@ chrome.management.onInstalled.addListener((info) => {
   handleExtensionInstalled(info).catch((e) => console.error("[Extainium] confirm install:", e));
 });
 chrome.management.onUninstalled.addListener(() => refreshBadge());
+
+// Trust the browser-supplied sender URL, never a URL provided by page content.
+chrome.runtime.onMessage.addListener((msg, sender, respond) => {
+  if (msg?.type !== "open-store-listing") return;
+  const listing = sender.id === chrome.runtime.id && sender.frameId === 0 && storeListing(sender.url);
+  if (!listing) { respond({ error: "Not a Chrome Web Store listing." }); return; }
+  storeButtonEnabled().then(async (enabled) => {
+    if (!enabled) throw new Error("Enable the store button in Extainium settings first.");
+    await chrome.tabs.create({ url: storeOptionsUrl(listing) });
+    respond({ ok: true });
+  }).catch((e) => respond({ error: e.message }));
+  return true;
+});
+const syncButton = step("register store button", syncStoreButton);
+chrome.permissions.onRemoved.addListener(syncButton);
+chrome.runtime.onInstalled.addListener(syncButton);
+chrome.runtime.onStartup.addListener(syncButton);

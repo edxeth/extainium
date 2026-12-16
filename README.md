@@ -11,6 +11,21 @@ Runs in [Titanium Browser for Android](https://github.com/jqssun/android-titaniu
 where it replaces [Chromium Web Store](https://github.com/NeverDecaf/chromium-web-store):
 ungoogled-chromium updates no extension by itself.
 
+## Install from a Chrome Web Store page
+
+On an extension listing, click the Extainium toolbar icon and choose **Add this
+extension to Extainium**. Extainium opens with that listing filled in: click
+**Add**, then use the card's install action. Downloads and signatures use the
+same checks as a store link pasted by hand. This detects a listing URL, not
+whether Google currently offers a compatible build; Extainium checks that on Add.
+
+For a button directly on listings, open **Files & settings > Chrome Web Store
+button > Enable store button**, allow access, then refresh the store page.
+**Add to Extainium** opens the same flow. This optional integration is intended
+for ungoogled-chromium; browsers that restrict scripts on their extension store
+may block it. The toolbar action remains available without store-page access.
+Disable the button in settings and refresh open pages to remove it.
+
 ## Install
 
 ### Titanium (Android)

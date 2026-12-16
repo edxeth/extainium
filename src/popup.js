@@ -1,3 +1,4 @@
+import { storeListing, storeOptionsUrl } from "./web-store.js";
 import { trackedView } from "./lib/manager.js";
 import { friendly } from "./friendly.js";
 import { checkLine, plural, popupSummary } from "./ui-logic.js";
@@ -123,3 +124,16 @@ $("open").addEventListener("click", () => chrome.runtime.openOptionsPage());
 
 startTheme({ observe: false });
 render();
+
+// activeTab grants access only when the user opens this popup.
+chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
+  const listing = storeListing(tab?.url);
+  if (!listing) return;
+  $("addCurrentStore").hidden = false;
+  $("addCurrentStore").addEventListener("click", async () => {
+    try {
+      await chrome.tabs.create({ url: storeOptionsUrl(listing) });
+      window.close();
+    } catch (e) { showErrors([e.message]); }
+  });
+}).catch(() => {}); // Some mobile browsers do not expose activeTab here.
