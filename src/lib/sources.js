@@ -11,6 +11,32 @@
 import { parseRepo } from "./releases.js";
 import { readEntry } from "./zip.js";
 
+export const EDGE_UPDATE_URL = "https://edge.microsoft.com/extensionwebstorebase/v1/crx?response=updatecheck&prod=edgecrx&acceptformat=crx3";
+export const EDGE_STORE_ORIGIN = "https://microsoftedge.microsoft.com/*";
+
+export function edgeListingId(raw) {
+  try {
+    const url = new URL(raw);
+    if (url.origin !== "https://microsoftedge.microsoft.com") return null;
+    return /^\/addons\/detail\/(?:[^/]+\/)?([a-p]{32})\/?$/i.exec(url.pathname)?.[1].toLowerCase() || null;
+  } catch { return null; }
+}
+
+// Edge sometimes announces an HTTP delivery URL over its HTTPS update service.
+// Upgrade only Microsoft's known delivery hosts; all fetches remain HTTPS and
+// the normal CRX signature, ID, version and announced SHA-256 checks still apply.
+export function edgeUpdatecheck(app, updateUrl) {
+  if (updateUrl !== EDGE_UPDATE_URL || !app.updatecheck?.codebase) return app;
+  const url = new URL(app.updatecheck.codebase);
+  if (url.protocol === "http:" && !url.username && !url.password && !url.port
+      && /^msedgeextensions\.(?:f|sf)\.tlu\.dl\.delivery\.mp\.microsoft\.com$/.test(url.hostname)) {
+    url.protocol = "https:";
+    url.hostname = url.hostname.replace("msedgeextensions.f.", "msedgeextensions.sf.");
+    return { ...app, updatecheck: { ...app.updatecheck, codebase: url.href } };
+  }
+  return app;
+}
+
 export const CWS_UPDATE_URL = "https://clients2.google.com/service/update2/crx";
 // Hosts of the CWS update check and of the CRX downloads it points to
 // (codebase https://clients2.googleusercontent.com/crx/blobs/...).
@@ -44,6 +70,8 @@ function cwsLinkId(url, raw) {
 // input, parseRepo's "parse repo: ..." for everything else.
 export function parseSourceInput(text) {
   const raw = String(text).trim();
+  const edgeId = edgeListingId(raw);
+  if (edgeId) return { source: "updateUrl", id: edgeId, updateUrl: EDGE_UPDATE_URL };
   if (/^[a-p]{32}$/i.test(raw)) return { source: "cws", id: raw.toLowerCase() };
   if (/^[a-z]{32}$/i.test(raw)) throw new Error(`parse source: "${raw}" is not an extension ID: an ID has 32 letters a-p`);
   let url = null;
@@ -205,6 +233,9 @@ export function parseUpdateManifest(text) {
         throw fail(`unexpected element <${name}> inside <${parent.name}> at offset ${pos}`);
       }
       for (const n of Object.keys(attrs)) {
+        // Edge declares these standard, unused schema namespaces on its root.
+        if (!parent && ((n === "xmlns:xsi" && attrs[n] === "http://www.w3.org/2001/XMLSchema-instance")
+            || (n === "xmlns:xsd" && attrs[n] === "http://www.w3.org/2001/XMLSchema"))) continue;
         if (n.includes(":") || (n === "xmlns" && parent)) throw fail(`unsupported attribute ${n} on <${name}> at offset ${pos}`);
       }
       const el = { name, attrs, children: [] };

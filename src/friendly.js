@@ -4,7 +4,7 @@
 
 const hostOf = (origin) => origin.replace(/^[a-z]+:\/\//, "").replace(/\/\*?$/, "");
 // The store's hosts read as "the Chrome Web Store"; another update server by its host name.
-const serverName = (host) => (/(?:^|\.)(?:google\.com|googleusercontent\.com)$/.test(host) ? "the Chrome Web Store" : host);
+const serverName = (host) => host === "edge.microsoft.com" ? "Microsoft Edge Add-ons" : (/(?:^|\.)(?:google\.com|googleusercontent\.com)$/.test(host) ? "the Chrome Web Store" : host);
 // serverName at the start of a sentence.
 const ServerName = (host) => serverName(host).replace(/^the /, "The ");
 

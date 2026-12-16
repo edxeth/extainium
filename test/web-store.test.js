@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { storeListing, storeOptionsUrl, syncStoreButton, STORE_ORIGIN } from "../src/web-store.js";
+import { storeListing, storeOptionsUrl, syncStoreButton, STORE_ORIGINS } from "../src/web-store.js";
 
 const id = "bdiifdefkgmcblbcghdlonllpjhhjgof";
 test("store handoff accepts listings and strips page-controlled parameters", () => {
@@ -36,7 +36,7 @@ test("optional script registration follows permission and survives repeated sync
   allowed = true;
   await syncStoreButton();
   await syncStoreButton();
-  assert.deepEqual(scripts[0].matches, [STORE_ORIGIN]);
+  assert.deepEqual(scripts[0].matches, STORE_ORIGINS);
   assert.deepEqual(scripts[0].js, ["web-store-content.js"]);
   allowed = false;
   await syncStoreButton();
@@ -71,4 +71,10 @@ test("page button follows store navigation and hands off without a page-controll
   refresh();
   assert.equal(button.isConnected, true);
   assert.equal(button.textContent, "Add to Extainium");
+});
+
+test("Edge listings hand off their Edge ID, never a Chrome store ID", () => {
+  assert.equal(storeListing(`https://microsoftedge.microsoft.com/addons/detail/example/${id}?hl=en`), `https://microsoftedge.microsoft.com/addons/detail/${id}`);
+  assert.equal(storeListing(`https://microsoftedge.microsoft.com.evil.test/addons/detail/${id}`), null);
+  assert.equal(storeListing("https://microsoftedge.microsoft.com/addons/"), null);
 });

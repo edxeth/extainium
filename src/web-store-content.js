@@ -19,7 +19,9 @@
   let previous;
   const refresh = () => {
     const url = new URL(location.href);
-    const listing = url.origin === "https://chromewebstore.google.com"
+    const edge = url.origin === "https://microsoftedge.microsoft.com"
+      && /^\/addons\/detail\/(?:[^/]+\/)?[a-p]{32}\/?$/.test(url.pathname);
+    const listing = edge || url.origin === "https://chromewebstore.google.com"
       && /^\/detail\/(?:[^/]+\/)?[a-p]{32}\/?$/.test(url.pathname);
     if (previous !== url.href) button.textContent = "Add to Extainium";
     previous = url.href;

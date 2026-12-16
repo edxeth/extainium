@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import { extensionIdFromSpki, packCrx3 } from "../src/lib/crx.js";
 import * as manager from "../src/lib/manager.js";
 import { newRecord, newSourceRecord } from "../src/lib/store.js";
-import { CWS_ORIGINS } from "../src/lib/sources.js";
+import { CWS_ORIGINS, EDGE_UPDATE_URL } from "../src/lib/sources.js";
 import { updatesXml } from "../scripts/release-files.js";
 import { fakeChrome, fakeGithub } from "./helpers/fake-chrome.js";
 import {
@@ -763,4 +763,23 @@ test("removing the last record that needs an optional host gives that permission
   assert.ok(!env.granted.has("https://*/*"), "the broad grant is given back when nothing needs it");
   const required = JSON.parse(readFileSync(new URL("../src/manifest.json", import.meta.url), "utf8")).host_permissions;
   for (const o of required) assert.ok(env.granted.has(o), `required ${o} is never removed`);
+});
+
+test("an Edge listing adds an update-server record and installs its signed CRX", async () => {
+  const env = profile();
+  env.granted.add("https://edge.microsoft.com/*");
+  env.granted.add("https://example.org/*");
+  fakeGithub([]);
+  fakeUpdateServers({ files: {
+    [EDGE_UPDATE_URL]: updatesXml({ appid: RSA_ID, version: "1.0", codebase: "https://example.org/edge.crx" }),
+    "https://example.org/edge.crx": RSA_CRX,
+  } });
+  const key = await addRepo(`https://microsoftedge.microsoft.com/addons/detail/example/${RSA_ID}`);
+  assert.equal(key, `url:${RSA_ID}`);
+  const [view] = await trackedView();
+  assert.equal(view.sourceLabel, "Microsoft Edge Add-ons");
+  assert.equal(view.sourceUrl, `https://microsoftedge.microsoft.com/addons/detail/${RSA_ID}`);
+  assert.equal(view.canInstall, true);
+  await installRelease(key);
+  assert.deepEqual(env.handedOff, [RSA_CRX]);
 });
