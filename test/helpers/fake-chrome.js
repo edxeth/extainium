@@ -35,6 +35,7 @@ export function fakeChrome({ extensions = [], hooks = {} } = {}) {
     tabBadges: new Map(),
     tabTitles: new Map(),
     tabs: new Map(),
+    currentWindowId: 1,
     alarms: new Map(), // name -> info of the last chrome.alarms.create
     hooks,
     nextDownloadId: 1,
@@ -129,7 +130,9 @@ export function fakeChrome({ extensions = [], hooks = {} } = {}) {
       },
     },
     tabs: {
-      query: async () => [...env.tabs.values()].map(clone),
+      query: async (query = {}) => [...env.tabs.values()].filter((tab) =>
+        Object.entries(query).every(([key, value]) => key === "currentWindow"
+          ? (tab.windowId === env.currentWindowId) === value : tab[key] === value)).map(clone),
       get: async (id) => {
         if (!env.tabs.has(id)) throw new Error("No tab");
         return clone(env.tabs.get(id));

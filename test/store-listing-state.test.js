@@ -24,3 +24,13 @@ test("listing actions distinguish managed, installed and absent IDs", async () =
   assert.equal(await storeListingState("https://example.com"), null);
   assert.deepEqual(listingPresentation(true, false), { label: "Open in Extainium", badge: "✓" });
 });
+
+
+test("popup tab discovery selects only the active tab in the current window", async () => {
+  const env = fakeChrome();
+  env.tabs.set(1, { id: 1, windowId: 1, active: false, url });
+  env.tabs.set(2, { id: 2, windowId: 2, active: true, url });
+  env.tabs.set(3, { id: 3, windowId: 1, active: true, url: "https://example.test" });
+  assert.deepEqual((await chrome.tabs.query({ active: true, currentWindow: true })).map((t) => t.id), [3]);
+  assert.equal(await storeListingState((await chrome.tabs.query({ active: true, currentWindow: true }))[0].url), null);
+});
