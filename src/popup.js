@@ -1,4 +1,4 @@
-import { storeListing, storeOptionsUrl } from "./web-store.js";
+import { storeListingState, storeTargetUrl } from "./store-listing-state.js";
 import { trackedView } from "./lib/manager.js";
 import { friendly } from "./friendly.js";
 import { checkLine, plural, popupSummary } from "./ui-logic.js";
@@ -126,14 +126,15 @@ startTheme({ observe: false });
 render();
 
 // activeTab grants access only when the user opens this popup.
-chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
+chrome.tabs.query({ active: true, currentWindow: true }).then(async ([tab]) => {
   if (tab?.id !== undefined) chrome.runtime.sendMessage({ type: "refresh-store-badge", tabId: tab.id }).catch(() => {});
-  const listing = storeListing(tab?.url);
-  if (!listing) return;
+  const state = await storeListingState(tab?.url);
+  if (!state) return;
   $("addCurrentStore").hidden = false;
+  $("addCurrentStore").textContent = state.label;
   $("addCurrentStore").addEventListener("click", async () => {
     try {
-      await chrome.tabs.create({ url: storeOptionsUrl(listing) });
+      await chrome.tabs.create({ url: storeTargetUrl(state) });
       window.close();
     } catch (e) { showErrors([e.message]); }
   });

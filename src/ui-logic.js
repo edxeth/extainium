@@ -106,3 +106,10 @@ export function fileInstallStatus(state, watch, extVersion) {
   if (extVersion === watch.version && watch.fromVersion !== watch.version) return { kind: "added", text: `${what} added.` };
   return { kind: "ended", text: `The browser has not reported ${what} as applied, and Extainium no longer follows it. If you still want it, install again.` };
 }
+
+// A store link may refer to a GitHub-managed ID as well as a store record.
+export function listingPresentation(managed, installed) {
+  return managed
+    ? { label: "Open in Extainium", badge: "✓" }
+    : { label: installed ? "Track this extension" : "Add to Extainium", badge: "+" };
+}

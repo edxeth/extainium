@@ -68,3 +68,10 @@ A supported listing gets a tab-specific `+` badge and an Add tooltip. Navigation
 away clears the override with `text: null`, restoring the global update count.
 Reading store URLs uses existing optional host grants, or activeTab when the
 user opens the popup; no browsing permission is added. Closed tabs are benign.
+
+## Managed store listings
+
+The popup, page button and badge resolve listing IDs across all tracked sources.
+Managed listings show Open in Extainium and a checkmark, and open the existing
+card. Installed but untracked listings offer Track this extension. Page scripts
+receive only a label; the worker uses the sender URL for both lookup and action.

@@ -1192,3 +1192,10 @@ $("storeButton").addEventListener("click", () => {
   }, "storeStatus");
 });
 renderStoreButton().catch((e) => say("storeStatus", e.message));
+
+const trackedParam = new URLSearchParams(location.search).get("tracked");
+if (trackedParam) {
+  await render();
+  showCard(trackedParam);
+  history.replaceState(null, "", location.pathname);
+}

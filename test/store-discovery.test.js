@@ -11,7 +11,7 @@ test("store and ordinary tabs get distinct badges; leaving restores the live glo
   env.tabs.set(8, { id: 8, url: "https://example.test" });
   await refreshStoreTabs();
   assert.equal(env.tabBadges.get(7), "+");
-  assert.match(env.tabTitles.get(7), /Add this extension/);
+  assert.match(env.tabTitles.get(7), /Add to Extainium/);
   assert.equal(env.tabBadges.get(8), undefined);
   assert.equal(env.tabTitles.get(8), "Extainium");
   env.tabs.set(7, { id: 7, url: "https://example.test" });
