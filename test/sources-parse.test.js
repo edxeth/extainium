@@ -10,7 +10,7 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import fc from "fast-check";
 import {
-  CWS_MAX_URL_LENGTH, cwsCheckBatches, parseSourceInput, parseUpdateManifest, readUpdatecheck, updateUrlCheckUrl,
+  EDGE_UPDATE_URL, edgeUpdatecheck, CWS_MAX_URL_LENGTH, cwsCheckBatches, parseSourceInput, parseUpdateManifest, readUpdatecheck, updateUrlCheckUrl,
 } from "../src/lib/sources.js";
 import { fixtureText } from "./helpers/fake-update.js";
 
@@ -387,4 +387,21 @@ test("the update-URL check appends x=id&v&uc and keeps the URL's own query as wr
     `https://cdn.jsdelivr.net/gh/gorhill/uBlock@master/dist/chromium/update.xml?x=id%3D${id}%26v%3D1.76.0%26uc`);
   assert.equal(updateUrlCheckUrl("https://gitflic.ru/u.xml?ref=a%20b&p=1#frag", id, "0.0.0.0"), `https://gitflic.ru/u.xml?ref=a%20b&p=1&x=id%3D${id}%26v%3D0.0.0.0%26uc`);
   assert.equal(new URL(updateUrlCheckUrl("https://h/u.xml?", id, "1.0")).searchParams.get("x"), `id=${id}&v=1.0&uc`);
+});
+
+test("Edge store links use Microsoft's update service; bare IDs remain Chrome", () => {
+  assert.deepEqual(parseSourceInput(`https://microsoftedge.microsoft.com/addons/detail/example/${DR}?hl=en`), { source: "updateUrl", id: DR, updateUrl: EDGE_UPDATE_URL });
+  assert.deepEqual(parseSourceInput(DR), { source: "cws", id: DR });
+});
+
+test("real Edge XML parses and upgrades only its known delivery host to HTTPS", () => {
+  const app = parseUpdateManifest(fixtureText("edge-update.xml")).apps[0];
+  const update = readUpdatecheck(edgeUpdatecheck(app, EDGE_UPDATE_URL));
+  assert.equal(new URL(update.latest.codebase).origin, "https://msedgeextensions.sf.tlu.dl.delivery.mp.microsoft.com");
+  assert.equal(update.latest.hash, "38353dffc3423370fea80ce613090704cbbde041ebcc6c4a68d600382839dc15");
+  for (const codebase of ["http://evil.test/x.crx", "http://msedgeextensions.f.tlu.dl.delivery.mp.microsoft.com.evil.test/x.crx"]) {
+    const other = { ...app, updatecheck: { ...app.updatecheck, codebase } };
+    assert.throws(() => readUpdatecheck(edgeUpdatecheck(other, EDGE_UPDATE_URL)), /not an https URL/);
+  }
+  assert.throws(() => readUpdatecheck(edgeUpdatecheck(app, "https://other.test/update.xml")), /not an https URL/);
 });

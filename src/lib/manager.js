@@ -26,7 +26,7 @@ import {
   withStateLock,
 } from "./store.js";
 import {
-  CWS_ORIGINS, TITANIUM_HELPER_ID, cwsCheckBatches, isCwsUpdateUrl, manifestName, originOf, parseSourceInput,
+  EDGE_UPDATE_URL, edgeUpdatecheck, CWS_ORIGINS, TITANIUM_HELPER_ID, cwsCheckBatches, isCwsUpdateUrl, manifestName, originOf, parseSourceInput,
   parseUpdateManifest, readUpdatecheck, updateUrlCheckUrl,
 } from "./sources.js";
 import { installCrx } from "./install.js";
@@ -169,9 +169,10 @@ export async function trackedView() {
       pendingInstall,
       source,
       title: github ? (ext ? ext.name : record.repo) : (ext && ext.name) || record.name || record.id,
-      sourceLabel: SOURCE_LABELS[source] || new URL(record.updateUrl).host,
+      sourceLabel: record.updateUrl === EDGE_UPDATE_URL ? "Microsoft Edge Add-ons" : SOURCE_LABELS[source] || new URL(record.updateUrl).host,
       sourceUrl: github ? `https://github.com/${record.owner}/${record.repo}`
-        : source === "cws" ? `https://chromewebstore.google.com/detail/${record.id}` : record.updateUrl,
+        : source === "cws" ? `https://chromewebstore.google.com/detail/${record.id}`
+        : record.updateUrl === EDGE_UPDATE_URL ? `https://microsoftedge.microsoft.com/addons/detail/${record.id}` : record.updateUrl,
       needsOrigins: await missingOriginsOf(neededOrigins(record)),
       canInstall: github ? !!(latest && latest.asset) : !record.unavailable && !!(latest && latest.codebase),
     };
@@ -531,7 +532,7 @@ async function checkSourcesNow(records) {
       const { apps } = parseUpdateManifest(await res.text());
       const app = apps.find((a) => a.appid === record.id);
       if (!app) throw new Error(`${new URL(record.updateUrl).host} lists no update for this extension`);
-      await applyUpdatecheck(key, readUpdatecheck(app), checkedAt, version);
+      await applyUpdatecheck(key, readUpdatecheck(edgeUpdatecheck(app, record.updateUrl)), checkedAt, version);
       results.set(key, null);
     } catch (e) {
       await fail(key, e, fetched);
@@ -573,6 +574,10 @@ async function addSourceRecordNow(record, what) {
 // A CWS item needs the CWS_ORIGINS host permissions (the first check fails without them).
 export const addRepo = operation(async (input) => {
   const parsed = parseSourceInput(input);
+  if (parsed.source === "updateUrl") {
+    const ext = (await installedExtensions()).get(parsed.id);
+    return addSourceRecordNow(newSourceRecord("updateUrl", parsed.id, { updateUrl: parsed.updateUrl, name: ext ? ext.name : null }), "add repo");
+  }
   if (parsed.source === "cws") {
     const ext = (await installedExtensions()).get(parsed.id);
     return addSourceRecordNow(newSourceRecord("cws", parsed.id, { name: ext ? ext.name : null }), "add repo");
@@ -1553,7 +1558,7 @@ export async function releaseUnusedOrigins() {
   // The optional store-page button owns its host grant independently of records.
   if (chrome.scripting && await chrome.permissions.contains({ permissions: ["scripting"] })) {
     const scripts = await chrome.scripting.getRegisteredContentScripts({ ids: ["extainium-web-store"] });
-    if (scripts.length) needed.push("https://chromewebstore.google.com/*");
+    if (scripts.length) needed.push(...scripts[0].matches);
   }
   const { origins = [] } = await chrome.permissions.getAll();
   const unused = origins.filter((p) => !required.has(p) && !needed.some((o) => patternCovers(p, o)));

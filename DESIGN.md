@@ -45,7 +45,7 @@ Phone: single column, max 720px (desktop: see Build decisions), fluid padding cl
 ## Chrome Web Store handoff
 
 The toolbar popup offers **Add this extension to Extainium** when the current
-tab is a Chrome Web Store listing. It opens Extensions with a canonical listing
+tab is a supported extension store listing. It opens Extensions with a canonical listing
 URL in the Add form. It does not claim compatibility before the store check.
 The user explicitly clicks Add to grant update hosts, then installs from the card.
 
@@ -54,3 +54,10 @@ host access requested only on Enable. A dynamically registered content script
 adds **Add to Extainium** to listings and follows store navigation. The worker
 validates the browser-supplied top-frame sender URL before opening the form.
 Disabling unregisters the script and releases the host; open pages need a refresh.
+
+Edge Add-ons listings use `url:<id>` records with Microsoft's update service,
+so backup, verification, permission requests and update checks reuse the
+existing update-URL flow. The real Edge XML's schema namespace declarations
+are accepted only on the root with their exact standard namespace values.
+Microsoft's HTTP `.f` delivery URLs are mapped to its HTTPS `.sf` endpoint;
+other HTTP URLs remain rejected. The package hash and signed ID are checked.

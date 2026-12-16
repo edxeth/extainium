@@ -63,7 +63,7 @@ chrome.management.onUninstalled.addListener(() => refreshBadge());
 chrome.runtime.onMessage.addListener((msg, sender, respond) => {
   if (msg?.type !== "open-store-listing") return;
   const listing = sender.id === chrome.runtime.id && sender.frameId === 0 && storeListing(sender.url);
-  if (!listing) { respond({ error: "Not a Chrome Web Store listing." }); return; }
+  if (!listing) { respond({ error: "Not a supported extension store listing." }); return; }
   storeButtonEnabled().then(async (enabled) => {
     if (!enabled) throw new Error("Enable the store button in Extainium settings first.");
     await chrome.tabs.create({ url: storeOptionsUrl(listing) });

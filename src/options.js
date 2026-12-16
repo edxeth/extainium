@@ -1,4 +1,4 @@
-import { STORE_ORIGIN, storeListing, storeButtonEnabled, syncStoreButton } from "./web-store.js";
+import { STORE_ORIGINS, storeListing, storeButtonEnabled, syncStoreButton } from "./web-store.js";
 import {
   addRepo, checkAll, checkRepo, chooseAsset, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
   handOffState, importBackup, installFile, installRelease, installedOverview, linkInstalledToGithub, refreshBadge,
@@ -1180,11 +1180,11 @@ async function renderStoreButton() {
 $("storeButton").addEventListener("click", () => {
   const disabling = $("storeButton").textContent === "Disable store button";
   // Request in the click gesture, before awaiting anything.
-  const request = disabling ? null : chrome.permissions.request({ permissions: ["scripting"], origins: [STORE_ORIGIN] });
+  const request = disabling ? null : chrome.permissions.request({ permissions: ["scripting"], origins: STORE_ORIGINS });
   act($("storeButton"), async () => {
     if (disabling) {
       await chrome.scripting.unregisterContentScripts({ ids: ["extainium-web-store"] });
-      await chrome.permissions.remove({ origins: [STORE_ORIGIN] });
+      await chrome.permissions.remove({ origins: STORE_ORIGINS });
     } else if (!await request) return "Store button permission was declined.";
     await syncStoreButton();
     await renderStoreButton();

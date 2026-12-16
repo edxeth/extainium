@@ -16,7 +16,8 @@ export function addOrigins(input) {
   } catch {
     return [];
   }
-  return parsed.source === "cws" ? [...CWS_ORIGINS] : [];
+  return parsed.source === "cws" ? [...CWS_ORIGINS]
+    : parsed.source === "updateUrl" ? [new URL(parsed.updateUrl).origin + "/*"] : [];
 }
 
 // Requests origins with request (chrome.permissions.request, which needs the
