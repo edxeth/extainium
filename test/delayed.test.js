@@ -157,6 +157,23 @@ test("the install event of the pending version commits it and ends the entry", a
   assert.deepEqual(entries(env), []);
 });
 
+test("same-tick prompts retain the newest pending build after an older build applies", async () => {
+  const { env, key } = await twoBuilds({ platform: "android" });
+  const realNow = Date.now;
+  const now = realNow();
+  Date.now = () => now;
+  try {
+    await installRelease(K, "v1");
+    await installRelease(K, "v2");
+    assert.equal(entryOf(env, "v1").at, entryOf(env, "v2").at);
+    env.install(key.id, "1.0");
+    await manager.handleExtensionInstalled({ id: key.id, version: "1.0" });
+    assert.ok(entryOf(env, "v2")?.version, "the later prompt can still be answered");
+    assert.equal(entryOf(env, "v1"), undefined);
+    assert.equal(env.store["repo:o/r"].installed.digest, null, "the event cannot identify a same-version build");
+  } finally { Date.now = realNow; }
+});
+
 // Owner decision 2: a version that changed since the hand-off resolves it, without an event.
 test("a comparison after a browser restart commits a pending update the browser applied without an event", async () => {
   const { env, key, crx } = await promptedUpdate();
