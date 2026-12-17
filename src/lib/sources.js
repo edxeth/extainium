@@ -29,10 +29,17 @@ export const EDGE_STORE_ORIGIN = "https://microsoftedge.microsoft.com/*";
 // The extension ID of an Edge Add-ons listing URL
 // (https://microsoftedge.microsoft.com/addons/detail/[<slug>/]<id>), else null.
 export function edgeListingId(raw) {
+  return edgeListing(raw)?.id || null;
+}
+
+// { id, slug } of an Edge Add-ons listing URL (slug: the path part before
+// the ID, as written, or null), else null.
+function edgeListing(raw) {
   try {
     const url = new URL(raw);
     if (url.origin !== "https://microsoftedge.microsoft.com") return null;
-    return /^\/addons\/detail\/(?:[^/]+\/)?([a-p]{32})\/?$/i.exec(url.pathname)?.[1].toLowerCase() || null;
+    const m = /^\/addons\/detail\/(?:([^/]+)\/)?([a-p]{32})\/?$/i.exec(url.pathname);
+    return m ? { id: m[2].toLowerCase(), slug: m[1] ?? null } : null;
   } catch {
     return null;
   }
@@ -68,6 +75,11 @@ export function edgeUpdatecheck(app, updateUrl) {
 // store: chrome.google.com/webstore/detail/[<slug>/]<id>[/...]. Throws when
 // it is a store link without an ID in that place.
 function cwsLinkId(url, raw) {
+  return cwsLink(url, raw)?.id || null;
+}
+
+// cwsLinkId's { id, slug (the path part before the ID, as written, or null) }, or null.
+function cwsLink(url, raw) {
   const host = url.hostname.toLowerCase();
   const parts = url.pathname.split("/").filter(Boolean);
   let rest;
@@ -75,9 +87,65 @@ function cwsLinkId(url, raw) {
   else if (host === "chrome.google.com" && parts[0] === "webstore") rest = parts[1] === "detail" ? parts.slice(2) : null;
   else return null;
   // [<id>, ...] or [<slug>, <id>, ...]
-  const id = rest && [rest[0], rest[1]].find((p) => p !== undefined && /^[a-p]{32}$/i.test(p));
-  if (!id) throw new Error(`parse source: no extension ID (32 letters a-p) in the Chrome Web Store link "${raw}"`);
-  return id.toLowerCase();
+  const at = rest ? [0, 1].find((i) => rest[i] !== undefined && /^[a-p]{32}$/i.test(rest[i])) : undefined;
+  if (at === undefined) throw new Error(`parse source: no extension ID (32 letters a-p) in the Chrome Web Store link "${raw}"`);
+  return { id: rest[at].toLowerCase(), slug: at === 1 ? rest[0] : null };
+}
+
+// The longest name hint sourceNameHint gives, in code points (the Chrome Web
+// Store's limit for an extension name).
+export const NAME_HINT_MAX = 75;
+
+// A display name hint from the slug of a Chrome Web Store or Edge Add-ons
+// listing link (".../detail/dark-reader/<id>" -> "dark reader"), or null:
+// for any other input, a link without a slug, or a slug that does not decode
+// to readable text. The slug is percent-decoded; control, format (such as
+// bidirectional overrides), private-use and unassigned characters are
+// dropped; dashes, underscores and runs of spaces become one space; at most
+// NAME_HINT_MAX code points. Only a hint for display until the browser names
+// the installed extension: the listing's author picks the slug, and the
+// record's identity stays the ID (parseSourceInput).
+export function sourceNameHint(text) {
+  const raw = String(text).trim();
+  let url;
+  try {
+    url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : "https://" + raw);
+  } catch {
+    return null;
+  }
+  return storeLink(url)?.hint ?? null;
+}
+
+// The one parse of a store listing link, for direct Add (sourceNameHint) and
+// the page handoff (pages.js storeListing): { store: "cws" | "edge", id, hint }
+// of an http(s) URL object that is a Chrome Web Store (new or old host) or
+// Edge Add-ons listing; hint is the slug's name hint (slugHint) or null.
+// null for any other URL or a store link without an ID in its place.
+export function storeLink(url) {
+  if (!/^https?:$/.test(url.protocol)) return null;
+  let listing;
+  try {
+    listing = cwsLink(url, url.href);
+  } catch {
+    return null;
+  }
+  const store = listing ? "cws" : "edge";
+  listing ||= edgeListing(url.href);
+  return listing && { store, id: listing.id, hint: slugHint(listing.slug) };
+}
+
+// sourceNameHint's text of a slug as written in the link, or null.
+function slugHint(slug) {
+  if (!slug) return null;
+  let decoded;
+  try {
+    decoded = decodeURIComponent(slug);
+  } catch {
+    return null;
+  }
+  const words = decoded.replace(/\p{C}/gu, "").replace(/[\s\p{Z}_-]+/gu, " ").trim();
+  const hint = [...words].slice(0, NAME_HINT_MAX).join("").trim();
+  return hint || null;
 }
 
 // "owner/repo", a github.com URL, a CWS link, an Edge Add-ons link, a

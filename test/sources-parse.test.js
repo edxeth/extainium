@@ -10,8 +10,8 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import fc from "fast-check";
 import {
-  CWS_MAX_URL_LENGTH, EDGE_UPDATE_URL, cwsCheckBatches, edgeUpdatecheck, parseSourceInput, parseUpdateManifest, readUpdatecheck,
-  updateUrlCheckUrl,
+  CWS_MAX_URL_LENGTH, EDGE_UPDATE_URL, NAME_HINT_MAX, cwsCheckBatches, edgeUpdatecheck, parseSourceInput, parseUpdateManifest, readUpdatecheck,
+  sourceNameHint, updateUrlCheckUrl,
 } from "../src/lib/sources.js";
 import { fixtureText } from "./helpers/fake-update.js";
 
@@ -82,6 +82,59 @@ test("property: a generated CWS link whose ID has a letter outside a-p or anothe
   fc.assert(fc.property(broken, ({ p, id }) => {
     assert.throws(() => parseSourceInput(buildLink(p, id)), /^Error: parse source: no extension ID/);
   }), { numRuns: 300 });
+});
+
+// ---- sourceNameHint: the store listing's slug as a display hint (issue #12) ----
+
+// Requirement: a readable name hint from a CWS or Edge listing's slug; parseSourceInput's result keeps its shape.
+test("a CWS or Edge listing link's slug gives a readable name hint; other input gives none", () => {
+  const cases = [
+    [`https://chromewebstore.google.com/detail/dark-reader/${DR}`, "dark reader"],
+    [`https://chromewebstore.google.com/detail/dark-reader/${DR}/reviews?hl=de`, "dark reader"],
+    [`chrome.google.com/webstore/detail/u-block_origin/${DR.toUpperCase()}`, "u block origin"],
+    [`https://chromewebstore.google.com/detail/%E6%B2%89%E6%B5%B8/${DR}/`, "沉浸"],
+    [`https://microsoftedge.microsoft.com/addons/detail/ublock-origin/${DR}?hl=en`, "ublock origin"],
+    // control and bidirectional-override characters are dropped
+    [`https://chromewebstore.google.com/detail/%E2%80%AEevil%00-%09name/${DR}`, "evil name"],
+    // at most NAME_HINT_MAX (75) code points, trimmed after the cut
+    [`https://chromewebstore.google.com/detail/${"%F0%9F%A7%A9".repeat(80)}/${DR}`, "🧩".repeat(75)],
+    [`https://chromewebstore.google.com/detail/${"x".repeat(74)}-yz/${DR}`, "x".repeat(74)],
+    // no slug, a slug that does not decode, or no readable text
+    [`https://chromewebstore.google.com/detail/${DR}`, null],
+    [`https://chromewebstore.google.com/detail/${DR}/reviews`, null],
+    [`https://microsoftedge.microsoft.com/addons/detail/${DR}`, null],
+    [`https://chromewebstore.google.com/detail/%E0%A4%A/${DR}`, null],
+    [`https://chromewebstore.google.com/detail/---/${DR}`, null],
+    // not a store listing
+    [DR, null], ["dark-reader/darkreader", null], [`https://github.com/dark-reader/${DR}`, null],
+    [`http://microsoftedge.microsoft.com/addons/detail/x/${DR}`, null], ["https://chromewebstore.google.com/detail/x", null],
+  ];
+  for (const [input, hint] of cases) assert.equal(sourceNameHint(input), hint, input);
+  assert.deepEqual(parseSourceInput(cases[0][0]), { source: "cws", id: DR });
+  assert.deepEqual(parseSourceInput(cases[4][0]), { source: "updateUrl", id: DR, updateUrl: EDGE_UPDATE_URL });
+});
+
+// Oracle: the generator knows the words it joined into the slug.
+test("property: a slug of words joined by dashes gives the words joined by spaces, and the link still gives only its ID", () => {
+  const words = fc.array(fc.stringMatching(/^[a-z0-9]{1,8}$/), { minLength: 1, maxLength: 6 });
+  fc.assert(fc.property(linkParts, words, (p, ws) => {
+    const link = buildLink({ ...p, slug: ws.join("-") }, randomCase(p.id, p.flips));
+    assert.equal(sourceNameHint(link), ws.join(" "));
+    assert.deepEqual(parseSourceInput(link), { source: "cws", id: p.id });
+  }), { numRuns: 300 });
+});
+
+// Any slug text: the hint is null or trimmed, single-spaced text without control or format characters, at most NAME_HINT_MAX code points.
+test("property: the hint of any slug is null or short, trimmed text without control or format characters", () => {
+  const anySlug = fc.string({ unit: "binary", minLength: 1, maxLength: 120 }).map(encodeURIComponent);
+  fc.assert(fc.property(linkParts, anySlug, fc.boolean(), (p, slug, edge) => {
+    const link = edge ? `https://microsoftedge.microsoft.com/addons/detail/${slug}/${p.id}` : buildLink({ ...p, slug }, p.id);
+    const hint = sourceNameHint(link);
+    if (hint === null) return;
+    assert.equal(typeof hint, "string");
+    assert.ok(hint.length > 0 && hint === hint.trim() && !/\s{2}|[\p{C}]/u.test(hint), JSON.stringify(hint));
+    assert.ok([...hint].length <= NAME_HINT_MAX, JSON.stringify(hint));
+  }), { numRuns: 500 });
 });
 
 // ---- parseUpdateManifest: real answers ----

@@ -9,8 +9,9 @@ import { isPackageAsset, matchAssets } from "./lib/releases.js";
 import { isReleaseSource } from "./lib/forges.js";
 import { friendly } from "./friendly.js";
 import {
-  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, isFileInstallEvent, listGroups, lookupGate, notAppliedText,
+  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, isFileInstallEvent, listFilter, lookupGate, notAppliedText,
   offersInstall, plural, popupUpdateOrigins, noPromptText, restartTip, updateTabToken, notesOf, noteSegments, nextHoldEnd, previewAfterLookup,
+  previewTitle,
 } from "./ui-logic.js";
 import { setTheme, startTheme } from "./theme.js";
 import { pageListing } from "./lib/pages.js";
@@ -356,8 +357,8 @@ const openDetails = new Set();
 // Cards whose "What's new" is open; kept across renders like openDetails.
 const openNotes = new Set();
 // The list section shown ("all" or a listGroups id); kept across renders, back
-// to "all" when its section empties or showCard needs a card of another section.
-let listFilter = "all";
+// to "all" when its section empties or showCard needs a card.
+const sections = listFilter();
 
 const extIcon = (ext) => (ext && ext.icons && ext.icons.length ? [...ext.icons].sort((a, b) => b.size - a.size)[0].url : null);
 
@@ -393,7 +394,9 @@ function identityNotice(key, change, title) {
       h("dt", {}, "Current ID"), h("dd", {}, change.from),
       h("dt", {}, "New ID"), h("dd", {}, change.to),
       h("dt", {}, "Asset"), h("dd", {}, change.asset)),
-    h("p", { className: "hint" }, "To keep the current extension, turn off pre-releases or choose another asset under More."),
+    h("p", { className: "hint" }, change.tag === null
+      ? "To update the current extension, choose a file signed with its original key."
+      : "To keep the current extension, turn off pre-releases or choose another asset under More."),
     h("div", { className: "card-actions" },
       h("button", { "data-ctl": "identity", "aria-label": `Use the new ID for ${title}`, onclick: () => cardAct(key, async () => { await confirmIdentityChange(key); }) }, "Use the new ID")));
 }
@@ -792,10 +795,7 @@ function installedSource(x, tracked) {
 
 async function showCard(key) {
   selectTab($("tabList"));
-  if (listFilter !== "all") {
-    listFilter = "all";
-    await render();
-  }
+  if (sections.showAll()) await render();
   const el = document.getElementById(cardId(key));
   if (el) {
     el.scrollIntoView({ block: "start" });
@@ -1015,27 +1015,24 @@ function renderKeyChoice(view, fileKeys) {
 
 // Filter chips: All and each non-empty section, with counts. A chip rebuilt
 // by its own click keeps the focus.
-function renderFilters(view, groups) {
+function renderFilters(chips) {
   const bar = $("listFilters");
-  bar.hidden = !view.length;
-  const chips = view.length ? [{ id: "all", label: "All", items: view }, ...groups] : [];
+  bar.hidden = !chips.length;
   bar.replaceChildren(...chips.map((g) => h("button", {
-    type: "button", className: "filter", "data-filter": g.id, "aria-pressed": String(listFilter === g.id),
+    type: "button", className: "filter", "data-filter": g.id, "aria-pressed": String(g.pressed),
     onclick: async () => {
-      listFilter = g.id;
+      sections.select(g.id);
       await render();
       const again = bar.querySelector(`[data-filter="${CSS.escape(g.id)}"]`);
       if (again) again.focus({ preventScroll: true });
     },
-  }, g.label, h("span", { className: "filter-count" }, String(g.items.length)))));
+  }, g.label, h("span", { className: "filter-count" }, String(g.count)))));
 }
 
 // The cards in sections (listGroups), each with a heading and a muted count.
 function renderList(view) {
-  const groups = listGroups(view);
-  if (!groups.some((g) => g.id === listFilter)) listFilter = "all";
-  renderFilters(view, groups);
-  const shown = listFilter === "all" ? groups : groups.filter((g) => g.id === listFilter);
+  const { chips, shown } = sections.view(view);
+  renderFilters(chips);
   $("list").replaceChildren(...shown.map((g) => {
     const headingId = `list-group-${g.id}`;
     return h("section", { className: "card-group", "aria-labelledby": headingId },
@@ -1180,7 +1177,7 @@ function renderPreview() {
   const d = state.data;
   const github = d.kind === "github";
   const forge = d.kind === "forge"; // GitLab or Forgejo: a release preview as GitHub's, with host access first
-  const title = github ? `${d.owner}/${d.repo}` : forge ? d.path : (d.installed && d.installed.name) || d.id;
+  const title = previewTitle(d);
   const icon = github ? `https://github.com/${encodeURIComponent(d.owner)}.png?size=96` : forge ? null : d.installed && d.installed.icon;
   const initial = h("span", { className: "fallback", hidden: !!icon, "aria-hidden": "true" }, (github ? d.owner : title).slice(0, 1));
   const img = icon ? h("img", { className: "owner", alt: "", width: 48, height: 48, decoding: "async", src: icon, onerror: () => { img.hidden = true; initial.hidden = false; } }) : null;
@@ -1280,7 +1277,9 @@ function confirmPreview(e) {
       queuePicker(added, $("addInput"));
       added = null;
     }
-    return `Added ${data.kind === "github" ? `${data.owner}/${data.repo}` : data.kind === "forge" ? data.path : (data.installed && data.installed.name) || data.sourceLabel}.`;
+    // A store item known only by its ID is named by its source.
+    const title = previewTitle(data);
+    return `Added ${data.kind === "source" && title === data.id ? data.sourceLabel : title}.`;
   }, "addStatus").then(() => (added || existing) && showCard(added || existing));
 }
 
@@ -1676,7 +1675,7 @@ $("pageButton").addEventListener("change", (e) => {
       if (!(await asked)) return "Not turned on: the access was not granted.";
       const res = await chrome.runtime.sendMessage({ type: "page-button-set", on });
       if (res.error) throw new Error(`page button: ${res.error}`);
-      return res.on ? "On. Reload open Edge Add-ons and GitHub pages to see the button." : "Off. Store site access was given back.";
+      return res.on ? "On. Reload supported pages to see the button." : "Off. Store site access was given back.";
     } finally {
       box.disabled = false;
       await showPageButton();

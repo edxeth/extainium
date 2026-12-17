@@ -5,23 +5,59 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fc from "fast-check";
 import { GITHUB_RESERVED, forgeListing, githubListing, pageListing, repoListing, storeListing } from "../src/lib/pages.js";
-import { parseSourceInput } from "../src/lib/sources.js";
+import { parseSourceInput, sourceNameHint } from "../src/lib/sources.js";
 
 const ID = "bdiifdefkgmcblbcghdlonllpjhhjgof";
 const CWS = `https://chromewebstore.google.com/detail/${ID}`;
 const EDGE = `https://microsoftedge.microsoft.com/addons/detail/${ID}`;
 
-test("store listings: CWS and Edge, with or without slug, become the canonical link without query or fragment", () => {
+const CWS_SLUG = `https://chromewebstore.google.com/detail/kiss-translator/${ID}`;
+const EDGE_SLUG = `https://microsoftedge.microsoft.com/addons/detail/ublock-origin/${ID}`;
+
+// Requirement (#12, review F2): the store's slug is the display hint of an item not installed yet, so the
+// canonical handoff keeps it; the suffix after the ID, the query and the fragment go.
+test("store listings: CWS and Edge become the canonical link with their slug, without suffix, query or fragment", () => {
   for (const [input, want] of [
     [CWS, CWS],
-    [`https://chromewebstore.google.com/detail/kiss-translator/${ID}?hl=en#reviews`, CWS],
+    [`https://chromewebstore.google.com/detail/kiss-translator/${ID}?hl=en#reviews`, CWS_SLUG],
     [`https://chromewebstore.google.com/detail/${ID.toUpperCase()}`, CWS],
-    [`https://chromewebstore.google.com/detail/kiss-translator/${ID}/reviews`, CWS],
-    [`https://CHROMEWEBSTORE.google.com/detail/${ID}`, CWS],
+    [`https://chromewebstore.google.com/detail/kiss-translator/${ID}/reviews`, CWS_SLUG],
+    [`https://chromewebstore.google.com/detail/kiss-translator/${ID.toUpperCase()}/support?hl=de`, CWS_SLUG],
+    [`https://chromewebstore.google.com/detail/${ID}/reviews`, CWS],
+    [`https://CHROMEWEBSTORE.google.com/detail/kiss-translator/${ID}`, CWS_SLUG],
     [EDGE, EDGE],
-    [`https://microsoftedge.microsoft.com/addons/detail/ublock-origin/${ID}/`, EDGE],
-    [`https://microsoftedge.microsoft.com/addons/detail/ublock-origin/${ID}?hl=de-DE`, EDGE],
+    [`https://microsoftedge.microsoft.com/addons/detail/ublock-origin/${ID}/`, EDGE_SLUG],
+    [`https://microsoftedge.microsoft.com/addons/detail/ublock-origin/${ID}?hl=de-DE#x`, EDGE_SLUG],
+    // a non-ASCII name: the slug stays percent-encoded as the browser reports it
+    [`https://chromewebstore.google.com/detail/沉浸式翻译/${ID}`, `https://chromewebstore.google.com/detail/%E6%B2%89%E6%B5%B8%E5%BC%8F%E7%BF%BB%E8%AF%91/${ID}`],
+    [`https://microsoftedge.microsoft.com/addons/detail/%C3%A9t%C3%A9/${ID}`, `https://microsoftedge.microsoft.com/addons/detail/%C3%A9t%C3%A9/${ID}`],
   ]) assert.equal(storeListing(input), want, input);
+});
+
+// Requirement (review F2): the handoff keeps the name hint direct Add takes from the same link. Safe
+// punctuation stays (encoded, so it is one path segment); a repeated slash before "detail" is the same
+// listing; a slug with no readable text is dropped and the listing still counts by its ID.
+test("store listings: the canonical slug keeps direct Add's name hint, encoded as one segment, or is dropped", () => {
+  for (const [slug, want, hint] of [
+    ["it's-notes", "it%27s-notes", "it's notes"],
+    ["it%27s-notes", "it%27s-notes", "it's notes"],
+    ["a(b)", "a%28b%29", "a(b)"],
+    ["u-block_origin", "u-block-origin", "u block origin"],
+    ["%ZZ", null, null], ["%C3%28", null, null], ["%00", null, null], ["-_-", null, null],
+    ["a%0Ab", "ab", "ab"],
+    ["x".repeat(901), "x".repeat(75), "x".repeat(75)],
+    // a hint that would be a dot segment or ID-shaped as the slug keeps a trailing "-", which the hint drops
+    ["._", ".-", "."], ["..%00", "..-", ".."], [`${"a".repeat(32)}%00`, `${"a".repeat(32)}-`, "a".repeat(32)],
+  ]) {
+    for (const base of ["https://chromewebstore.google.com/detail/", "https://microsoftedge.microsoft.com/addons/detail/"]) {
+      const got = storeListing(`${base}${slug}/${ID}`);
+      assert.equal(got, want ? `${base}${want}/${ID}` : `${base}${ID}`, slug);
+      assert.equal(sourceNameHint(got), hint, slug);
+    }
+  }
+  const doubled = `https://chromewebstore.google.com//detail/just-black/${ID}`;
+  assert.equal(storeListing(doubled), `https://chromewebstore.google.com/detail/just-black/${ID}`);
+  assert.equal(sourceNameHint(storeListing(doubled)), "just black");
 });
 
 test("store listings: non-https, look-alike hosts, ports, other store pages and junk are refused", () => {
@@ -75,9 +111,37 @@ test("GitHub: GitHub's own pages, other repository pages, non-https and look-ali
 });
 
 test("pageListing is the store listing, else the GitHub listing", () => {
-  assert.equal(pageListing(`https://chromewebstore.google.com/detail/x/${ID}`), CWS);
+  assert.equal(pageListing(`https://chromewebstore.google.com/detail/x/${ID}/reviews`), `https://chromewebstore.google.com/detail/x/${ID}`);
   assert.equal(pageListing("https://github.com/o/r/releases"), "https://github.com/o/r");
   assert.equal(pageListing("https://evil.test/o/r"), null);
+});
+
+// Property (handoff contract, review F2): direct Add of a listing link and Add of its handoff (options.html?add=,
+// judged again with pageListing, then parsed) name the same ID with the same hint. Every listing direct Add
+// accepts on these hosts is a page; the canonical link is <base>[<segment>/]<id> without the suffix, query
+// or fragment, and maps to itself.
+test("property: direct Add and the page handoff of any store listing give the same ID and name hint", () => {
+  // any segment text, literal or encoded: punctuation, %XX (valid or not), dot segments, empty (repeated slash)
+  const segChar = fc.oneof(fc.constantFrom(..."aZ9-_.~'()!*,;=:@$&+ %"), fc.constantFrom("%27", "%2F", "%00", "%C3%A9", "%E2%80%AE", "%ZZ", "%C3", "%20"),
+    fc.string({ unit: "grapheme", minLength: 1, maxLength: 1 }));
+  const seg = fc.array(segChar, { maxLength: 12 }).map((a) => a.join(""));
+  const listings = fc.tuple(
+    fc.constantFrom("https://chromewebstore.google.com/detail/", "https://chromewebstore.google.com//detail/", "https://microsoftedge.microsoft.com/addons/detail/"),
+    fc.option(seg, { nil: null }), fc.constantFrom("", "/", "/reviews", "?hl=en&q=secret", "#x", "/support?a=b#c"));
+  fc.assert(fc.property(listings, ([base, slug, tail]) => {
+    const link = `${base}${slug === null ? "" : slug + "/"}${ID}${tail}`;
+    let direct = null;
+    try {
+      direct = parseSourceInput(link);
+    } catch { /* not an Add input */ }
+    const got = storeListing(link);
+    const directId = direct && direct.source !== "github" ? direct.id : null;
+    if (directId === null) return got === null;
+    const canonical = base.replace("//detail", "/detail");
+    return got !== null && got.startsWith(canonical) && /^(?:[^/?#]+\/)?[a-p]{32}$/.test(got.slice(canonical.length))
+      && parseSourceInput(got).id === directId && sourceNameHint(got) === sourceNameHint(link)
+      && pageListing(got) === got;
+  }), { numRuns: 1000 });
 });
 
 const name = fc.stringMatching(/^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,20}$/).filter((s) => !s.toLowerCase().endsWith(".git"));
@@ -150,7 +214,7 @@ test("GitLab and Codeberg: their own pages, other project pages, single names, s
 test("repoListing is a GitHub, GitLab or Codeberg repository page, never a store listing", () => {
   assert.equal(repoListing("https://github.com/o/r/releases"), "https://github.com/o/r");
   assert.equal(repoListing(`https://chromewebstore.google.com/detail/x/${ID}`), null);
-  assert.equal(pageListing(`https://chromewebstore.google.com/detail/x/${ID}`), CWS);
+  assert.equal(pageListing(`https://chromewebstore.google.com/detail/x/${ID}`), `https://chromewebstore.google.com/detail/x/${ID}`);
 });
 
 const glName = fc.stringMatching(/^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,9}[A-Za-z0-9])?$/).filter((s) => !s.toLowerCase().endsWith(".git"));

@@ -9,6 +9,8 @@ const serverName = (host) => (/(?:^|\.)(?:google\.com|googleusercontent\.com)$/.
   : /^(?:edge\.microsoft\.com|msedgeextensions\.sf\.tlu\.dl\.delivery\.mp\.microsoft\.com)$/.test(host) ? "Microsoft Edge Add-ons" : host);
 // serverName at the start of a sentence.
 const ServerName = (host) => serverName(host).replace(/^the /, "The ");
+// " as <key>" for a GitHub repo; a store, self-hosted or forge key is not worth reading.
+const asKey = (key) => (/^(?:cws|url|gitlab|forgejo):/.test(key) ? "" : ` as ${key}`);
 
 const RULES = [
   // sharelist.js parseShareList / manager.js addListEntry, saveList. First: an
@@ -117,14 +119,25 @@ const RULES = [
     `The download holds version ${m[1]}, not the announced ${m[2]}, so it was not installed. Try again later.`],
   [/^install (?:cws|url):\S+: not a GitHub repo, so there is no release/, () =>
     "Store and self-hosted extensions install only their newest version."],
-  [/^(?:set template|set pre-releases) of \S+: \S+ is not a GitHub repo/, () =>
+  [/^(?:set template|set pre-releases) of \S+: \S+ is not a GitHub repo|^add repo: .+ is not a GitHub repo, so it has no release asset to choose/, () =>
     "Store and self-hosted extensions have no release files to choose from."],
   // tracking and linking installed extensions (Installed tab, Add)
-  [/^(?:add repo|track \S+|link \S+(?: to \S+)?): extension \S+ is already tracked as (\S+)/, (m) =>
-    `This extension is already tracked${/^(?:cws|url|gitlab|forgejo):/.test(m[1]) ? "" : ` as ${m[1]}`}. Its card is on the Extensions tab.`],
+  // One record per extension ID (issue #12): a new ID that a confirmation or a
+  // chosen release's install would claim belongs to another record meanwhile.
+  // Both also come from a local file signed with the repo's key (installFile),
+  // with the same wording, so the remedy fits a release asset and a file alike.
+  [/^confirm identity change of \S+: extension \S+ is already tracked as ([^\s;]+)/, (m) =>
+    `The new ID is already tracked${asKey(m[1])}, so it was not adopted. Install a different file, or remove that card first.`],
+  [/^install \S+(?: \S+)?: extension \S+ is already tracked as ([^\s;]+)/, (m) =>
+    `This file belongs to an extension that is already tracked${asKey(m[1])}, so nothing was installed. Install a different file, or remove that card first.`],
+  // add, link, track (also a tracked file) and any other operation that refuses a second record of an ID
+  [/(?:^|: )extension \S+ is already tracked as ([^\s;]+)/, (m) =>
+    `This extension is already tracked${asKey(m[1])}. Its card is on the Extensions tab.`],
   [/^(?:add repo|track \S+|link \S+ to \S+): (?:cws|url):\S+ is already tracked/, () =>
     "This extension is already tracked. Its card is on the Extensions tab."],
   // manager.js addRepo with the Add preview's file choice
+  [/^add repo: the asset choice for \S+ is not \{ name, tag \}/, () =>
+    "That file choice is not valid, so nothing was added. Tap Add again and choose a file."],
   [/^add repo: release \S+ of \S+ has no file /, () =>
     "That release file is no longer there. Tap Add again to see the current files."],
   [/^add repo: the file name template .* does not select exactly one file to install/, () =>

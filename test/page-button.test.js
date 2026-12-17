@@ -9,7 +9,9 @@ import { runInNewContext } from "node:vm";
 import { fakeChrome } from "./helpers/fake-chrome.js";
 import { newSourceRecord, putRepo } from "../src/lib/store.js";
 import { CWS_ORIGINS } from "../src/lib/sources.js";
-import { PAGE_SCRIPT_ID, PAGE_SCRIPT_MATCHES, PAGE_STORE_ORIGINS } from "../src/lib/pages.js";
+import {
+  CWS_STORE_ORIGIN, PAGE_CWS_SCRIPT_ID, PAGE_SCRIPT_ID, PAGE_SCRIPT_MATCHES, PAGE_STORE_ORIGINS, pageListing,
+} from "../src/lib/pages.js";
 import { addRepo, releaseUnusedOrigins, trackedView } from "../src/lib/manager.js";
 import { JUST_BLACK, REAL_APPS, fakeUpdateServers } from "./helpers/fake-update.js";
 import {
@@ -19,7 +21,7 @@ import {
 
 const ID = "bdiifdefkgmcblbcghdlonllpjhhjgof";
 const LISTING = `https://chromewebstore.google.com/detail/kiss-translator/${ID}?hl=en`;
-const CANONICAL = `https://chromewebstore.google.com/detail/${ID}`;
+const CANONICAL = `https://chromewebstore.google.com/detail/kiss-translator/${ID}`;
 
 function profile() {
   const env = fakeChrome();
@@ -45,6 +47,10 @@ test("pageOptionsUrl opens Add with the canonical input and refuses other pages"
   assert.throws(() => pageOptionsUrl("https://evil.test/"), /not a supported/);
 });
 
+const script = (env, id) => env.scripts.find((s) => s.id === id);
+
+// Requirement: the button is offered on Chrome Web Store listings too, as its own registration
+// (the browser may refuse scripts there), with the hosts the button already asks for.
 test("the content script is registered while scripting and the store hosts are granted, once, and removed after", async () => {
   const env = profile();
   assert.equal(await syncPageButton(), false);
@@ -52,12 +58,17 @@ test("the content script is registered while scripting and the store hosts are g
   turnOn(env);
   assert.equal(await syncPageButton(), true);
   assert.equal(await syncPageButton(), true);
-  assert.equal(env.scriptRegistrations, 1, "a repeated sync keeps the registration");
-  assert.deepEqual(env.scripts.map((s) => [s.id, s.matches, s.js]), [[PAGE_SCRIPT_ID, PAGE_SCRIPT_MATCHES, [PAGE_SCRIPT_FILE]]]);
+  assert.equal(env.scriptRegistrations, 2, "a repeated sync keeps the registrations");
+  assert.deepEqual(env.scripts.map((s) => [s.id, s.matches, s.js]).sort(), [
+    [PAGE_SCRIPT_ID, PAGE_SCRIPT_MATCHES, [PAGE_SCRIPT_FILE]],
+    [PAGE_CWS_SCRIPT_ID, [CWS_STORE_ORIGIN], [PAGE_SCRIPT_FILE]],
+  ].sort());
+  assert.ok(!PAGE_SCRIPT_MATCHES.includes(CWS_STORE_ORIGIN), "the other hosts do not depend on the store's registration");
+  for (const s of env.scripts) for (const m of s.matches) assert.ok(PAGE_BUTTON_PERMISSIONS.origins.includes(m) || PAGE_SCRIPT_MATCHES.includes(m), m);
   // an older registration (other matches) is replaced
-  env.scripts[0].matches = ["https://chromewebstore.google.com/*"];
+  script(env, PAGE_SCRIPT_ID).matches = [CWS_STORE_ORIGIN, ...PAGE_SCRIPT_MATCHES];
   await syncPageButton();
-  assert.deepEqual(env.scripts[0].matches, PAGE_SCRIPT_MATCHES);
+  assert.deepEqual(script(env, PAGE_SCRIPT_ID).matches, PAGE_SCRIPT_MATCHES);
   // a store host taken back in the browser's settings
   env.granted.delete(PAGE_STORE_ORIGINS[1]);
   assert.equal(await syncPageButton(), false);
@@ -164,7 +175,31 @@ test("a host cleanup running while the button is turned on leaves the button on"
   await releasing;
   assert.equal(await pageButtonGranted(), true);
   assert.equal(await syncPageButton(), true);
-  assert.equal(env.scripts.length, 1);
+  assert.equal(env.scripts.length, 2);
+});
+
+// Requirement: where the browser refuses extension scripts on the Chrome Web Store, the button stays on
+// for the other hosts and the store keeps the toolbar's + (store-discovery.js); a later sync tries again.
+test("a browser that refuses the Chrome Web Store registration keeps the button on the other hosts", async () => {
+  const env = profile();
+  turnOn(env);
+  const register = chrome.scripting.registerContentScripts;
+  let refuse = true;
+  chrome.scripting.registerContentScripts = async (list) => {
+    if (refuse && list.some((s) => s.matches.includes(CWS_STORE_ORIGIN))) throw new Error("Cannot script the gallery");
+    return register(list);
+  };
+  try {
+    assert.equal(await syncPageButton(), true);
+    assert.deepEqual(env.scripts.map((s) => s.id), [PAGE_SCRIPT_ID]);
+    refuse = false;
+    assert.equal(await syncPageButton(), true);
+    assert.deepEqual(env.scripts.map((s) => s.id).sort(), [PAGE_CWS_SCRIPT_ID, PAGE_SCRIPT_ID].sort());
+  } finally {
+    chrome.scripting.registerContentScripts = register;
+  }
+  await disablePageButton();
+  assert.equal(env.scripts.length, 0);
 });
 
 test("page button messages: the worker judges the browser-reported URL and ignores any URL in the message", async () => {
@@ -213,7 +248,7 @@ test("the options page turns the button on and off through the worker; the popup
   assert.deepEqual(await handlePageMessage({ type: "page-button-set", on: true }, ownSender(env, "options.html")), { on: false });
   turnOn(env);
   assert.deepEqual(await handlePageMessage({ type: "page-button-set", on: true }, ownSender(env, "options.html")), { on: true });
-  assert.equal(env.scripts.length, 1);
+  assert.equal(env.scripts.length, 2);
   assert.deepEqual(await handlePageMessage({ type: "page-button-set", on: false }, ownSender(env, "options.html")), { on: false });
   assert.equal(env.scripts.length, 0);
   env.tabs.set(5, { id: 5, url: LISTING });
@@ -370,11 +405,56 @@ test("page button on GitLab and Codeberg project pages: registered there, judged
   const env = profile();
   turnOn(env);
   assert.equal(await syncPageButton(), true, "a button that was on stays on: no new permission is asked for");
-  for (const host of ["https://gitlab.com/*", "https://codeberg.org/*"]) assert.ok(env.scripts[0].matches.includes(host), host);
+  for (const host of ["https://gitlab.com/*", "https://codeberg.org/*"]) assert.ok(script(env, PAGE_SCRIPT_ID).matches.includes(host), host);
   const page = "https://gitlab.com/g/sub/p/-/releases/v1.0";
   assert.deepEqual(await handlePageMessage({ type: "page-button-supported" }, pageSender(env, page)), { supported: true, off: false, url: page });
   assert.equal((await handlePageMessage({ type: "page-button-supported" }, pageSender(env, "https://gitlab.com/g/p/-/issues"))).supported, false);
   assert.deepEqual(await handlePageMessage({ type: "page-button-open" }, pageSender(env, "https://codeberg.org/o/r/releases")), { ok: true });
   assert.equal(new URL(env.createdTabs[0].url).searchParams.get("add"), "https://codeberg.org/o/r");
   assert.equal(new URL(pageOptionsUrl(page)).searchParams.get("add"), "https://gitlab.com/g/sub/p");
+});
+
+// Requirement (#12, review F4): the actual injected script and the actual worker handler agree with
+// pageListing on every page, including a store suffix, unsupported pages and same-document navigation,
+// and a click opens Add with pageListing's canonical link (slug kept, suffix dropped).
+test("the injected script with the worker's handler shows the button exactly on pageListing's pages and opens its link", async () => {
+  const env = profile();
+  turnOn(env);
+  const journeys = [
+    [`https://chromewebstore.google.com/detail/kiss-translator/${ID}/reviews?hl=en#top`, "https://chromewebstore.google.com/category/extensions",
+      `https://chromewebstore.google.com/detail/${ID}`, `https://chromewebstore.google.com/detail/%E7%BF%BB%E8%AF%91/${ID}/support`,
+      "https://chromewebstore.google.com/", `https://chromewebstore.google.com/detail/it's/${ID}`],
+    [`https://microsoftedge.microsoft.com/addons/detail/ublock-origin/${ID}?hl=de-DE`, "https://microsoftedge.microsoft.com/addons/Microsoft-Edge-Extensions-Home",
+      `https://microsoftedge.microsoft.com/addons/detail/${ID}/`],
+    ["https://github.com/o/r/issues", "https://github.com/o/r/releases/tag/v1", "https://github.com/settings/profile", "https://github.com/o/r.git"],
+    ["https://gitlab.com/g/sub/p/-/releases/v1.0", "https://gitlab.com/g/p/-/issues", "https://gitlab.com/g/p"],
+    ["https://codeberg.org/o/r/src/branch/main", "https://codeberg.org/o/r/releases"],
+  ];
+  let supportedSeen = 0;
+  let unsupportedSeen = 0;
+  for (const [first, ...next] of journeys) {
+    const page = loadContentScript(first, (msg, href) => handlePageMessage(msg, pageSender(env, href, {}, first)));
+    for (const [i, href] of [first, ...next].entries()) {
+      if (i > 0) {
+        page.location.href = href; // history.pushState; the worker sees the tab's URL change
+        page.notify();
+      }
+      await page.settle();
+      const listing = pageListing(href);
+      assert.equal(page.host.isConnected, !!listing, href);
+      if (!listing) {
+        unsupportedSeen++;
+        continue;
+      }
+      supportedSeen++;
+      const before = env.createdTabs.length;
+      await page.click({ isTrusted: true });
+      assert.equal(page.button.textContent, "Opened in Extainium", href);
+      assert.equal(env.createdTabs.length, before + 1, href);
+      assert.equal(new URL(env.createdTabs.at(-1).url).searchParams.get("add"), listing, href);
+    }
+  }
+  assert.ok(supportedSeen >= 9 && unsupportedSeen >= 6, `covers both kinds: ${supportedSeen} / ${unsupportedSeen}`);
+  // the store suffix and query are gone; the slug stays
+  assert.equal(new URL(env.createdTabs[0].url).searchParams.get("add"), CANONICAL);
 });

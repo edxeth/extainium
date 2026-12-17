@@ -148,6 +148,49 @@ export function listGroups(view) {
     .filter((g) => g.items.length);
 }
 
+// The Extensions list's section filter ("all" or a listGroups id), kept
+// across renders. select(id): a chip's click. view(view): { chips: [{ id,
+// label, count, pressed }] (All and each non-empty section; none for an
+// empty list), shown: the listGroups sections to show }; a chosen section
+// that emptied goes back to All and stays there. showAll(): showCard needs a
+// card whatever its section; true when the filter changed (render again).
+export function listFilter() {
+  let current = "all";
+  return {
+    get current() {
+      return current;
+    },
+    select(id) {
+      current = id;
+    },
+    view(view) {
+      const groups = listGroups(view);
+      if (!groups.some((g) => g.id === current)) current = "all";
+      const chips = view.length ? [{ id: "all", label: "All", items: view }, ...groups] : [];
+      return {
+        chips: chips.map((g) => ({ id: g.id, label: g.label, count: g.items.length, pressed: g.id === current })),
+        shown: current === "all" ? groups : groups.filter((g) => g.id === current),
+      };
+    },
+    showAll() {
+      const changed = current !== "all";
+      current = "all";
+      return changed;
+    },
+  };
+}
+
+// The Add preview's title for previewAdd's answer d: owner/repo, a forge
+// project's path, or for a store or update-URL item the installed name, else
+// the listing's name hint (d.name, optional, from the store link), else the
+// extension ID. The ID stays the identity: a title other than d.id shows it beside.
+export function previewTitle(d) {
+  if (d.kind === "github") return `${d.owner}/${d.repo}`;
+  if (d.kind === "forge") return d.path;
+  if (d.installed && d.installed.name) return d.installed.name;
+  return typeof d.name === "string" && d.name.trim() ? d.name.trim() : d.id;
+}
+
 // The popup's headline for trackedView's view: { state: "empty" | "update" |
 // "attention" | "not-applied" | "current", updates, attention (entries that
 // need a look in Extainium: an identity change, a server that offers no

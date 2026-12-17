@@ -28,7 +28,7 @@ import {
 } from "./store.js";
 import {
   CWS_ORIGINS, EDGE_UPDATE_URL, TITANIUM_HELPER_ID, cwsCheckBatches, edgeUpdatecheck, isCwsUpdateUrl, manifestName, originOf,
-  parseSourceInput, parseUpdateManifest, readUpdatecheck, updateUrlCheckUrl,
+  parseSourceInput, parseUpdateManifest, readUpdatecheck, sourceNameHint, updateUrlCheckUrl,
 } from "./sources.js";
 import { installCrx } from "./install.js";
 import { PAGE_STORE_ORIGINS } from "./pages.js";
@@ -842,9 +842,11 @@ async function addSourceRecordNow(record, what, { keepForPermissions = true } = 
 }
 
 // The record addRepo creates for a CWS or update-URL input (parseSourceInput's
-// result); ext: the installed extension with that ID, or null.
-function sourceRecordOf(parsed, ext) {
-  const name = ext ? ext.name : null;
+// result); ext: the installed extension with that ID, or null; hint: the
+// input's name hint (sourceNameHint), or null. Its name is the installed
+// extension's, else the hint (trackedView shows the installed name first anyway).
+function sourceRecordOf(parsed, ext, hint = null) {
+  const name = (ext && ext.name) || hint || null;
   return parsed.source === "cws" ? newSourceRecord("cws", parsed.id, { name })
     : newSourceRecord("updateUrl", parsed.id, { updateUrl: parsed.updateUrl, name });
 }
@@ -855,22 +857,24 @@ function sourceRecordOf(parsed, ext) {
 // A CWS item needs the CWS_ORIGINS host permissions, an Edge item its update
 // service's host (the first check fails without them).
 // assetChoice: { name, tag } of a release asset of a GitHub repo or forge project (the Add
-// preview's choice), or null: the template is derived from it and set in the
+// preview's choice), or null (any other value, also false, 0 or "", is
+// refused before anything is written): the template is derived from it and set in the
 // same operation, right after the first check; when that fails, the repo is
 // not tracked.
 export const addRepo = operation(async (input, assetChoice = null) => {
   const parsed = parseSourceInput(input);
   if (parsed.source === "cws" || parsed.source === "updateUrl") {
-    if (assetChoice) throw new Error(`add repo: ${input} is not a GitHub repo, so it has no release asset to choose`);
+    if (assetChoice !== null) throw new Error(`add repo: ${input} is not a GitHub repo, so it has no release asset to choose`);
     // Confirmed from the preview: a failure tracks nothing; its neededOrigins
     // let the preview ask for a host that became necessary since.
-    return addSourceRecordNow(sourceRecordOf(parsed, (await installedExtensions()).get(parsed.id) || null), "add repo", { keepForPermissions: false });
+    const ext = (await installedExtensions()).get(parsed.id) || null;
+    return addSourceRecordNow(sourceRecordOf(parsed, ext, sourceNameHint(input)), "add repo", { keepForPermissions: false });
   }
   const fresh = isForgeSource(parsed.source) ? newForgeRecord(parsed.source, parsed.host, parsed.path) : newRecord(parsed.owner, parsed.repo);
   const key = repoKey(fresh);
   let template = null;
-  if (assetChoice) {
-    if (typeof assetChoice.name !== "string" || typeof assetChoice.tag !== "string") {
+  if (assetChoice !== null) {
+    if (typeof assetChoice !== "object" || typeof assetChoice.name !== "string" || typeof assetChoice.tag !== "string") {
       throw new Error(`add repo: the asset choice for ${key} is not { name, tag }: ${JSON.stringify(assetChoice)}`);
     }
     template = deriveTemplate(assetChoice.name, assetChoice.tag);
@@ -915,6 +919,8 @@ function previewReleaseOf(releases) {
 // is not an operation and takes no lock). Returns one of:
 // - { kind: "existing", key }: the repo, or a record of the extension ID, is tracked already;
 // - { kind: "source", key, source: "cws" | "updateUrl", id, sourceLabel,
+//   name (only when not installed and the link names it: sourceNameHint's
+//   display hint, the record's name once added),
 //   installed: { name, version, icon } | null, needsOrigins, latest: {
 //   version, size } | null, unavailable: { malware } | null, state }: the
 //   update server's answer read as the first check reads it (querySources);
@@ -960,12 +966,13 @@ export async function previewAdd(input) {
   }
   if (isForgeSource(parsed.source)) return previewForge(parsed, records);
   const ext = (await installedExtensions()).get(parsed.id) || null;
-  const record = sourceRecordOf(parsed, ext);
+  const hint = ext ? null : sourceNameHint(input);
+  const record = sourceRecordOf(parsed, ext, hint);
   const key = repoKey(record);
   const found = records.find((r) => repoKey(r) === key || r.extensionId === parsed.id);
   if (found) return { kind: "existing", key: repoKey(found) };
   const preview = {
-    kind: "source", key, source: record.source, id: record.id, sourceLabel: sourceLabelOf(record),
+    kind: "source", key, source: record.source, id: record.id, sourceLabel: sourceLabelOf(record), ...(hint ? { name: hint } : {}),
     installed: ext ? { name: ext.name, version: ext.version, icon: bestIcon(ext) } : null,
     needsOrigins: await missingOriginsOf(neededOrigins(record)),
     latest: null, unavailable: null, state: sourceState(record, ext),
@@ -1148,13 +1155,7 @@ async function linkNow(key) {
   const newId = isCrxAsset ? await extensionIdFromCrx(await assetBytes(key, record, latest.asset, { head: true })) : await idOfKey(await ensureSigningKey(key));
   const exts = await installedExtensions();
   return withStateLock(async () => {
-    // One record per extension ID: error.trackedKey names the record that follows it.
-    const other = (await listRepos()).find((o) => repoKey(o) !== key && o.extensionId === newId);
-    if (other) {
-      const e = new Error(`link ${key}: extension ${newId} is already tracked as ${repoKey(other)}`);
-      e.trackedKey = repoKey(other);
-      throw e;
-    }
+    await refuseTrackedLocked(`link ${key}`, key, newId);
     const r = await getRepo(key);
     const next = r.extensionId && r.extensionId !== newId && exts.has(r.extensionId)
       ? { ...r, identityChange: { from: r.extensionId, to: newId, tag: latest.tag, asset: latest.asset.name } }
@@ -1164,11 +1165,25 @@ async function linkNow(key) {
   });
 }
 
+// One record per extension ID, inside withStateLock: throws "<what>: extension
+// <id> is already tracked as <other>" (error.trackedKey: other) when a record
+// other than key follows id.
+async function refuseTrackedLocked(what, key, id) {
+  const other = (await listRepos()).find((o) => repoKey(o) !== key && o.extensionId === id);
+  if (other) throw Object.assign(new Error(`${what}: extension ${id} is already tracked as ${repoKey(other)}`), { trackedKey: repoKey(other) });
+}
+
 // Accepts a pending identity change: the repo now tracks the new extension ID.
+// Refused, with the change left pending, while another record follows that ID
+// (it may have been tracked since the change was found).
 export const confirmIdentityChange = operation(async (key) => {
-  const record = await updateRepo(key, (r) => {
+  const record = await withStateLock(async () => {
+    const r = await getRepo(key);
     if (!r.identityChange) throw new Error(`confirm identity change of ${key}: no identity change is pending`);
-    return { ...r, extensionId: r.identityChange.to, identityChange: null };
+    await refuseTrackedLocked(`confirm identity change of ${key}`, key, r.identityChange.to);
+    const next = { ...r, extensionId: r.identityChange.to, identityChange: null };
+    await putRepo(next);
+    return next;
   });
   await refreshBadge();
   return record;
@@ -2030,9 +2045,11 @@ function identityError(key, record) {
 // Inside handOff's lock, for an install of tracked repo key: links the record
 // to extensionId, unless it is linked to another installed extension (exts):
 // then record.identityChange { from, to: extensionId, ...change } is set and
-// that record returned.
+// that record returned. Throws, changing nothing, when another record follows
+// extensionId (refuseTrackedLocked, "install <key>: ...").
 async function claimLocked({ key, change }, extensionId, exts) {
   const r = await getRepo(key);
+  if (r.extensionId !== extensionId) await refuseTrackedLocked(`install ${key}`, key, extensionId);
   if (r.extensionId && r.extensionId !== extensionId && exts.has(r.extensionId)) {
     const next = { ...r, identityChange: { from: r.extensionId, to: extensionId, ...change } };
     await putRepo(next);
@@ -2171,7 +2188,10 @@ async function installReleaseNow(key, tag, onProgress = () => {}, { acceptAccess
   const keyPkcs8 = isCrx(bytes) ? null : await ensureSigningKey(key);
   onProgress(keyPkcs8 ? "Packing and signing CRX…" : "Checking CRX…");
   const { crx, extensionId, manifest } = await prepare(bytes, keyPkcs8, asset.name);
-  // An asset of another installed extension is an identity change: decided before any review.
+  // An asset of another installed extension is an identity change, and an ID
+  // another record follows is refused: both decided before any review writes
+  // to the record. A new ID is linked only at the hand-off (claimLocked again
+  // there, under the same lock as the hand-off entry, against races).
   const exts = await installedExtensions();
   if (record.extensionId && record.extensionId !== extensionId && exts.has(record.extensionId)) {
     const changed = await withStateLock(() => claimLocked({ key, change: { tag: release.tag, asset: asset.name } }, extensionId, exts));
@@ -2179,6 +2199,8 @@ async function installReleaseNow(key, tag, onProgress = () => {}, { acceptAccess
       await refreshBadge();
       throw identityError(key, changed);
     }
+  } else if (record.extensionId !== extensionId) {
+    await withStateLock(() => refuseTrackedLocked(`install ${key}`, key, extensionId));
   }
   const accessReview = await reviewAccessNow(key, { extensionId, manifest, tag: release.tag, explicit: !!tag }, acceptAccess);
   if (accessReview) return { extensionId, version: manifest.version, name: manifest.name, accessReview };
@@ -2458,13 +2480,14 @@ export const trackInstalledFile = operation(async (input, fileResult) => {
     if (await findRepo(key)) throw new Error(`track ${key}: ${key} is already tracked`);
     const stored = await getFileKey(id);
     const fileKey = stored || fileResult.keyPkcs8;
+    const before = fileKey ? await getSigningKey(key) : null;
+    if (fileKey && !stored && before !== fileKey) {
+      const other = Object.entries(await listSigningKeys()).find(([, v]) => v === fileKey);
+      if (other) throw new Error(`track ${key}: the file's key (extension ${id}) is already the signing key of ${other[0]}`);
+    }
+    await refuseTrackedLocked(`track ${key}`, key, id);
     let createdKey = null;
     if (fileKey) {
-      const before = await getSigningKey(key);
-      if (!stored && before !== fileKey) {
-        const other = Object.entries(await listSigningKeys()).find(([, v]) => v === fileKey);
-        if (other) throw new Error(`track ${key}: the file's key (extension ${id}) is already the signing key of ${other[0]}`);
-      }
       const kept = await putSigningKeyIfAbsent(key, fileKey);
       if (kept !== fileKey) {
         throw new Error(`track ${key}: a different signing key (extension ${await idOfKey(kept)}) is stored for this repo; the file was signed as ${id}`);

@@ -1,6 +1,9 @@
 // The optional page button, injected (isolated world, top frame) into Edge
 // Add-ons, github.com, gitlab.com and codeberg.org pages (lib/pages.js
-// PAGE_SCRIPT_MATCHES; the last two only while Extainium holds their host). Which pages count is decided
+// PAGE_SCRIPT_MATCHES; the last two only while Extainium holds their host),
+// and into Chrome Web Store pages where the browser allows it
+// (PAGE_CWS_SCRIPT_MATCHES). It adds its own floating button and leaves the
+// page's own install button alone. Which pages count is decided
 // in one place, lib/pages.js: this script asks the service worker, which
 // judges the URL the browser reports for this frame, never one from here.
 // The stores and GitHub navigate without reloading: the worker sees the tab's

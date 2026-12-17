@@ -55,6 +55,22 @@ stays dismissed across updates.
   name template such as `uBlock0_{version}.chromium.crx` (`{version}` for the
   version, `*` for any text) to find the same file in later releases. Adding
   something already tracked shows its card instead.
+- **What a preview costs:** the preview is a real lookup, made when you tap
+  **Add** (or when a page handoff opens Extainium, see below): for a GitHub
+  repo it asks the GitHub API for the release list (one request per 30
+  releases, until a release that is not a pre-release and has a
+  `.crx`/`.zip` file turns up, at most
+  five). **Add to Extainium** does not reuse that answer: it runs the new
+  entry's own first check, which reads the repo's `releases.atom` feed (no
+  quota) and the API again, so the release, file and extension ID are
+  current when tracking starts. Adding a repo therefore uses the preview's
+  API requests plus those of one full API check (at most five each). A later
+  check uses the API only when the feed calls for it (see How it works), so
+  usually none while the feed shows no change. Without a token GitHub allows
+  60 per hour
+  (see GitHub token). GitLab, Codeberg, store and self-hosted previews are
+  likewise asked again on **Add to Extainium**. Cancel, or editing the field,
+  tracks nothing, but a lookup already sent has reached the server.
 - **GitLab and Codeberg:** paste a gitlab.com project link (also in nested
   groups, such as `https://gitlab.com/group/subgroup/project`) or a
   codeberg.org repository link; it works like a GitHub repo (preview, release
@@ -135,7 +151,23 @@ stays dismissed across updates.
   the store's or the update address's host, and again for a host that the
   update address or its download redirects to (Extainium names it; the
   `webRequest` permission, which shows no extra warning, lets it see where a
-  redirect goes). A store item that the store does
+  redirect goes). Access to the store's or update address's host is asked on
+  **Add**, before the preview: until you allow it, the preview contacts
+  nothing and shows **Allow access**; declining tracks nothing. A redirect
+  shows only in an allowed host's answer, so the preview has already asked
+  that host (and any allowed hops before it) when it asks for the
+  redirect's host; a host you have not allowed is never contacted. Once the
+  host is allowed, the preview asks the update server
+  about the extension ID (with the browser's version for the Chrome Web Store,
+  with the installed version for an update address) before anything is
+  tracked. After **Cancel** the access stays granted until Extainium gives
+  back hosts no card needs (when you remove a card, or when Extainium
+  itself is installed or updated). A store
+  link's readable part, the slug before the ID (`…/detail/<slug>/<id>`),
+  names an item that is not installed yet in the preview and on its card;
+  it comes from the link, not from the store, and the browser's own name
+  replaces it once the extension is installed. The ID alone decides what is
+  tracked; a bare ID has no such name. A store item that the store does
   not offer to this browser (too old a browser, Manifest V2, removed or
   flagged) is shown as not offered. Unmanaged installed extensions can be
   linked to a GitHub repo.
@@ -147,17 +179,23 @@ stays dismissed across updates.
   looks like a project page, so it shows **+** too; its preview then finds
   no project. Open the popup there and tap **Add this
   extension to Extainium** (or **Add this repository…**): Extainium opens with
-  the page's link filled in and runs the preview; when the item needs access to
-  an update host, the preview asks for it (**Allow access**). Reading the
-  open tab's address on that tap uses the `activeTab` permission, which shows
-  no install warning.
+  the page's link filled in (a store listing's link keeps its slug, for the
+  name above) and runs the preview right away, as **Add** would: a GitHub
+  repo is looked up at once; when the item's update host is not allowed
+  yet, the preview asks for it first (**Allow access**) and contacts nothing
+  before; access for a redirect's host is asked as on **Add**, after the
+  allowed hosts have answered. Reading the open tab's address on that tap
+  uses the `activeTab` permission, which shows no install warning.
 - **Page button (optional):** **Files & settings** > **Page button** adds an
   **Add to Extainium** button to Edge Add-ons listings and GitHub repository
   and release pages, and to gitlab.com and codeberg.org ones once Extainium
   has access to that site; it opens the same preview. Turning it on asks for the
   optional `scripting` permission and access to the two store sites;
-  turning it off gives both back. Chromium lets no extension change Chrome
-  Web Store pages, so there the toolbar **+** and the popup are the way.
+  turning it off gives both back. On Chrome Web Store listings the button
+  appears only if the browser lets extensions run scripts there. If it
+  doesn't appear, open Extainium from the toolbar and choose **Add this
+  extension to Extainium**. The store's **Add to Chrome** button still
+  uses the browser's own install flow.
 - **Install from file:** install a local `.crx` or `.zip` and optionally track it
   with a repo afterwards.
 - **Backup:** **Files & settings** > **Export** saves the list and signing keys;
@@ -277,15 +315,19 @@ confirmation.
 
 Extainium connects to GitHub: `api.github.com`, `github.com` (release
 feeds and download links) and GitHub's release download hosts
-(`objects.githubusercontent.com`, `release-assets.githubusercontent.com`).
-Only when you track such an extension, and after you allow the host, it also
+(`objects.githubusercontent.com`, `release-assets.githubusercontent.com`);
+GitHub previews and cards also show the owner's picture from GitHub.
+Only after you allow the host, it also
 connects to the Chrome Web Store's update hosts (`clients2.google.com`,
 `clients2.googleusercontent.com`, without cookies), to Microsoft Edge
 Add-ons' update and download hosts (`edge.microsoft.com`,
 `msedgeextensions.sf.tlu.dl.delivery.mp.microsoft.com`), to the extension's
-own update address, or to a GitLab or Forgejo instance you track a project
-on (`gitlab.com`, `codeberg.org` or your own) and the hosts its release
-files are served from, without cookies or a token. The page handoff reads the address of the tab you are on
+own update address, or to a GitLab or Forgejo instance (`gitlab.com`,
+`codeberg.org` or your own) and the hosts its release
+files are served from, without cookies or a token. It does so for an item
+you track, and for one you preview: the preview asks the same server before
+anything is tracked, and **Add to Extainium** asks it again (see What a
+preview costs). The page handoff reads the address of the tab you are on
 (GitHub, the store sites when the page button is on, and gitlab.com and
 codeberg.org when you track a project there) only to show the
 **+** badge and fill in the Add field. It sends no data anywhere else. The optional token is kept in

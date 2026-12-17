@@ -5,9 +5,9 @@
 // injected page button asks the worker, so there is no second copy).
 //   storeListing / githubListing / forgeListing / repoListing / pageListing:
 //     canonical Add input or null
-//   PAGE_STORE_ORIGINS / PAGE_SCRIPT_MATCHES / PAGE_SCRIPT_ID: the optional page button
+//   PAGE_STORE_ORIGINS / PAGE_SCRIPT_MATCHES / PAGE_SCRIPT_ID / PAGE_CWS_SCRIPT_*: the optional page button
 
-import { EDGE_STORE_ORIGIN, edgeListingId, parseSourceInput } from "./sources.js";
+import { EDGE_STORE_ORIGIN, storeLink } from "./sources.js";
 import { parseRepo } from "./releases.js";
 import { parseForgeInput } from "./forges.js";
 
@@ -19,14 +19,19 @@ export const CODEBERG_PAGE_ORIGIN = "https://codeberg.org/*";
 // stores' listing pages. With them the tab URL is visible, so the per-tab badge
 // also shows on store listings.
 export const PAGE_STORE_ORIGINS = [CWS_STORE_ORIGIN, EDGE_STORE_ORIGIN];
-// Where the button's script is registered. Not the Chrome Web Store: Chromium
-// never runs an extension's scripts there (ChromeExtensionsClient::IsScriptableURL,
-// "The extensions gallery cannot be scripted"); the badge and the popup cover it.
+// Where the button's script is registered: one registration for these hosts,
+// and one of its own for the Chrome Web Store (PAGE_CWS_SCRIPT_*), since a
+// browser may refuse or never run extension scripts there (Chromium:
+// ExtensionsClient::IsScriptableURL, "The extensions gallery cannot be
+// scripted"); that keeps the button on the other hosts, and on the store the
+// toolbar's + badge and the popup's Add this page remain.
 // gitlab.com and codeberg.org are not asked for with the button (a button
 // turned on before stays on): Chromium registers the script for them, and
 // runs it only once Extainium holds the host, as for a project tracked there.
 export const PAGE_SCRIPT_MATCHES = [EDGE_STORE_ORIGIN, GITHUB_PAGE_ORIGIN, GITLAB_PAGE_ORIGIN, CODEBERG_PAGE_ORIGIN];
 export const PAGE_SCRIPT_ID = "extainium-page-button";
+export const PAGE_CWS_SCRIPT_MATCHES = [CWS_STORE_ORIGIN];
+export const PAGE_CWS_SCRIPT_ID = "extainium-page-button-cws";
 
 // First path segments on github.com that are GitHub's own pages, not owners
 // (github.com/settings/profile, /orgs/x/..., /topics/x). GitHub reserves
@@ -50,23 +55,40 @@ const parse = (raw) => {
   }
 };
 
+// The slug of the canonical link for a name hint (sources.js storeLink), or
+// null: the hint's words joined by "-", each percent-encoded (everything but
+// unreserved characters), so the slug is one path segment carrying only the
+// hint, and sourceNameHint of the canonical link gives the same hint. A "-"
+// is appended where the slug would be "." or ".." (a dot segment the URL
+// parser removes) or ID-shaped (the stores' links read an ID-shaped first
+// segment as the ID); the hint drops it again.
+function hintSlug(hint) {
+  if (!hint) return null;
+  const encode = (w) => encodeURIComponent(w).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  const slug = hint.split(" ").map(encode).join("-");
+  return /^\.\.?$/.test(slug) || /^[a-p]{32}$/i.test(slug) ? `${slug}-` : slug;
+}
+
 // A Chrome Web Store (chromewebstore.google.com/detail/[<slug>/]<id>[/...])
 // or Edge Add-ons (microsoftedge.microsoft.com/addons/detail/[<slug>/]<id>)
-// listing as its canonical link without slug, query or fragment; else null.
-// https only, exact host (the URL origin, so a port or a look-alike host fails).
+// listing as its canonical link: <store>/detail/[<slug>/]<id>, the ID and
+// the name hint from the same parse as direct Add (sources.js storeLink), the
+// slug rebuilt from that hint (hintSlug), so nothing else of the URL (path
+// after the ID, query, fragment) is copied; else null. https only, exact host
+// (the URL origin, so a port or a look-alike host fails). Installed metadata,
+// not this slug, names a tracked extension; the ID alone is its identity.
+const STORE_BASES = {
+  "https://chromewebstore.google.com": ["cws", "https://chromewebstore.google.com/detail/"],
+  "https://microsoftedge.microsoft.com": ["edge", "https://microsoftedge.microsoft.com/addons/detail/"],
+};
+
 export function storeListing(raw) {
   const url = parse(raw);
-  if (!url) return null;
-  const edgeId = edgeListingId(url.href);
-  if (edgeId) return `https://microsoftedge.microsoft.com/addons/detail/${edgeId}`;
-  if (url.origin !== "https://chromewebstore.google.com") return null;
-  let source;
-  try {
-    source = parseSourceInput(url.href);
-  } catch {
-    return null; // a store page without an ID in its path
-  }
-  return source.source === "cws" ? `https://chromewebstore.google.com/detail/${source.id}` : null;
+  const [store, base] = (url && STORE_BASES[url.origin]) || [];
+  const link = store ? storeLink(url) : null;
+  if (!link || link.store !== store) return null;
+  const slug = hintSlug(link.hint);
+  return slug ? `${base}${slug}/${link.id}` : `${base}${link.id}`;
 }
 
 // A GitHub repository root (github.com/<owner>/<repo>[.git][/]) or a page

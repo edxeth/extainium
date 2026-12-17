@@ -10,7 +10,8 @@ import { newRecord, newSourceRecord } from "../src/lib/store.js";
 import { CWS_ORIGINS } from "../src/lib/sources.js";
 import { updatesXml } from "../scripts/release-files.js";
 import {
-  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, restartTip, isFileInstallEvent, listGroups, lookupGate, offersInstall, popupSummary,
+  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, restartTip, isFileInstallEvent, listFilter, listGroups, lookupGate, offersInstall, popupSummary,
+  previewTitle,
   popupUpdateOrigins, popupUpdates, updateQueue, updateTabHash, updateTabToken, waitingForBrowser,
 } from "../src/ui-logic.js";
 import { fakeChrome, fakeGithub } from "./helpers/fake-chrome.js";
@@ -388,3 +389,48 @@ test("the tip on applying a waiting update now shows only on desktop, for a hand
   assert.equal(restartTip("android", false), null);
 });
 
+
+// Issue #12 (store-name hints): before installation a store preview may carry the listing's
+// name (previewAdd's optional name); the installed name wins, and the ID stays the fallback.
+test("a store preview's title is the installed name, else the listing's name, else the extension ID", () => {
+  const source = (extra) => ({ kind: "source", id: ID, sourceLabel: "Chrome Web Store", installed: null, ...extra });
+  assert.equal(previewTitle(source({ installed: { name: "Installed Name" }, name: "listing-name" })), "Installed Name");
+  assert.equal(previewTitle(source({ name: "listing-name" })), "listing-name");
+  assert.equal(previewTitle(source({})), ID);
+  for (const name of ["", "   ", null, 7]) assert.equal(previewTitle(source({ name })), ID, JSON.stringify(name));
+  assert.equal(previewTitle({ kind: "github", owner: "o", repo: "r", name: "x" }), "o/r");
+  assert.equal(previewTitle({ kind: "forge", path: "g/p", name: "x" }), "g/p");
+});
+
+// DESIGN.md Extensions list filter chips: All and each non-empty section with its count; the chosen
+// section stays chosen across renders, and goes back to All when its section empties or a card must show.
+test("the list filter keeps its section, counts every chip, and falls back to All", () => {
+  const v = (key, state) => ({ key, state, ext: null, record: { error: null } });
+  const view = [v("a", "update"), v("b", "not-installed"), v("c", "update")];
+  const filter = listFilter();
+  const all = filter.view(view);
+  assert.equal(filter.current, "all");
+  assert.deepEqual(all.chips, [
+    { id: "all", label: "All", count: 3, pressed: true },
+    { id: "updates", label: "Updates", count: 2, pressed: false },
+    { id: "new", label: "New", count: 1, pressed: false },
+  ]);
+  assert.deepEqual(all.shown.map((g) => g.id), ["updates", "new"]);
+
+  filter.select("new");
+  const chosen = filter.view(view);
+  assert.deepEqual([filter.current, chosen.shown.map((g) => [g.id, g.items.map((x) => x.key)])], ["new", [["new", ["b"]]]]);
+  assert.deepEqual(chosen.chips.filter((c) => c.pressed).map((c) => c.id), ["new"]);
+  assert.deepEqual(chosen.chips.map((c) => c.count), [3, 2, 1], "counts do not depend on the chosen section");
+
+  const emptied = filter.view([v("a", "update")]);
+  assert.deepEqual([filter.current, emptied.shown.map((g) => g.id)], ["all", ["updates"]], "its section emptied");
+  assert.equal(filter.view(view).shown.length, 2, "stays on All when the section comes back");
+
+  assert.deepEqual(filter.view([]), { chips: [], shown: [] }, "no chips for an empty list");
+
+  filter.select("updates");
+  assert.equal(filter.showAll(), true, "showing a card leaves a section: a render is due");
+  assert.equal(filter.current, "all");
+  assert.equal(filter.showAll(), false, "already All: nothing to render");
+});

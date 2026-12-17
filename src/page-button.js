@@ -1,10 +1,13 @@
 // The page handoff: the options page URL that opens Add for a supported page
 // (popup and page button), and the optional page button (Files & settings):
 // a content script on store listings and GitHub, GitLab and Codeberg repository pages, registered
-// while Extainium holds the optional "scripting" permission and the store hosts.
+// while Extainium holds the optional "scripting" permission and the store hosts. On the Chrome
+// Web Store only where the browser allows it (a registration of its own, see lib/pages.js).
 // Registration and removal run in the service worker only (background.js), one at a time.
 
-import { PAGE_SCRIPT_ID, PAGE_SCRIPT_MATCHES, PAGE_STORE_ORIGINS, pageListing } from "./lib/pages.js";
+import {
+  PAGE_CWS_SCRIPT_ID, PAGE_CWS_SCRIPT_MATCHES, PAGE_SCRIPT_ID, PAGE_SCRIPT_MATCHES, PAGE_STORE_ORIGINS, pageListing,
+} from "./lib/pages.js";
 import { releasePageButtonOrigins } from "./lib/manager.js";
 import { refreshStoreTab } from "./store-discovery.js";
 
@@ -23,21 +26,35 @@ export const PAGE_BUTTON_PERMISSIONS = { permissions: ["scripting"], origins: PA
 
 export const pageButtonGranted = () => chrome.permissions.contains(PAGE_BUTTON_PERMISSIONS);
 
+// The button's registrations. optional: a browser that refuses it (the Chrome
+// Web Store) leaves the button on for the others; the next sync tries again.
+const REGISTRATIONS = [
+  { id: PAGE_SCRIPT_ID, matches: PAGE_SCRIPT_MATCHES, optional: false },
+  { id: PAGE_CWS_SCRIPT_ID, matches: PAGE_CWS_SCRIPT_MATCHES, optional: true },
+];
+const SCRIPT_IDS = REGISTRATIONS.map((r) => r.id);
+
 // Registers the content script while the permissions are granted, and removes
 // it when they are not. Returns whether the button is on.
 export async function syncPageButton() {
   const on = await pageButtonGranted();
   // chrome.scripting exists only while "scripting" is granted.
   if (!chrome.scripting) return false;
-  const [script] = await chrome.scripting.getRegisteredContentScripts({ ids: [PAGE_SCRIPT_ID] });
+  const scripts = await chrome.scripting.getRegisteredContentScripts({ ids: SCRIPT_IDS });
   // Chromium reports the matches sorted, not in the registered order.
   const same = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
-  const current = script && same(script.matches, PAGE_SCRIPT_MATCHES) && same(script.js, [PAGE_SCRIPT_FILE]);
-  if (script && (!on || !current)) await chrome.scripting.unregisterContentScripts({ ids: [PAGE_SCRIPT_ID] });
-  if (on && !current) {
-    await chrome.scripting.registerContentScripts([{
-      id: PAGE_SCRIPT_ID, matches: PAGE_SCRIPT_MATCHES, js: [PAGE_SCRIPT_FILE], runAt: "document_idle",
-    }]);
+  for (const { id, matches, optional } of REGISTRATIONS) {
+    const script = scripts.find((s) => s.id === id);
+    const current = script && same(script.matches, matches) && same(script.js, [PAGE_SCRIPT_FILE]);
+    if (script && (!on || !current)) await chrome.scripting.unregisterContentScripts({ ids: [id] });
+    if (!on || current) continue;
+    try {
+      await chrome.scripting.registerContentScripts([{ id, matches, js: [PAGE_SCRIPT_FILE], runAt: "document_idle" }]);
+    } catch (e) {
+      if (!optional) throw e;
+      // The browser does not let extensions script these pages: the toolbar's + stays there.
+      console.warn(`[Extainium] page button not registered for ${matches.join(", ")}: ${e.message}`);
+    }
   }
   return on;
 }
@@ -47,8 +64,8 @@ export async function syncPageButton() {
 // already running in open pages to ask again, which removes their buttons.
 export async function disablePageButton() {
   if (chrome.scripting) {
-    const scripts = await chrome.scripting.getRegisteredContentScripts({ ids: [PAGE_SCRIPT_ID] });
-    if (scripts.length) await chrome.scripting.unregisterContentScripts({ ids: [PAGE_SCRIPT_ID] });
+    const scripts = await chrome.scripting.getRegisteredContentScripts({ ids: SCRIPT_IDS });
+    if (scripts.length) await chrome.scripting.unregisterContentScripts({ ids: scripts.map((s) => s.id) });
   }
   await chrome.permissions.remove({ permissions: ["scripting"] });
   await releasePageButtonOrigins();

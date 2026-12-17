@@ -77,7 +77,7 @@ test("adding a CWS link checks the store anonymously and the view shows the anno
   assert.equal(view.key, JB_KEY);
   assert.equal(view.source, "cws");
   assert.equal(view.record.extensionId, JUST_BLACK);
-  assert.equal(view.title, JUST_BLACK, "not installed and no name known yet: the ID");
+  assert.equal(view.title, "just black", "not installed: the link's name hint (sourceNameHint)");
   assert.equal(view.sourceLabel, "Chrome Web Store");
   assert.equal(view.sourceUrl, `https://chromewebstore.google.com/detail/${JUST_BLACK}`);
   assert.deepEqual(view.needsOrigins, []);
@@ -1139,6 +1139,59 @@ test("addRepo with an asset choice it cannot use tracks nothing", async () => {
   fakeGithub([{ tag: "v1.0", assets: [{ name: "ext.crx", bytes: new Uint8Array(64) }] }]);
   await assert.rejects(addRepo("o/r", { name: "ext.crx", tag: "v1.0" }));
   assert.equal(Object.keys(env.store).filter((k) => k.startsWith("repo:")).length, 0);
+});
+
+// Issue #12: the listing link's slug names an item that is not installed, in the preview and on its card, until the browser names it.
+test("a store listing's slug names an uninstalled item in the preview and the record; the installed name wins", async () => {
+  const env = profile();
+  env.granted.add("https://edge.microsoft.com/*");
+  fakeGithub([]);
+  fakeUpdateServers({
+    cws: { [JUST_BLACK]: REAL_APPS.get(JUST_BLACK) },
+    files: { [EDGE_UPDATE_URL]: updatesXml({ appid: RSA_ID, version: "1.0", codebase: "https://example.org/edge.crx" }) },
+  });
+  const cwsLink = `https://chromewebstore.google.com/detail/just-black/${JUST_BLACK}`;
+  const edgeLink = `https://microsoftedge.microsoft.com/addons/detail/u-block_origin/${RSA_ID}`;
+  const before = storeSnapshot(env);
+  assert.deepEqual([(await previewAdd(cwsLink)).name, (await previewAdd(edgeLink)).name], ["just black", "u block origin"]);
+  assert.equal("name" in (await previewAdd(JUST_BLACK)), false, "no slug, no hint");
+  assert.equal(storeSnapshot(env), before, "the previews write nothing");
+  await addRepo(cwsLink);
+  await addRepo(edgeLink);
+  assert.deepEqual([env.store[`repo:${JB_KEY}`].name, env.store[`repo:url:${RSA_ID}`].name], ["just black", "u block origin"]);
+  assert.equal(env.store[`repo:${JB_KEY}`].extensionId, JUST_BLACK, "the ID stays the identity");
+  const title = async (key) => (await trackedView()).find((v) => v.key === key).title;
+  assert.equal(await title(JB_KEY), "just black");
+  await browserInstalls(env, JUST_BLACK, "3", "Just Black");
+  assert.equal(await title(JB_KEY), "Just Black", "the browser's name wins once installed");
+  // Installed before the add: the browser's name, in the preview (installed.name only) and the record.
+  await removeRepo(JB_KEY);
+  for (const o of CWS_ORIGINS) env.granted.add(o); // a removal may release the hosts
+  const p = await previewAdd(cwsLink);
+  assert.deepEqual([p.installed.name, "name" in p], ["Just Black", false]);
+  await addRepo(cwsLink);
+  assert.equal(env.store[`repo:${JB_KEY}`].name, "Just Black");
+  // A bare ID names nothing: the card shows the ID.
+  await removeRepo(`url:${RSA_ID}`);
+  env.granted.add("https://edge.microsoft.com/*");
+  await addRepo(`https://microsoftedge.microsoft.com/addons/detail/${RSA_ID}`);
+  assert.equal(await title(`url:${RSA_ID}`), RSA_ID);
+});
+
+// Contract: assetChoice is null or { name, tag }; any other value, also a falsey one, is refused before a record is created.
+test("addRepo refuses a malformed asset choice, also false, 0 or an empty string, and tracks nothing", async () => {
+  const env = profile();
+  fakeGithub([{ tag: "v1.0", assets: [{ name: "ext.crx", bytes: RSA_CRX }] }]);
+  const servers = fakeUpdateServers({ cws: { [JUST_BLACK]: REAL_APPS.get(JUST_BLACK) } });
+  for (const choice of [false, 0, "", "ext.crx", [], { name: "ext.crx", tag: 1 }]) {
+    await assert.rejects(addRepo("o/r", choice), new RegExp(`^Error: add repo: the asset choice for o/r is not \\{ name, tag \\}: ${JSON.stringify(choice).replace(/[[\]{}]/g, "\\$&")}$`), JSON.stringify(choice));
+    await assert.rejects(addRepo(JUST_BLACK, choice), new RegExp(`^Error: add repo: ${JUST_BLACK} is not a GitHub repo, so it has no release asset to choose$`), JSON.stringify(choice));
+  }
+  assert.deepEqual(Object.keys(env.store).filter((k) => /^(?:repo|key):/.test(k)), []);
+  assert.deepEqual(servers.requests, [], "nothing was asked");
+  // null and an omitted choice still add.
+  assert.equal(await addRepo("o/r", null), "o/r");
+  assert.equal(await addRepo(JUST_BLACK), JB_KEY);
 });
 
 // ---- review round 1 of the Add preview: one record per ID, a usable choice, full rollback, pagination, isolated checks ----

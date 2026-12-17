@@ -84,6 +84,22 @@ const CASES = [
   [`link a/b: extension ${ID} is already tracked as cws:${ID}`, "This extension is already tracked. Its card is on the Extensions tab."],
   [`add repo: release v1.0 of o/r has no file "ext.crx"`, "That release file is no longer there. Tap Add again to see the current files."],
   ["add repo: the file name template ext-{version}.crx of o/r does not select exactly one file to install", "That file can no longer be told apart from the release's other files. Tap Add again and choose a file."],
+  // issue #12: a malformed or falsey Add preview file choice (manager.js addRepo) is refused before any record exists
+  ['add repo: the asset choice for o/r is not { name, tag }: false', "That file choice is not valid, so nothing was added. Tap Add again and choose a file."],
+  ['add repo: the asset choice for gitlab:gitlab.com/g/p is not { name, tag }: {"name":"ext.crx"}', "That file choice is not valid, so nothing was added. Tap Add again and choose a file."],
+  // issue #12: a store or self-hosted source added with a file choice (manager.js addRepo)
+  [`add repo: https://chromewebstore.google.com/detail/x/${ID} is not a GitHub repo, so it has no release asset to choose`,
+    "Store and self-hosted extensions have no release files to choose from."],
+  // issue #12: one record per extension ID, also when tracking a file, confirming a new ID or installing a chosen release
+  [`track o/r: extension ${ID} is already tracked as cws:${ID}`, "This extension is already tracked. Its card is on the Extensions tab."],
+  // review F6: these come from a chosen release (installRelease) and equally from a
+  // local file signed with the repo's key (installFile), so the remedy names neither
+  [`confirm identity change of o/r: extension ${ID} is already tracked as a/b`,
+    "The new ID is already tracked as a/b, so it was not adopted. Install a different file, or remove that card first."],
+  [`install o/r v1.0: extension ${ID} is already tracked as cws:${ID}`,
+    "This file belongs to an extension that is already tracked, so nothing was installed. Install a different file, or remove that card first."],
+  [`install o/r: extension ${ID} is already tracked as a/b`,
+    "This file belongs to an extension that is already tracked as a/b, so nothing was installed. Install a different file, or remove that card first."],
   [`track ${ID}: no installed extension has this ID`, "This extension is no longer installed, so nothing was tracked."],
   [`link ${ID}: not a GitHub repository: "abc"`, "Enter the extension's GitHub repository as owner/repo or a github.com link."],
 ];

@@ -3,6 +3,12 @@
 All notable changes to Extainium are listed here. Versions match the
 `version` in `src/manifest.json` and the GitHub releases.
 
+## [Unreleased]
+
+- The optional **Add to Extainium** button now includes Chrome Web Store
+  listings where the browser allows it. The toolbar remains available
+  when the browser restricts changes to store pages.
+
 ## [0.2.0] - 2026-12-17
 
 ### New Features
@@ -59,8 +65,8 @@ All notable changes to Extainium are listed here. Versions match the
 - Added an optional page button (**Files & settings** > **Page button**): an
   **Add to Extainium** button on Edge Add-ons listings and GitHub repository
   pages. Turning it on asks for the optional `scripting` permission and
-  access to the two store sites; turning it off gives them back. Chrome Web
-  Store pages cannot show it, since Chromium lets no extension change them.
+  access to the two store sites; turning it off gives them back. In 0.2.0,
+  Chrome Web Store listings use the toolbar instead.
 - Added release notes to GitHub cards: when a release is offered, **What's
   new in <tag>** opens its notes (plain text, links clickable) before you
   update. Long notes are cut; the notes link on the card has the full text.
@@ -244,7 +250,8 @@ First public release. Extainium is a fork of jqssun's
 - Added self-updates from this repository's latest release.
 - Added clean-up of the downloaded `.crx` copies after each install.
 
-[Unreleased]: https://github.com/edxeth/extainium/compare/v0.1.21...HEAD
+[Unreleased]: https://github.com/edxeth/extainium/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/edxeth/extainium/compare/v0.1.21...v0.2.0
 [0.1.21]: https://github.com/edxeth/extainium/compare/v0.1.20...v0.1.21
 [0.1.20]: https://github.com/edxeth/extainium/compare/v0.1.19...v0.1.20
 [0.1.19]: https://github.com/edxeth/extainium/compare/v0.1.18...v0.1.19
