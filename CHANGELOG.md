@@ -3,7 +3,20 @@
 All notable changes to Extainium are listed here. Versions match the
 `version` in `src/manifest.json` and the GitHub releases.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-17
+
+### New Features
+
+- **GitLab and Codeberg releases**: follow, install and update extensions
+  from gitlab.com, codeberg.org and self-hosted GitLab or Forgejo releases,
+  like GitHub repos. See [Use](README.md#use).
+- **Microsoft Edge Add-ons**: install and update extensions from Edge
+  Add-ons listings. See [Use](README.md#use).
+- **Preview before Add, and Add this page**: see what a link points to
+  before tracking it, and add the store listing or repository you are on
+  from the toolbar popup. See [Use](README.md#use).
+- **Review of updates that want new access**: an update that asks for more
+  permissions or sites waits on its card until you allow it.
 
 ### Added
 
@@ -121,6 +134,18 @@ All notable changes to Extainium are listed here. Versions match the
   **Always prompt for install**), instead of "If you clicked Add".
 - Fixed turning on **Include pre-releases** showing `[object Object]` as a
   message.
+- Fixed a newer pending install being forgotten when two builds of one
+  extension were handed to the browser close together and the browser then
+  installed the older one. Extainium now orders the prompts by when the
+  browser finished each download and keeps every prompt whose order is
+  uncertain pending.
+- Fixed an install being lost when the Extainium page closed right after
+  the download started, before the browser had given it an ID. Extainium now
+  finds that download and follows it.
+- Fixed a GitHub entry's file name template or **Include pre-releases**
+  switching it to an extension that another entry already follows. The
+  change is now refused with "This extension is already tracked", and the
+  old setting stays.
 
 ## [0.1.21] - 2026-11-24
 
