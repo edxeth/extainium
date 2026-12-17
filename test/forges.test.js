@@ -143,10 +143,12 @@ test("an exhausted anonymous rate limit is an error naming the host and when it 
   fakeForge({ api: "https://gitlab.com/api/v4/projects/g%2Fp/releases", pages: [savedAnswer("gitlab-429.headers", "gitlab-429.txt")] });
   const before = Date.now();
   const err = await addRepo("https://gitlab.com/g/p").catch((e) => e);
+  const after = Date.now();
   const m = /^fetch gitlab:gitlab\.com\/g\/p releases: gitlab\.com API rate limit exceeded until (.+)$/.exec(err.message);
   assert.ok(m, err.message);
-  // Retry-After: 2188 seconds in the saved answer.
-  assert.equal(m[1], new Date(before + 2188 * 1000).toLocaleTimeString());
+  // Retry-After: 2188 seconds in the saved answer, counted from when the answer came (between before and after).
+  const resetAt = (t) => new Date(t + 2188 * 1000).toLocaleTimeString();
+  assert.ok([resetAt(before), resetAt(after)].includes(m[1]), `${m[1]} is not ${resetAt(before)} or ${resetAt(after)}`);
   assert.deepEqual(repoKeys(env), [], "a failed first check tracks nothing");
   assert.equal(friendly(err).text, `gitlab.com limits how often Extainium may ask without an account. Try again after ${m[1]}.`);
 });
