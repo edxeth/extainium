@@ -14,12 +14,25 @@ import { readEntry } from "./zip.js";
 export const EDGE_UPDATE_URL = "https://edge.microsoft.com/extensionwebstorebase/v1/crx?response=updatecheck&prod=edgecrx&acceptformat=crx3";
 export const EDGE_STORE_ORIGIN = "https://microsoftedge.microsoft.com/*";
 
-export function edgeListingId(raw) {
+const looseUrl = (raw) => {
+  try {
+    return new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : "https://" + raw);
+  } catch {
+    return null;
+  }
+};
+
+function edgeListingInfo(raw) {
   try {
     const url = new URL(raw);
     if (url.origin !== "https://microsoftedge.microsoft.com") return null;
-    return /^\/addons\/detail\/(?:[^/]+\/)?([a-p]{32})\/?$/i.exec(url.pathname)?.[1].toLowerCase() || null;
+    const m = /^\/addons\/detail\/(?:([^/]+)\/)?([a-p]{32})\/?$/i.exec(url.pathname);
+    return m ? { id: m[2].toLowerCase(), slug: m[1] || null } : null;
   } catch { return null; }
+}
+
+export function edgeListingId(raw) {
+  return edgeListingInfo(raw)?.id || null;
 }
 
 // Edge sometimes announces an HTTP delivery URL over its HTTPS update service.
@@ -51,7 +64,7 @@ export const CWS_MAX_URL_LENGTH = 7000;
 // link. New store: chromewebstore.google.com/detail/[<slug>/]<id>[/...]; old
 // store: chrome.google.com/webstore/detail/[<slug>/]<id>[/...]. Throws when
 // it is a store link without an ID in that place.
-function cwsLinkId(url, raw) {
+function cwsLinkInfo(url, raw) {
   const host = url.hostname.toLowerCase();
   const parts = url.pathname.split("/").filter(Boolean);
   let rest;
@@ -59,9 +72,47 @@ function cwsLinkId(url, raw) {
   else if (host === "chrome.google.com" && parts[0] === "webstore") rest = parts[1] === "detail" ? parts.slice(2) : null;
   else return null;
   // [<id>, ...] or [<slug>, <id>, ...]
-  const id = rest && [rest[0], rest[1]].find((p) => p !== undefined && /^[a-p]{32}$/i.test(p));
-  if (!id) throw new Error(`parse source: no extension ID (32 letters a-p) in the Chrome Web Store link "${raw}"`);
-  return id.toLowerCase();
+  const at = rest ? [rest[0], rest[1]].findIndex((p) => p !== undefined && /^[a-p]{32}$/i.test(p)) : -1;
+  if (at < 0) throw new Error(`parse source: no extension ID (32 letters a-p) in the Chrome Web Store link "${raw}"`);
+  return { id: rest[at].toLowerCase(), slug: at > 0 ? rest[at - 1] : null };
+}
+
+const decodeSlug = (s) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return null;
+  }
+};
+
+// The human-readable slug of a CWS or Edge store link (the detail path's name
+// segment), or null. Purely a display hint; never used for identity.
+export function sourceSlug(text) {
+  const raw = String(text).trim();
+  const url = looseUrl(raw);
+  if (!url || !/^https?:$/i.test(url.protocol)) return null;
+  const edge = edgeListingInfo(url.href);
+  if (edge) return edge.slug ? decodeSlug(edge.slug) : null;
+  try {
+    const info = cwsLinkInfo(url, raw);
+    return info && info.slug ? decodeSlug(info.slug) : null;
+  } catch {
+    return null;
+  }
+}
+
+// A display-name hint from a store link's slug ("kiss-translator" -> "Kiss
+// Translator"); null when no slug can be read. The installed extension's name
+// replaces it once available.
+export function sourceNameHint(text) {
+  const slug = sourceSlug(text);
+  if (!slug) return null;
+  const words = slug.replace(/[-_\s]+/g, " ").trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return null;
+  const name = words
+    .map((w) => (/[A-Z]/.test(w.slice(1)) ? w : w.charAt(0).toUpperCase() + w.slice(1)))
+    .join(" ");
+  return name.slice(0, 120).trim() || null;
 }
 
 // "owner/repo", a github.com URL, a CWS link or a bare extension ID ->
@@ -74,15 +125,10 @@ export function parseSourceInput(text) {
   if (edgeId) return { source: "updateUrl", id: edgeId, updateUrl: EDGE_UPDATE_URL };
   if (/^[a-p]{32}$/i.test(raw)) return { source: "cws", id: raw.toLowerCase() };
   if (/^[a-z]{32}$/i.test(raw)) throw new Error(`parse source: "${raw}" is not an extension ID: an ID has 32 letters a-p`);
-  let url = null;
-  try {
-    url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : "https://" + raw);
-  } catch {
-    url = null;
-  }
+  const url = looseUrl(raw);
   if (url && /^https?:$/.test(url.protocol)) {
-    const id = cwsLinkId(url, raw);
-    if (id) return { source: "cws", id };
+    const info = cwsLinkInfo(url, raw);
+    if (info) return { source: "cws", id: info.id };
   }
   return { source: "github", ...parseRepo(raw) };
 }

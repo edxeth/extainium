@@ -131,6 +131,11 @@ stays dismissed across updates.
   quota, and calls the GitHub API only when the feed shows a change, the asset
   template or pre-release setting changed, the last full check is over 24 hours
   old, or the feed is unavailable or not in GitHub's plain Atom form.
+- The Add preview looks up the latest release or update feed before anything is
+  tracked; confirming Add runs the normal check again, so adding a GitHub repo
+  costs one extra API lookup (a GitHub token avoids the 60/hour limit).
+  Store links whose URL includes a name slug show that readable hint until the
+  installed extension supplies its real name and icon.
 - A release or file that would install under a different extension ID than the
   installed one waits for your confirmation, because the extension's data does
   not carry over.
@@ -194,13 +199,14 @@ confirmation.
 Extainium connects to GitHub: `api.github.com`, `github.com` (release
 feeds and download links) and GitHub's release download hosts
 (`objects.githubusercontent.com`, `release-assets.githubusercontent.com`).
-Only when you track such an extension, and after you allow the host, it also
-connects to the Chrome Web Store's update hosts (`clients2.google.com`,
-`clients2.googleusercontent.com`, without cookies) or to the extension's own
-update address. It sends no data anywhere else. The optional token is kept in
-`chrome.storage.local` and sent only to `api.github.com`. The backup file
-contains the signing keys of your `.zip`-based extensions: keep it private.
-Without those keys a reinstall gets a new extension ID and loses its data.
+Only when you preview or track such an extension, and after you allow the
+host, it also connects to the Chrome Web Store's update hosts
+(`clients2.google.com`, `clients2.googleusercontent.com`, without cookies) or
+to the extension's own update address. It sends no data anywhere else. The
+optional token is kept in `chrome.storage.local` and sent only to
+`api.github.com`. The backup file contains the signing keys of your
+`.zip`-based extensions: keep it private. Without those keys a reinstall gets
+a new extension ID and loses its data.
 
 ## Build
 
@@ -242,7 +248,7 @@ Extainium is a fork of the
 jqssun, whose CRX3 packer and zip handling it builds on. GPL-2.0, see
 [LICENSE](LICENSE).
 
-Store listings and GitHub repository pages show a **+** toolbar badge when
-detected. Other pages keep the update-count badge. A **+** identifies a page
-that can be added; availability and browser compatibility are checked in the
-Add preview.
+Store listings show a **+** toolbar badge when store access is enabled; GitHub
+repository pages show it using the required GitHub host permission. Other pages
+keep the update-count badge. A **+** identifies a page that can be added;
+availability and browser compatibility are checked in the Add preview.

@@ -9,7 +9,10 @@ import * as manager from "../src/lib/manager.js";
 import { newRecord, newSourceRecord } from "../src/lib/store.js";
 import { CWS_ORIGINS } from "../src/lib/sources.js";
 import { updatesXml } from "../scripts/release-files.js";
-import { addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, listGroupOf, listGroups, offersInstall, popupSummary, popupUpdateOrigins } from "../src/ui-logic.js";
+import {
+  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, listGroupOf, listGroups, listSections, offersInstall,
+  popupRowUpdate, popupSummary, popupUpdateAllState, popupUpdateOrigins, previewAnswer, previewNeededOrigins, previewRequest,
+} from "../src/ui-logic.js";
 import { fakeChrome, fakeGithub } from "./helpers/fake-chrome.js";
 import { JUST_BLACK, REAL_APPS, fakeUpdateServers, fixtureText } from "./helpers/fake-update.js";
 
@@ -136,6 +139,49 @@ test("the popup asks once for every host its update actions need", () => {
     entry("url:xyz", ["https://clients2.google.com/*"]),
   ]), ["https://api.github.com/*", "https://clients2.google.com/*", "https://clients2.googleusercontent.com/*"]);
   assert.deepEqual(popupUpdateOrigins([]), []);
+});
+
+test("the list filter falls back to all when its section disappears", () => {
+  const v = (key, state) => ({ key, state, record: { error: null } });
+  const view = [v("up", "update"), v("cur", "current")];
+  const all = listSections(view, "all");
+  assert.deepEqual([all.active, all.sections.map((g) => g.id), all.groups.map((g) => g.id)], ["all", ["updates", "current"], ["updates", "current"]]);
+  const one = listSections(view, "updates");
+  assert.deepEqual([one.active, one.sections.map((g) => g.id), one.groups.map((g) => g.id)], ["updates", ["updates"], ["updates", "current"]]);
+  const gone = listSections(view, "new");
+  assert.deepEqual([gone.active, gone.sections.map((g) => g.id)], ["all", ["updates", "current"]]);
+});
+
+test("preview answers ignore edits/superseded requests and shape source, GitHub and existing results", () => {
+  const req = previewRequest(0, "  o/r  ");
+  assert.deepEqual(req, { seq: 1, input: "o/r" });
+  const source = { kind: "source", key: "o/r", sourceLabel: "GitHub" };
+  assert.deepEqual(previewAnswer(req, req.seq, "o/r", source), { stale: false, revealKey: null, state: { kind: "source", input: "o/r", data: source } });
+  assert.deepEqual(previewAnswer(req, req.seq + 1, "o/r", source), { stale: true, state: null, revealKey: null });
+  assert.deepEqual(previewAnswer(req, req.seq, "other", source), { stale: true, state: null, revealKey: null });
+  assert.deepEqual(previewAnswer(req, req.seq, "o/r", { kind: "existing", key: "cws:x" }), { stale: false, revealKey: "cws:x", state: null });
+  const github = { kind: "github", owner: "o", repo: "r", key: "o/r", release: { tag: "v1", assets: [{ name: "notes.txt", package: false }, { name: "ext-1.crx", package: true }] } };
+  const gh = previewAnswer(req, req.seq, "o/r", github);
+  assert.equal(gh.stale, false);
+  assert.deepEqual([gh.state.kind, gh.state.assetName, gh.state.tag], ["github", "ext-1.crx", "v1"]);
+  const none = previewRequest(req.seq, "x");
+  assert.equal(previewAnswer(none, none.seq, "x", { kind: "github", owner: "o", repo: "r", release: null }).state.assetName, null);
+  assert.deepEqual(previewNeededOrigins(Object.assign(new Error("x"), { neededOrigins: ["https://a/*", "https://a/*", "https://b/*"] })), ["https://a/*", "https://b/*"]);
+  assert.deepEqual(previewNeededOrigins(new Error("x")), []);
+});
+
+test("popup update controls reflect busy rows, Update all and the selected state", () => {
+  const updates = [{ key: "a" }];
+  const none = new Set();
+  const busy = new Set(["a"]);
+  assert.deepEqual(popupRowUpdate("a", none, false), { busy: false, blocked: false });
+  assert.deepEqual(popupRowUpdate("a", busy, false), { busy: true, blocked: true });
+  assert.deepEqual(popupRowUpdate("b", busy, false), { busy: false, blocked: true });
+  assert.deepEqual(popupRowUpdate("b", none, true), { busy: false, blocked: true });
+  assert.deepEqual(popupUpdateAllState(updates, none, false), { hidden: false, label: "Update all", busy: false, blocked: false, openPrimary: false });
+  assert.deepEqual(popupUpdateAllState(updates, busy, false), { hidden: false, label: "Update all", busy: false, blocked: true, openPrimary: false });
+  assert.deepEqual(popupUpdateAllState(updates, none, true), { hidden: false, label: "Updating…", busy: true, blocked: true, openPrimary: false });
+  assert.deepEqual(popupUpdateAllState([], none, false), { hidden: true, label: "Update all", busy: false, blocked: true, openPrimary: true });
 });
 
 // F12 (closure repros file-ui.test.mjs): the install-from-file status follows the lib's

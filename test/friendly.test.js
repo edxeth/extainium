@@ -72,6 +72,11 @@ const CASES = [
     "The download holds version 1, not the announced 2, so it was not installed. Try again later."],
   // tracking and linking
   [`add repo: extension ${ID} is already tracked as o/r`, "This extension is already tracked as o/r. Its card is on the Extensions tab."],
+  [`link o/r: extension ${ID} is already tracked as cws:${ID}`, "This extension is already tracked. Its card is on the Extensions tab."],
+  [`confirm identity change of o/r: extension ${ID} is already tracked as cws:${ID}`, "This extension is already tracked. Remove that card first."],
+  [`add repo: invalid asset choice for o/r`, "The release asset choice was not understood. Choose the asset again."],
+  [`preview cws:${ID}: read browser version: no Chrome/<version> in the user agent "x"`,
+    "Extainium could not read this browser's version, which the Chrome Web Store check needs. Report this with the details below."],
   [`track ${ID}: no installed extension has this ID`, "This extension is no longer installed, so nothing was tracked."],
   [`link ${ID}: not a GitHub repository: "abc"`, "Enter the extension's GitHub repository as owner/repo or a github.com link."],
 ];

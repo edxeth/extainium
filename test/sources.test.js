@@ -76,7 +76,8 @@ test("adding a CWS link checks the store anonymously and the view shows the anno
   assert.equal(view.key, JB_KEY);
   assert.equal(view.source, "cws");
   assert.equal(view.record.extensionId, JUST_BLACK);
-  assert.equal(view.title, JUST_BLACK, "not installed and no name known yet: the ID");
+  assert.equal(view.record.name, "Just Black", "the link slug is a display-name hint before install");
+  assert.equal(view.title, "Just Black");
   assert.equal(view.sourceLabel, "Chrome Web Store");
   assert.equal(view.sourceUrl, `https://chromewebstore.google.com/detail/${JUST_BLACK}`);
   assert.deepEqual(view.needsOrigins, []);
@@ -834,4 +835,30 @@ test("addRepo with the preview's asset choice sets the template and links the ex
   assert.equal(view.record.extensionId, RSA_ID);
   assert.equal(view.latest.tag, "v1.0");
   assert.equal(view.state, "not-installed");
+});
+
+test("previewAdd preserves the redirect host permission need without tracking anything", async () => {
+  const env = profile();
+  env.granted.add("https://edge.microsoft.com/*");
+  fakeGithub([]);
+  fakeUpdateServers({
+    redirects: { [EDGE_UPDATE_URL]: MIRROR },
+    files: { [MIRROR]: updatesXml({ appid: RSA_ID, version: "1.0", codebase: "https://example.org/ext/x.crx" }) },
+  });
+  await assert.rejects(previewAdd(`https://microsoftedge.microsoft.com/addons/detail/example/${RSA_ID}`), (e) => {
+    assert.match(e.message, /edge\.microsoft\.com redirects to mirror\.example\.net/);
+    assert.deepEqual(e.neededOrigins, ["https://mirror.example.net/*"]);
+    return true;
+  });
+  assert.equal(Object.keys(env.store).filter((k) => k.startsWith("repo:")).length, 0);
+});
+
+test("a GitHub asset already tracked under another source is refused and rolled back", async () => {
+  const env = profile();
+  env.store[`repo:cws:${RSA_ID}`] = newSourceRecord("cws", RSA_ID, { name: "Example" });
+  fakeGithub([{ tag: "v1.0", assets: [{ name: "ext.crx", bytes: RSA_CRX, digest: `sha256:${hex(RSA_CRX)}` }] }]);
+  await assert.rejects(addRepo("o/r", { name: "ext.crx", tag: "v1.0" }),
+    new RegExp(`^Error: link o/r: extension ${RSA_ID} is already tracked as cws:${RSA_ID}$`));
+  assert.equal(env.store["repo:o/r"], undefined, "the conflicting new record was removed");
+  assert.deepEqual((await trackedView()).map((v) => v.key), [`cws:${RSA_ID}`]);
 });

@@ -10,7 +10,8 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import fc from "fast-check";
 import {
-  EDGE_UPDATE_URL, edgeUpdatecheck, CWS_MAX_URL_LENGTH, cwsCheckBatches, parseSourceInput, parseUpdateManifest, readUpdatecheck, updateUrlCheckUrl,
+  EDGE_UPDATE_URL, edgeUpdatecheck, CWS_MAX_URL_LENGTH, cwsCheckBatches, parseSourceInput, parseUpdateManifest, readUpdatecheck,
+  sourceNameHint, sourceSlug, updateUrlCheckUrl,
 } from "../src/lib/sources.js";
 import { fixtureText } from "./helpers/fake-update.js";
 
@@ -38,6 +39,22 @@ test("CWS links of the new and the old store and bare IDs give the extension ID"
 test("owner/repo and GitHub links still give a GitHub source", () => {
   assert.deepEqual(parseSourceInput("gorhill/uBlock"), { source: "github", owner: "gorhill", repo: "uBlock" });
   assert.deepEqual(parseSourceInput("https://github.com/gorhill/uBlock/releases"), { source: "github", owner: "gorhill", repo: "uBlock" });
+});
+
+test("store link slugs give a display name hint without changing the parsed source", () => {
+  assert.equal(sourceSlug(`https://chromewebstore.google.com/detail/kiss-translator/${DR}?hl=en`), "kiss-translator");
+  assert.equal(sourceSlug(`https://chromewebstore.google.com/detail/${DR}`), null);
+  assert.equal(sourceSlug(`https://chrome.google.com/webstore/detail/u-block-origin/${DR}`), "u-block-origin");
+  assert.equal(sourceSlug(`https://microsoftedge.microsoft.com/addons/detail/example/${DR}`), "example");
+  assert.equal(sourceSlug(`https://chromewebstore.google.com/detail/%E6%B2%89%E6%B5%B8/${DR}`), "沉浸");
+  assert.equal(sourceSlug(`https://example.org/detail/x/${DR}`), null);
+  assert.equal(sourceSlug("https://chromewebstore.google.com/category/extensions"), null);
+  assert.equal(sourceNameHint(`https://chromewebstore.google.com/detail/kiss-translator/${DR}`), "Kiss Translator");
+  assert.equal(sourceNameHint(`https://chromewebstore.google.com/detail/ublock-origin/${DR}`), "Ublock Origin");
+  assert.equal(sourceNameHint(`https://chromewebstore.google.com/detail/uBlock-origin/${DR}`), "uBlock Origin");
+  assert.equal(sourceNameHint(`https://microsoftedge.microsoft.com/addons/detail/example/${DR}`), "Example");
+  assert.equal(sourceNameHint(`https://chromewebstore.google.com/detail/%E6%B2%89%E6%B5%B8/${DR}`), "沉浸");
+  assert.equal(sourceNameHint(DR), null);
 });
 
 // Errors name the bad input.

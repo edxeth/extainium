@@ -27,7 +27,7 @@ import {
 } from "./store.js";
 import {
   EDGE_UPDATE_URL, edgeUpdatecheck, CWS_ORIGINS, TITANIUM_HELPER_ID, cwsCheckBatches, isCwsUpdateUrl, manifestName, originOf, parseSourceInput,
-  parseUpdateManifest, readUpdatecheck, updateUrlCheckUrl,
+  parseUpdateManifest, readUpdatecheck, sourceNameHint, updateUrlCheckUrl,
 } from "./sources.js";
 import { installCrx } from "./install.js";
 import { fetchFrom, missingOriginsOf } from "./net.js";
@@ -578,24 +578,32 @@ export const addRepo = operation(async (input, assetChoice = null) => {
   const parsed = parseSourceInput(input);
   if (parsed.source === "updateUrl") {
     const ext = (await installedExtensions()).get(parsed.id);
-    return addSourceRecordNow(newSourceRecord("updateUrl", parsed.id, { updateUrl: parsed.updateUrl, name: ext ? ext.name : null }), "add repo");
+    return addSourceRecordNow(newSourceRecord("updateUrl", parsed.id, {
+      updateUrl: parsed.updateUrl, name: ext ? ext.name : sourceNameHint(input),
+    }), "add repo");
   }
   if (parsed.source === "cws") {
     const ext = (await installedExtensions()).get(parsed.id);
-    return addSourceRecordNow(newSourceRecord("cws", parsed.id, { name: ext ? ext.name : null }), "add repo");
+    return addSourceRecordNow(newSourceRecord("cws", parsed.id, { name: ext ? ext.name : sourceNameHint(input) }), "add repo");
   }
   const { owner, repo } = parsed;
   const key = repoKey({ owner, repo });
+  if (assetChoice !== null && (typeof assetChoice !== "object" || typeof assetChoice.name !== "string" || typeof assetChoice.tag !== "string")) {
+    throw new Error(`add repo: invalid asset choice for ${key}`);
+  }
   await withStateLock(async () => {
     if (await findRepo(key)) throw new Error(`add repo: ${key} is already tracked`);
     await putRepo(newRecord(owner, repo));
   });
   await checkNewRepo(key);
   if (assetChoice) {
-    if (typeof assetChoice.name !== "string" || typeof assetChoice.tag !== "string") {
-      throw new Error(`add repo: invalid asset choice for ${key}`);
+    try {
+      await setTemplateNow(key, deriveTemplate(assetChoice.name, assetChoice.tag));
+    } catch (e) {
+      await withStateLock(() => removeRepoRecord(key));
+      await refreshBadge();
+      throw e;
     }
-    await setTemplateNow(key, deriveTemplate(assetChoice.name, assetChoice.tag));
   }
   return key;
 });
@@ -613,11 +621,13 @@ function previewReleaseOf(releases) {
 
 // Looks up what addRepo would track without writing any state: { kind:
 // "existing", key } when the repo or extension ID is already tracked; {
-// kind: "source", key, source, id, sourceLabel, installed: { name, version,
-// icon } | null, latest: { version, size } | null, unavailable: { malware } |
-// null, state } for CWS/update-URL inputs; or { kind: "github", key, owner,
-// repo, release: { tag, publishedAt, htmlUrl, prerelease, assets: [{ name,
-// size, package }] } | null } for GitHub repos.
+// kind: "source", key, source, id, sourceLabel, name, installed: { name,
+// version, icon } | null, latest: { version, size } | null, unavailable:
+// { malware } | null, state } for CWS/update-URL inputs; or { kind: "github",
+// key, owner, repo, release: { tag, publishedAt, htmlUrl, prerelease, assets:
+// [{ name, size, package }] } | null } for GitHub repos.
+// The lookup is deliberately not cached: confirming Add runs the normal check
+// again, so adding a GitHub repo costs one extra API lookup.
 export async function previewAdd(input) {
   await ready();
   const parsed = parseSourceInput(input);
@@ -634,7 +644,7 @@ export async function previewAdd(input) {
     try {
       if (parsed.source === "cws") {
         const missing = await missingOriginsOf([CWS_ORIGINS[0]]);
-        if (missing.length) throw new Error(`no host permission for ${missing.join(", ")}`);
+        if (missing.length) throw Object.assign(new Error(`no host permission for ${missing.join(", ")}`), { neededOrigins: missing });
         const [batch] = cwsCheckBatches([parsed.id], await browserVersion());
         const apps = parseUpdateManifest(await (await fetchFrom(batch.url, CHECK_FETCH)).text()).apps;
         const app = apps.find((a) => a.appid === parsed.id);
@@ -645,7 +655,7 @@ export async function previewAdd(input) {
         else unavailable = { malware: result.malware };
       } else {
         const missing = await missingOriginsOf([originOf(parsed.updateUrl)]);
-        if (missing.length) throw new Error(`no host permission for ${missing.join(", ")}`);
+        if (missing.length) throw Object.assign(new Error(`no host permission for ${missing.join(", ")}`), { neededOrigins: missing });
         const version = ext ? ext.version : null;
         const res = await fetchFrom(updateUrlCheckUrl(parsed.updateUrl, parsed.id, version || "0.0.0.0"), CHECK_FETCH);
         const { apps } = parseUpdateManifest(await res.text());
@@ -657,12 +667,15 @@ export async function previewAdd(input) {
         else unavailable = { malware: result.malware };
       }
     } catch (e) {
-      throw new Error(`${what}: ${e.message}`);
+      const err = new Error(`${what}: ${e.message}`);
+      if (e.neededOrigins) err.neededOrigins = e.neededOrigins;
+      throw err;
     }
     const sourceLabel = parsed.source === "cws" ? SOURCE_LABELS.cws
       : parsed.updateUrl === EDGE_UPDATE_URL ? "Microsoft Edge Add-ons" : new URL(parsed.updateUrl).host;
     return {
       kind: "source", key, source: parsed.source, id: parsed.id, sourceLabel,
+      name: ext ? ext.name : sourceNameHint(input),
       installed: ext ? { name: ext.name, version: ext.version, icon: bestIcon(ext) } : null,
       latest: latest ? { version: latest.version, size: latest.size ?? null } : null,
       unavailable: unavailable ? { malware: !!unavailable.malware } : null,
@@ -724,16 +737,28 @@ async function linkNow(key) {
   const isCrxAsset = /\.crx$/i.test(latest.asset.name);
   const newId = isCrxAsset ? await extensionIdFromCrx(await downloadAssetHead(latest.asset)) : await idOfKey(await ensureSigningKey(key));
   const exts = await installedExtensions();
-  return updateRepo(key, (r) => (r.extensionId && r.extensionId !== newId && exts.has(r.extensionId)
-    ? { ...r, identityChange: { from: r.extensionId, to: newId, tag: latest.tag, asset: latest.asset.name } }
-    : { ...r, extensionId: newId, identityChange: null }));
+  return withStateLock(async () => {
+    const other = (await listRepos()).find((r) => repoKey(r) !== key && r.extensionId === newId);
+    if (other) throw new Error(`link ${key}: extension ${newId} is already tracked as ${repoKey(other)}`);
+    const r = await getRepo(key);
+    const next = r.extensionId && r.extensionId !== newId && exts.has(r.extensionId)
+      ? { ...r, identityChange: { from: r.extensionId, to: newId, tag: latest.tag, asset: latest.asset.name } }
+      : { ...r, extensionId: newId, identityChange: null };
+    await putRepo(next);
+    return next;
+  });
 }
 
 // Accepts a pending identity change: the repo now tracks the new extension ID.
 export const confirmIdentityChange = operation(async (key) => {
-  const record = await updateRepo(key, (r) => {
+  const record = await withStateLock(async () => {
+    const r = await getRepo(key);
     if (!r.identityChange) throw new Error(`confirm identity change of ${key}: no identity change is pending`);
-    return { ...r, extensionId: r.identityChange.to, identityChange: null };
+    const other = (await listRepos()).find((x) => repoKey(x) !== key && x.extensionId === r.identityChange.to);
+    if (other) throw new Error(`confirm identity change of ${key}: extension ${r.identityChange.to} is already tracked as ${repoKey(other)}`);
+    const next = { ...r, extensionId: r.identityChange.to, identityChange: null };
+    await putRepo(next);
+    return next;
   });
   await refreshBadge();
   return record;
@@ -1560,13 +1585,18 @@ export const trackInstalledFile = operation(async (input, fileResult) => {
     if (await findRepo(key)) throw new Error(`track ${key}: ${key} is already tracked`);
     const stored = await getFileKey(id);
     const fileKey = stored || fileResult.keyPkcs8;
-    let createdKey = null;
+    let before = null;
     if (fileKey) {
-      const before = await getSigningKey(key);
+      before = await getSigningKey(key);
       if (!stored && before !== fileKey) {
         const other = Object.entries(await listSigningKeys()).find(([, v]) => v === fileKey);
         if (other) throw new Error(`track ${key}: the file's key (extension ${id}) is already the signing key of ${other[0]}`);
       }
+    }
+    const otherId = (await listRepos()).find((r) => repoKey(r) !== key && r.extensionId === id);
+    if (otherId) throw new Error(`track ${key}: extension ${id} is already tracked as ${repoKey(otherId)}`);
+    let createdKey = null;
+    if (fileKey) {
       const kept = await putSigningKeyIfAbsent(key, fileKey);
       if (kept !== fileKey) {
         throw new Error(`track ${key}: a different signing key (extension ${await idOfKey(kept)}) is stored for this repo; the file was signed as ${id}`);

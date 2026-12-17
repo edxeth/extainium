@@ -9,7 +9,8 @@ import { getRepo, getSettings } from "./lib/store.js";
 import { isPackageAsset, matchAssets } from "./lib/releases.js";
 import { friendly } from "./friendly.js";
 import {
-  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, listGroups, notAppliedText, offersInstall, plural,
+  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, listSections, notAppliedText,
+  offersInstall, plural, previewAnswer, previewNeededOrigins, previewRequest,
 } from "./ui-logic.js";
 import { setTheme, startTheme } from "./theme.js";
 
@@ -920,11 +921,10 @@ function renderFilters(view, groups) {
 }
 
 function renderList(view) {
-  const groups = listGroups(view);
-  if (listFilter !== "all" && !groups.some((g) => g.id === listFilter)) listFilter = "all";
+  const { groups, active, sections } = listSections(view, listFilter);
+  listFilter = active;
   renderFilters(view, groups);
-  const shown = listFilter === "all" ? groups : groups.filter((g) => g.id === listFilter);
-  $("list").replaceChildren(...shown.map((g) => {
+  $("list").replaceChildren(...sections.map((g) => {
     const headingId = `list-group-${g.id}`;
     return h("section", { className: "card-group", "aria-labelledby": headingId },
       h("h2", { id: headingId }, g.label, h("span", { className: "group-count" }, String(g.items.length))),
@@ -995,16 +995,10 @@ $("checkAll").addEventListener("click", (e) =>
 // the preview is confirmed.
 let pendingPreview = null; // { kind, input, ... } | { kind: "permission", input, origins }
 let revealKey = null;
-
-function previewState(input, data) {
-  if (data.kind === "github") {
-    const assets = (data.release ? data.release.assets : []).filter((a) => a.package);
-    return { kind: "github", input, data, assetName: assets.length ? assets[0].name : null, tag: data.release ? data.release.tag : null };
-  }
-  return { kind: "source", input, data };
-}
+let previewSeq = 0;
 
 function cancelPreview() {
+  previewSeq += 1;
   pendingPreview = null;
   $("addInput").value = "";
   say("addStatus", "");
@@ -1078,9 +1072,9 @@ function renderPreview() {
   }
   const d = state.data;
   const github = d.kind === "github";
-  const title = github ? `${d.owner}/${d.repo}` : (d.installed && d.installed.name) || d.sourceLabel;
+  const title = github ? `${d.owner}/${d.repo}` : (d.installed && d.installed.name) || d.name || d.sourceLabel;
   const iconUrl = github ? `https://github.com/${encodeURIComponent(d.owner)}.png?size=72` : d.installed && d.installed.icon;
-  const initial = (github ? d.owner : (d.installed && d.installed.name) || d.sourceLabel || d.id || "?").slice(0, 1);
+  const initial = (github ? d.owner : (d.installed && d.installed.name) || d.name || d.sourceLabel || d.id || "?").slice(0, 1);
   const fallback = h("span", { className: "fallback", hidden: !!iconUrl, "aria-hidden": "true" }, initial);
   const img = iconUrl ? h("img", {
     className: "owner", alt: "", width: 36, height: 36, decoding: "async", src: iconUrl,
@@ -1121,17 +1115,30 @@ function confirmPreview(e) {
 
 async function runPreview(button, input, asked) {
   revealKey = null;
+  const request = previewRequest(previewSeq, input);
+  previewSeq = request.seq;
   await act(button, async () => {
     pendingPreview = null;
-    await asked;
-    const data = await previewAdd(input);
-    if (data.kind === "existing") {
-      revealKey = data.key;
-      $("addInput").value = "";
+    try {
+      await asked;
+      if (request.seq !== previewSeq || request.input !== $("addInput").value.trim()) return null;
+      const data = await previewAdd(input);
+      const outcome = previewAnswer(request, previewSeq, $("addInput").value, data);
+      if (outcome.stale) return null;
+      if (outcome.revealKey) {
+        revealKey = outcome.revealKey;
+        $("addInput").value = "";
+        return null;
+      }
+      pendingPreview = outcome.state;
+      return "Preview ready. Confirm to add it to Extainium.";
+    } catch (e) {
+      const origins = previewNeededOrigins(e);
+      if (!origins.length) throw e;
+      if (request.seq !== previewSeq || request.input !== $("addInput").value.trim()) return null;
+      pendingPreview = { kind: "permission", input, origins };
       return null;
     }
-    pendingPreview = previewState(input, data);
-    return "Preview ready. Confirm to add it to Extainium.";
   }, "addStatus");
   if (revealKey) {
     const key = revealKey;
@@ -1142,11 +1149,14 @@ async function runPreview(button, input, asked) {
 }
 
 async function autoPreview(input) {
+  const request = previewRequest(previewSeq, input);
+  previewSeq = request.seq;
   const origins = addOrigins(input);
   let granted = true;
   if (origins.length) {
     try { granted = await chrome.permissions.contains({ origins }); } catch { granted = false; }
   }
+  if (request.seq !== previewSeq || request.input !== $("addInput").value.trim()) return;
   if (!granted) {
     pendingPreview = { kind: "permission", input, origins };
     await render();
@@ -1165,8 +1175,10 @@ $("addForm").addEventListener("submit", (e) => {
   runPreview(e.submitter, input, asked);
 });
 $("addInput").addEventListener("input", () => {
+  previewSeq += 1;
   if (pendingPreview && $("addInput").value.trim() !== pendingPreview.input) {
     pendingPreview = null;
+    say("addStatus", "");
     renderPreview();
   }
 });

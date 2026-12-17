@@ -1,4 +1,4 @@
-import { parseSourceInput, edgeListingId, EDGE_STORE_ORIGIN } from "./lib/sources.js";
+import { parseSourceInput, edgeListingId, EDGE_STORE_ORIGIN, sourceSlug } from "./lib/sources.js";
 
 export const STORE_ORIGIN = "https://chromewebstore.google.com/*";
 export const GITHUB_ORIGIN = "https://github.com/*";
@@ -19,11 +19,13 @@ const GITHUB_RESERVED = new Set([
 export function storeListing(raw) {
   try {
     const url = new URL(raw);
+    const slug = sourceSlug(raw);
+    const path = slug ? `${encodeURIComponent(slug)}/` : "";
     const edgeId = edgeListingId(url.href);
-    if (edgeId) return `https://microsoftedge.microsoft.com/addons/detail/${edgeId}`;
+    if (edgeId) return `https://microsoftedge.microsoft.com/addons/detail/${path}${edgeId}`;
     if (url.origin !== "https://chromewebstore.google.com") return null;
     const source = parseSourceInput(url.href);
-    return source.source === "cws" ? `https://chromewebstore.google.com/detail/${source.id}` : null;
+    return source.source === "cws" ? `https://chromewebstore.google.com/detail/${path}${source.id}` : null;
   } catch { return null; }
 }
 

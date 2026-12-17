@@ -10,9 +10,9 @@
   ]);
   const supported = (url) => {
     const edge = url.origin === "https://microsoftedge.microsoft.com"
-      && /^\/addons\/detail\/(?:[^/]+\/)?[a-p]{32}\/?$/.test(url.pathname);
+      && /^\/addons\/detail\/(?:[^/]+\/)?[a-p]{32}\/?$/i.test(url.pathname);
     const cws = url.origin === "https://chromewebstore.google.com"
-      && /^\/detail\/(?:[^/]+\/)?[a-p]{32}\/?$/.test(url.pathname);
+      && /^\/detail\/(?:[^/]+\/)?[a-p]{32}(?:\/.*)?$/i.test(url.pathname);
     if (edge || cws) return true;
     if (url.origin !== "https://github.com") return false;
     const parts = url.pathname.split("/").filter(Boolean);

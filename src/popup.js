@@ -1,7 +1,7 @@
 import { githubListing, pageListing, pageOptionsUrl } from "./web-store.js";
 import { installRelease, trackedView } from "./lib/manager.js";
 import { friendly } from "./friendly.js";
-import { addOrigins, askOrigins, checkLine, plural, popupSummary, popupUpdateOrigins } from "./ui-logic.js";
+import { addOrigins, askOrigins, checkLine, plural, popupRowUpdate, popupSummary, popupUpdateAllState, popupUpdateOrigins } from "./ui-logic.js";
 import { startTheme } from "./theme.js";
 
 const $ = (id) => document.getElementById(id);
@@ -52,14 +52,13 @@ let currentUpdates = [];
 
 function updateButton(v) {
   const title = titleOf(v);
-  const busy = updating.has(v.key);
-  const blocked = busy || updatingAll || updating.size > 0;
+  const { busy, blocked } = popupRowUpdate(v.key, updating, updatingAll);
   return h("button", {
     className: `row-action${blocked ? "" : " primary"}`,
     "data-ctl": "update", "aria-label": `Update ${title}`,
     "aria-disabled": String(blocked), "aria-busy": String(busy),
     onclick: () => {
-      if (updating.has(v.key) || updatingAll || updating.size > 0) return;
+      if (popupRowUpdate(v.key, updating, updatingAll).blocked) return;
       // chrome.permissions.request needs the click's gesture: ask before any await.
       const asked = askOrigins((req) => chrome.permissions.request(req), popupUpdateOrigins([v]), { required: false });
       runUpdates([v], asked, false);
@@ -142,12 +141,13 @@ async function render() {
   $("emptyHint").hidden = state !== "empty";
   $("check").hidden = state === "empty";
   const updateAll = $("updateAll");
-  updateAll.hidden = !updates.length;
-  updateAll.textContent = updatingAll ? "Updating…" : "Update all";
-  updateAll.setAttribute("aria-busy", String(updatingAll));
-  updateAll.setAttribute("aria-disabled", String(updatingAll || updating.size > 0 || !updates.length));
+  const all = popupUpdateAllState(updates, updating, updatingAll);
+  updateAll.hidden = all.hidden;
+  updateAll.textContent = all.label;
+  updateAll.setAttribute("aria-busy", String(all.busy));
+  updateAll.setAttribute("aria-disabled", String(all.blocked));
   // With updates to install, Update all is the primary action; Open Extainium stays secondary.
-  $("open").className = updates.length ? "" : "primary";
+  $("open").className = all.openPrimary ? "primary" : "";
   $("updates").replaceChildren(...updates.map(updateRow), ...attention.map(attentionRow), ...notApplied.map(row));
   const { lastCheck } = await chrome.storage.local.get("lastCheck");
   const tracked = state === "current" ? `${plural(view.length, "extension", "extensions")} tracked · ` : "";
