@@ -1,7 +1,7 @@
 import { storeListing, storeOptionsUrl } from "./web-store.js";
-import { trackedView } from "./lib/manager.js";
+import { installRelease, trackedView } from "./lib/manager.js";
 import { friendly } from "./friendly.js";
-import { checkLine, plural, popupSummary } from "./ui-logic.js";
+import { askOrigins, checkLine, plural, popupSummary, popupUpdateOrigins } from "./ui-logic.js";
 import { startTheme } from "./theme.js";
 
 const $ = (id) => document.getElementById(id);
@@ -26,12 +26,12 @@ function avatar(v) {
   if ((v.source || "github") !== "github") {
     const icon = ext && ext.icons && ext.icons.length ? [...ext.icons].sort((a, b) => b.size - a.size)[0].url : null;
     const initial = h("span", { className: "fallback", hidden: !!icon, "aria-hidden": "true" }, (v.title || "?").slice(0, 1));
-    const img = icon ? h("img", { className: "owner", alt: "", width: 48, height: 48, src: icon, onerror: () => { img.hidden = true; initial.hidden = false; } }) : null;
+    const img = icon ? h("img", { className: "owner", alt: "", width: 36, height: 36, src: icon, onerror: () => { img.hidden = true; initial.hidden = false; } }) : null;
     return h("div", { className: "avatar" }, img, initial);
   }
   const initial = h("span", { className: "fallback", hidden: true, "aria-hidden": "true" }, record.owner.slice(0, 1));
   const img = h("img", {
-    className: "owner", alt: "", width: 48, height: 48, decoding: "async",
+    className: "owner", alt: "", width: 36, height: 36, decoding: "async",
     src: `https://github.com/${encodeURIComponent(record.owner)}.png?size=96`,
     onerror: () => { img.hidden = true; initial.hidden = false; },
   });
@@ -39,15 +39,68 @@ function avatar(v) {
     ? [...ext.icons].sort((a, b) => b.size - a.size)[0].url
     : null;
   return h("div", { className: "avatar" }, img, initial,
-    icon ? h("img", { className: "ext", alt: "", width: 24, height: 24, src: icon, onerror: (e) => e.target.remove() }) : null);
+    icon ? h("img", { className: "ext", alt: "", width: 20, height: 20, src: icon, onerror: (e) => e.target.remove() }) : null);
 }
 
 const titleOf = (v) => (v.ext ? v.ext.name : v.title || v.key);
 
-function row(v) {
+// Popup update actions: keys whose install is running and per-key errors.
+const updating = new Set();
+const updateErrors = new Map();
+let updatingAll = false;
+let currentUpdates = [];
+
+function updateButton(v) {
+  const title = titleOf(v);
+  const busy = updating.has(v.key);
+  const blocked = busy || updatingAll || updating.size > 0;
+  return h("button", {
+    className: `row-action${blocked ? "" : " primary"}`,
+    "data-ctl": "update", "aria-label": `Update ${title}`,
+    "aria-disabled": String(blocked), "aria-busy": String(busy),
+    onclick: () => {
+      if (updating.has(v.key) || updatingAll || updating.size > 0) return;
+      // chrome.permissions.request needs the click's gesture: ask before any await.
+      const asked = askOrigins((req) => chrome.permissions.request(req), popupUpdateOrigins([v]), { required: false });
+      runUpdates([v], asked, false);
+    },
+  }, busy ? "Updating…" : "Update");
+}
+
+async function runUpdates(entries, asked, all) {
+  if (all) updatingAll = true;
+  else for (const v of entries) updating.add(v.key);
+  for (const v of entries) updateErrors.delete(v.key);
+  await render();
+  try {
+    await asked;
+    for (const v of entries) {
+      updating.add(v.key);
+      await render();
+      try {
+        await installRelease(v.key);
+      } catch (e) {
+        updateErrors.set(v.key, friendly(e, { retry: "Update" }));
+      } finally {
+        updating.delete(v.key);
+        await render();
+      }
+    }
+  } catch (e) {
+    const first = entries[0];
+    if (first) updateErrors.set(first.key, friendly(e, { retry: "Update" }));
+  } finally {
+    updatingAll = false;
+    for (const v of entries) updating.delete(v.key);
+    await render();
+  }
+}
+
+function row(v, action = null) {
   // github: the release tag; cws, updateUrl: the CRX version.
   const latest = v.latest.tag || v.latest.version;
   const pending = v.pendingInstall && (v.pendingInstall.tag === latest || v.pendingInstall.version === latest);
+  const error = updateErrors.get(v.key);
   return h("li", {},
     avatar(v),
     h("div", { className: "row-text" },
@@ -57,7 +110,13 @@ function row(v) {
         h("span", { "aria-hidden": "true" }, " → "), h("span", { className: "visually-hidden" }, ", latest "),
         h("span", { className: "to" }, latest),
         v.sourceLabel ? ` · ${v.sourceLabel}` : null,
-        v.state === "not-applied" ? " · not applied yet" : pending ? " · waiting for the browser" : null)));
+        v.state === "not-applied" ? " · not applied yet" : pending ? " · waiting for the browser" : null),
+      error ? h("span", { className: "row-error error" }, error.text, error.detail && error.detail !== error.text ? h("span", { className: "detail" }, error.detail) : null) : null),
+    action);
+}
+
+function updateRow(v) {
+  return row(v, updateButton(v));
 }
 
 // Needs a look in Extainium: a release that would install as another extension, or a
@@ -76,17 +135,33 @@ function attentionRow(v) {
 async function render() {
   const view = await trackedView();
   const { state, updates, attention, notApplied, headline: summary } = popupSummary(view);
+  currentUpdates = updates;
   document.body.dataset.state = state;
   // A live region: write only a changed headline, so a check with the same result is not read twice.
   if ($("summary").textContent !== summary) $("summary").textContent = summary;
   $("emptyHint").hidden = state !== "empty";
   $("check").hidden = state === "empty";
-  $("updates").replaceChildren(...updates.map(row), ...attention.map(attentionRow), ...notApplied.map(row));
+  const updateAll = $("updateAll");
+  updateAll.hidden = !updates.length;
+  updateAll.textContent = updatingAll ? "Updating…" : "Update all";
+  updateAll.setAttribute("aria-busy", String(updatingAll));
+  updateAll.setAttribute("aria-disabled", String(updatingAll || updating.size > 0 || !updates.length));
+  // With updates to install, Update all is the primary action; Open Extainium stays secondary.
+  $("open").className = updates.length ? "" : "primary";
+  $("updates").replaceChildren(...updates.map(updateRow), ...attention.map(attentionRow), ...notApplied.map(row));
   const { lastCheck } = await chrome.storage.local.get("lastCheck");
   const tracked = state === "current" ? `${plural(view.length, "extension", "extensions")} tracked · ` : "";
   $("lastCheck").textContent = state === "empty" ? "" : tracked + checkLine(lastCheck, view, when);
   $("lastCheck").hidden = !$("lastCheck").textContent;
 }
+
+$("updateAll").addEventListener("click", () => {
+  if (!currentUpdates.length || updatingAll || updating.size > 0) return;
+  const entries = currentUpdates;
+  // chrome.permissions.request needs the click's gesture: ask before any await.
+  const asked = askOrigins((req) => chrome.permissions.request(req), popupUpdateOrigins(entries), { required: false });
+  runUpdates(entries, asked, true);
+});
 
 // #error is a persistent alert region; it is empty when there is nothing to say.
 function showErrors(errors) {

@@ -9,7 +9,7 @@ import * as manager from "../src/lib/manager.js";
 import { newRecord, newSourceRecord } from "../src/lib/store.js";
 import { CWS_ORIGINS } from "../src/lib/sources.js";
 import { updatesXml } from "../scripts/release-files.js";
-import { addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, offersInstall, popupSummary } from "../src/ui-logic.js";
+import { addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, offersInstall, popupSummary, popupUpdateOrigins } from "../src/ui-logic.js";
 import { fakeChrome, fakeGithub } from "./helpers/fake-chrome.js";
 import { JUST_BLACK, REAL_APPS, fakeUpdateServers, fixtureText } from "./helpers/fake-update.js";
 
@@ -104,6 +104,16 @@ test("the popup summary lists updates not applied yet apart from updates", () =>
   assert.notEqual(only.headline, popupSummary([v("b", "current")]).headline);
   const mixed = popupSummary([v("a", "not-applied"), v("c", "update")]);
   assert.deepEqual([mixed.state, mixed.updates.map((x) => x.key), mixed.notApplied.map((x) => x.key)], ["update", ["c"], ["a"]]);
+});
+
+test("the popup asks once for every host its update actions need", () => {
+  const entry = (key, needsOrigins) => ({ key, needsOrigins });
+  assert.deepEqual(popupUpdateOrigins([
+    entry("a/b", ["https://api.github.com/*"]),
+    entry("cws:abc", ["https://clients2.google.com/*", "https://clients2.googleusercontent.com/*"]),
+    entry("url:xyz", ["https://clients2.google.com/*"]),
+  ]), ["https://api.github.com/*", "https://clients2.google.com/*", "https://clients2.googleusercontent.com/*"]);
+  assert.deepEqual(popupUpdateOrigins([]), []);
 });
 
 // F12 (closure repros file-ui.test.mjs): the install-from-file status follows the lib's

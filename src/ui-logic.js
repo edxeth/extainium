@@ -86,6 +86,12 @@ export function popupSummary(view) {
   return { state, updates, attention, notApplied, headline };
 }
 
+// The host permissions (origin patterns) the popup's update buttons request in
+// their click: the union of needsOrigins over the entries offered for update.
+export function popupUpdateOrigins(updates) {
+  return [...new Set(updates.flatMap((v) => v.needsOrigins || []))];
+}
+
 // The status line of a hand-off the browser has not confirmed (cards and the
 // install from a file): whether the prompt was accepted is not known.
 export const notAppliedText = (name, version) =>
