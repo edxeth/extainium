@@ -128,7 +128,9 @@ render();
 // activeTab grants access only when the user opens this popup.
 chrome.tabs.query({ active: true, currentWindow: true }).then(async ([tab]) => {
   if (tab?.id !== undefined) chrome.runtime.sendMessage({ type: "refresh-store-badge", tabId: tab.id }).catch(() => {});
-  const state = await storeListingState(tab?.url);
+  let state;
+  try { state = await storeListingState(tab?.url); }
+  catch (e) { showErrors([e.message]); return; }
   if (!state) return;
   $("addCurrentStore").hidden = false;
   $("addCurrentStore").textContent = state.label;

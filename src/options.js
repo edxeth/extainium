@@ -1160,10 +1160,10 @@ chrome.management.onInstalled.addListener((info) => {
 });
 chrome.management.onUninstalled.addListener(() => render());
 
-Promise.resolve(environment()).then((e) => {
+const startup = Promise.resolve(environment()).then((e) => {
   env = e;
   document.body.dataset.platform = e.platform;
-  render();
+  return render();
 });
 
 // The listing only fills the form; Add retains the existing permission and
@@ -1195,6 +1195,7 @@ renderStoreButton().catch((e) => say("storeStatus", e.message));
 
 const trackedParam = new URLSearchParams(location.search).get("tracked");
 if (trackedParam) {
+  await startup;
   await render();
   showCard(trackedParam);
   history.replaceState(null, "", location.pathname);

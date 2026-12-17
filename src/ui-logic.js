@@ -113,3 +113,8 @@ export function listingPresentation(managed, installed) {
     ? { label: "Open in Extainium", badge: "✓" }
     : { label: installed ? "Track this extension" : "Add to Extainium", badge: "+" };
 }
+
+export function storeTrackingChanged(changes) {
+  return Object.entries(changes).some(([key, { oldValue, newValue }]) =>
+    key.startsWith("repo:") && (oldValue?.extensionId || oldValue?.id) !== (newValue?.extensionId || newValue?.id));
+}

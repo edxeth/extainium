@@ -145,3 +145,12 @@ test("the last-check line counts the records' current errors after a card's chec
   assert.equal(checkLine(env.store.lastCheck, await trackedView(), when), `Last checked at ${lastCheck.at}`);
   assert.equal(checkLine(null, [], when), "Not checked yet. Checks run every 6 hours.");
 });
+
+test("store discovery ignores update bookkeeping but follows tracking identity", async () => {
+  const { storeTrackingChanged } = await import("../src/ui-logic.js");
+  const oldValue = { id: "a".repeat(32), checkedAt: 1 };
+  assert.equal(storeTrackingChanged({ "repo:x": { oldValue, newValue: { ...oldValue, checkedAt: 2 } } }), false);
+  assert.equal(storeTrackingChanged({ "repo:x": { newValue: oldValue } }), true);
+  assert.equal(storeTrackingChanged({ "repo:x": { oldValue } }), true);
+  assert.equal(storeTrackingChanged({ "repo:x": { oldValue, newValue: { id: "b".repeat(32) } } }), true);
+});

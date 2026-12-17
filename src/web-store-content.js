@@ -20,26 +20,29 @@
     } finally { button.disabled = false; }
   });
   let previous;
-  const refresh = () => {
+  let generation = 0;
+  const refresh = (force = false) => {
     const url = new URL(location.href);
     const edge = url.origin === "https://microsoftedge.microsoft.com"
       && /^\/addons\/detail\/(?:[^/]+\/)?[a-p]{32}\/?$/.test(url.pathname);
     const listing = edge || url.origin === "https://chromewebstore.google.com"
       && /^\/detail\/(?:[^/]+\/)?[a-p]{32}\/?$/.test(url.pathname);
-    if (previous !== url.href) {
+    if (previous !== url.href || force) {
       const current = url.href;
+      const request = ++generation;
       previous = current;
       button.textContent = "Add to Extainium";
       button.disabled = false;
       button.title = "";
-      if (listing) chrome.runtime.sendMessage({ type: "store-listing-info" }).then((reply) => {
-        if (previous === current && reply?.label) button.textContent = reply.label;
+      if (listing) Promise.resolve().then(() => chrome.runtime.sendMessage({ type: "store-listing-info" })).then((reply) => {
+        if (request === generation && previous === current && reply?.label) button.textContent = reply.label;
       }).catch(() => {});
     }
     if (listing && !button.isConnected) document.body.append(button);
     else if (!listing && button.isConnected) button.remove();
   };
-  new MutationObserver(refresh).observe(document.body, { childList: true, subtree: true });
-  window.addEventListener("popstate", refresh);
+  new MutationObserver(() => refresh()).observe(document.body, { childList: true, subtree: true });
+  window.addEventListener("popstate", () => refresh());
+  window.addEventListener("focus", () => refresh(true));
   refresh();
 })();

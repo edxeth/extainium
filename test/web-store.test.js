@@ -61,6 +61,7 @@ test("page button follows store navigation and hands off without a page-controll
     chrome: { runtime: { sendMessage: async (msg) => { message = msg; return { ok: true }; } } },
   });
   assert.equal(button.isConnected, true);
+  await new Promise((resolve) => setImmediate(resolve));
   await click();
   assert.equal(message.type, "open-store-listing");
   assert.deepEqual(Object.keys(message), ["type"]);
@@ -77,4 +78,38 @@ test("Edge listings hand off their Edge ID, never a Chrome store ID", () => {
   assert.equal(storeListing(`https://microsoftedge.microsoft.com/addons/detail/example/${id}?hl=en`), `https://microsoftedge.microsoft.com/addons/detail/${id}`);
   assert.equal(storeListing(`https://microsoftedge.microsoft.com.evil.test/addons/detail/${id}`), null);
   assert.equal(storeListing("https://microsoftedge.microsoft.com/addons/"), null);
+});
+
+test("store labels refresh on focus and ignore stale navigation responses and invalidated contexts", async () => {
+  let refresh; const events = {}; const pending = [];
+  const button = { isConnected: false, style: {}, addEventListener() {}, remove() { this.isConnected = false; } };
+  const location = { href: `https://chromewebstore.google.com/detail/${"a".repeat(32)}` };
+  let invalidated = false;
+  runInNewContext(readFileSync(new URL("../src/web-store-content.js", import.meta.url), "utf8"), {
+    URL, location,
+    document: { createElement: () => button, body: { append: () => { button.isConnected = true; } } },
+    MutationObserver: class { constructor(fn) { refresh = fn; } observe() {} },
+    window: { addEventListener(name, fn) { events[name] = fn; } },
+    chrome: { runtime: { sendMessage() { if (invalidated) throw new Error("Extension context invalidated"); return new Promise((resolve) => pending.push(resolve)); } } },
+  });
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+  await tick();
+  pending.shift()({ label: "Track this extension" }); await tick();
+  assert.equal(button.textContent, "Track this extension");
+  events.focus(); await tick();
+  const stale = pending.shift();
+  location.href = `https://chromewebstore.google.com/detail/${"b".repeat(32)}`;
+  refresh(); await tick();
+  stale({ label: "Open in Extainium" }); await tick();
+  assert.equal(button.textContent, "Add to Extainium");
+  pending.shift()({ label: "Track this extension" }); await tick();
+  events.focus(); await tick();
+  pending.shift()({ label: "Open in Extainium" }); await tick();
+  assert.equal(button.textContent, "Open in Extainium");
+  invalidated = true;
+  events.focus(); await tick();
+  assert.equal(button.isConnected, true);
+  location.href = "https://chromewebstore.google.com/category/extensions";
+  refresh();
+  assert.equal(button.isConnected, false);
 });

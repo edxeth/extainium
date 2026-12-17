@@ -1,3 +1,4 @@
+import { storeTrackingChanged } from "./ui-logic.js";
 import { storeListingState, storeTargetUrl } from "./store-listing-state.js";
 import { refreshStoreTab, refreshStoreTabs } from "./store-discovery.js";
 import { storeListing, storeButtonEnabled, syncStoreButton } from "./web-store.js";
@@ -104,7 +105,7 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && Object.keys(changes).some((key) => key.startsWith("repo:"))) discovery();
+  if (area === "local" && storeTrackingChanged(changes)) discovery();
 });
 chrome.management.onInstalled.addListener(discovery);
 chrome.management.onUninstalled.addListener(discovery);

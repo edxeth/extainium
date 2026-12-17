@@ -64,7 +64,8 @@ other HTTP URLs remain rejected. The package hash and signed ID are checked.
 
 ## Store discovery badge
 
-A supported listing gets a tab-specific `+` badge and an Add tooltip. Navigation
+An untracked listing gets a tab-specific `+` badge and an Add or Track tooltip;
+a managed listing gets `✓` and Open in Extainium. Navigation
 away clears the override with `text: null`, restoring the global update count.
 Reading store URLs uses existing optional host grants, or activeTab when the
 user opens the popup; no browsing permission is added. Closed tabs are benign.
