@@ -820,3 +820,19 @@ test("an Edge listing whose ID Microsoft does not know is not tracked and names 
   assert.equal((await trackedView()).length, 0);
   assert.equal(Object.keys(env.store).filter((k) => k.startsWith("repo:")).length, 0);
 });
+
+// ---- leading-zero versions ----
+
+const KILL_REFERRER = "bbanejjnomfdapclboglpaldknagccia";
+// The store offers "1.03" (fixture); the browser reports the installed build as "1.3".
+test("the store's 1.03 is current for the browser's 1.3 and an update over 1.2", async () => {
+  const app = fixtureText("kill-referrer-update.xml").match(/<app [\s\S]*<\/app>/)[0];
+  for (const [installed, state] of [["1.3", "current"], ["1.2", "update"], ["1.4", "current"]]) {
+    profile({ extensions: [cwsExt(KILL_REFERRER, installed, "Kill the Referrer")] });
+    fakeGithub([]);
+    fakeUpdateServers({ cws: { [KILL_REFERRER]: app } });
+    await addRepo(KILL_REFERRER);
+    const [view] = await trackedView();
+    assert.deepEqual([view.latest.version, view.state], ["1.03", state], installed);
+  }
+});

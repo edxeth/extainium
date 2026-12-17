@@ -448,3 +448,22 @@ test("the schema namespace declarations are accepted only on the root with their
     [`<gupdate ${NS}><app appid="x"><updatecheck ${XSD}/></app></gupdate>`, /unsupported attribute xmlns:xsd on <updatecheck>/],
   ]) assert.throws(() => parseUpdateManifest(xml), re, xml);
 });
+
+// Google serves this legacy spelling in both its signed CRX and update feed (fixture).
+test("Kill the Referrer's real store answer is read with its version spelled 1.03", () => {
+  const app = parseUpdateManifest(fixtureText("kill-referrer-update.xml")).apps[0];
+  assert.equal(app.appid, "bbanejjnomfdapclboglpaldknagccia");
+  const result = readUpdatecheck(app, { needHashAndSize: true });
+  assert.equal(result.latest.version, "1.03");
+  assert.equal(result.latest.size, 511630);
+  assert.equal(result.latest.hash, "5622efc3376e6665cc501d9a0c32c2cfb8e548005832dc6b9bb8d3c99e519200");
+});
+
+// Chromium's base::Version: a leading zero only after the first part; 1-4 parts of 0-65535.
+test("the announced version allows leading zeros after the first part only", () => {
+  const app = (version) => ({ appid: "x", status: "ok", updatecheck: { status: "ok", codebase: "https://h/x.crx", version, size: null, hash: null, malware: false } });
+  for (const v of ["1.03", "0.0.01", "1.00", "1.065535", "1.000000", "1.2.3.04"]) assert.equal(readUpdatecheck(app(v)).latest.version, v, v);
+  for (const v of ["01.3", "00", "1.65536", "1.0065536", "1.2.3.4.5", "1..3", ".1", "1.", "+1.3"]) {
+    assert.throws(() => readUpdatecheck(app(v)), /not an extension version/, v);
+  }
+});

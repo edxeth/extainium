@@ -16,7 +16,8 @@ import {
 import { normalizeExtensionZip, parseZip, readManifest, verifyZip } from "./zip.js";
 import { MAX_RELEASE_PAGES, downloadAsset, downloadAssetHead, fetchReleaseFeed, fetchReleases, sha256Hex } from "./github.js";
 import {
-  compareVersions, deriveTemplate, isPackageAsset, latestFor, matchAssets, parseRepo, selectRelease, updateState, validateTemplate,
+  compareVersions, deriveTemplate, isPackageAsset, latestFor, matchAssets, parseRepo, sameVersion, selectRelease, updateState,
+  validateTemplate,
 } from "./releases.js";
 import {
   INSTALL_PREFIX, findRepo, getFileKey, getRepo, getSettings, getSigningKey, listFileKeys, listInstalls,
@@ -302,7 +303,7 @@ export async function installedOverview() {
 // build: GitHub by tag, and by digest when both are known; the other sources by version.
 function isLatestBuild(installed, latest, github) {
   if (!latest || !installed) return false;
-  if (!github) return installed.version === latest.version;
+  if (!github) return sameVersion(installed.version, latest.version);
   if (installed.tag !== latest.tag) return false;
   const digest = latest.asset && latest.asset.digest;
   return !digest || !installed.digest || installed.digest === digest;
@@ -1003,9 +1004,10 @@ export async function handleExtensionInstalled(info) {
   await retryDeletes(retry);
 }
 
-// The unconfirmed entries of extension id at version, newest prompt first (promptOrder); inside the lock.
+// The unconfirmed entries of extension id at version (the browser's spelling,
+// sameVersion), newest prompt first (promptOrder); inside the lock.
 const ofVersionLocked = async (id, version) => (await listInstalls())
-  .filter((e) => e.extensionId === id && !e.confirmedAt && e.installed && e.installed.version === version)
+  .filter((e) => e.extensionId === id && !e.confirmedAt && e.installed && sameVersion(e.installed.version, version))
   .sort(promptOrder);
 
 // What the browser's evidence that it runs version tells about the build:
@@ -1302,7 +1304,7 @@ async function installSourceNow(key, onProgress) {
   onProgress("Checking CRX…");
   const { crx, extensionId, manifest, entries } = await prepare(bytes, null, `${key} ${latest.version}`, { publisherProof: cws });
   if (extensionId !== record.id) throw new Error(`${what}: the CRX installs as extension ${extensionId}, not as ${record.id}`);
-  if (manifest.version !== latest.version) {
+  if (!sameVersion(manifest.version, latest.version)) {
     throw new Error(`${what}: the CRX holds version ${JSON.stringify(manifest.version)}, the update server announced ${latest.version}`);
   }
   const name = (await manifestName(manifest, entries)) || record.name || record.id;
@@ -1366,7 +1368,7 @@ export async function confirmOwnInstall(details) {
   if (!details || details.reason !== "update") return false;
   const id = chrome.runtime.id;
   const { version } = chrome.runtime.getManifest();
-  const waiting = (await listInstalls()).some((e) => e.extensionId === id && !e.confirmedAt && e.version && e.installed && e.installed.version === version);
+  const waiting = (await listInstalls()).some((e) => e.extensionId === id && !e.confirmedAt && e.version && e.installed && sameVersion(e.installed.version, version));
   if (waiting) await handleExtensionInstalled({ id, version });
   return waiting;
 }
@@ -1489,7 +1491,7 @@ export const trackInstalledFile = operation(async (input, fileResult) => {
     const entry = await getInstall(fileResult.token);
     let installed = null;
     if (entry && entry.confirmedAt) installed = entry.installed;
-    else if (exts.get(id)?.version === fileResult.installed.version && !entry) installed = fileResult.installed;
+    else if (sameVersion(exts.get(id)?.version, fileResult.installed.version) && !entry) installed = fileResult.installed;
     const attached = [];
     for (const e of await listInstalls()) {
       if (e.confirmedAt || e.extensionId !== id) continue;

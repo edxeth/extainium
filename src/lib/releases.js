@@ -118,6 +118,16 @@ export function compareVersions(a, b) {
   return compareDotted(x.pre.nums, y.pre.nums);
 }
 
+// True when a and b name the same extension version as Chromium's
+// base::Version compares them: dotted numbers by value ("1.03" and "1.3": the
+// browser reports a manifest's "1.03" as "1.3"; missing parts count as 0);
+// any other strings only when equal.
+export function sameVersion(a, b) {
+  const dotted = /^\d+(?:\.\d+)*$/;
+  if (typeof a !== "string" || typeof b !== "string" || !dotted.test(a) || !dotted.test(b)) return a === b;
+  return compareDotted(a.split(".").map(Number), b.split(".").map(Number)) === 0;
+}
+
 // Throws unless template is a usable template string. Returns it.
 export function validateTemplate(template) {
   const show = JSON.stringify(template);
@@ -316,7 +326,7 @@ export function updateState(repo, ext) {
   if (!repo.latest) return "no-asset";
   if (!repo.latest.asset) return "ambiguous";
   if (!ext) return "not-installed";
-  const mine = repo.installed && repo.installed.version === ext.version ? repo.installed : null;
+  const mine = repo.installed && sameVersion(repo.installed.version, ext.version) ? repo.installed : null;
   const latest = versionFromTag(repo.latest.tag);
   // Compare tag with tag when Extainium installed the running version, as
   // manifest versions often encode pre-releases differently ("1.77.1.3" for "1.77.1b3").

@@ -578,3 +578,48 @@ test("an interrupted opt-out write keeps Extainium's record, so a later start do
   assert.equal(await manager.trackSelf(), null);
   assert.equal(env.store["repo:url:" + key.id], undefined);
 });
+
+// Chromium reports a manifest version normalized ("1.03" runs as "1.3": base::Version
+// GetString, management_api.cc), while the CRX and the update server spell "1.03".
+test("a leading-zero version handed off as 1.03 is confirmed by the browser's 1.3 and shows as current", async () => {
+  const key = await crxKey();
+  const updateUrl = "https://example.org/ext/update.xml";
+  const codebase = "https://example.org/ext/x.crx";
+  const crx = await packCrx3(await versionZip("1.03"), key.pkcs8);
+  const env = fakeChrome({ extensions: [{ id: key.id, version: "1.2", name: "Example", enabled: true, installType: "normal", updateUrl }] });
+  env.store.schema = 2;
+  env.setPlatform("android");
+  env.granted.add("https://example.org/*");
+  fakeGithub([]);
+  fakeUpdateServers({ files: { [updateUrl]: updatesXml({ appid: key.id, version: "1.03", codebase }), [codebase]: crx } });
+  const ukey = await manager.trackInstalled(key.id);
+  assert.equal((await trackedView())[0].state, "update");
+  await installRelease(ukey);
+  assert.equal(entries(env).length, 1);
+  assert.equal(entries(env)[0].installed.version, "1.03", "the CRX's spelling");
+  env.install(key.id, "1.3");
+  await manager.handleExtensionInstalled({ id: key.id, version: "1.3", name: "Example", enabled: true });
+  assert.ok(entries(env).every((e) => e.confirmedAt), "the install event confirms the hand-off");
+  const [view] = await trackedView();
+  assert.equal(view.state, "current");
+  assert.equal(view.pendingInstall, null);
+});
+
+// The CRX and the update server may spell one version differently ("1.3" and "1.03"); Chromium's installer compares them by value.
+test("a CRX spelling the announced 1.03 as 1.3 installs and waits as not applied yet", async () => {
+  const key = await crxKey();
+  const updateUrl = "https://example.org/ext/update.xml";
+  const codebase = "https://example.org/ext/x.crx";
+  const crx = await packCrx3(await versionZip("1.3"), key.pkcs8);
+  const env = fakeChrome({ extensions: [{ id: key.id, version: "1.2", name: "Example", enabled: true, installType: "normal", updateUrl }] });
+  env.store.schema = 2;
+  env.setPlatform("android");
+  env.granted.add("https://example.org/*");
+  fakeGithub([]);
+  fakeUpdateServers({ files: { [updateUrl]: updatesXml({ appid: key.id, version: "1.03", codebase }), [codebase]: crx } });
+  const ukey = await manager.trackInstalled(key.id);
+  await installRelease(ukey);
+  assert.deepEqual(env.handedOff, [crx]);
+  await sweepDownloads();
+  assert.equal((await trackedView())[0].state, "not-applied");
+});

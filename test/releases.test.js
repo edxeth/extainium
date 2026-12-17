@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fc from "fast-check";
 import {
   compareVersions, deriveTemplate, latestFor, matchAssets, parseRepo,
-  selectRelease, simplifyReleases, updateState, versionFromTag,
+  sameVersion, selectRelease, simplifyReleases, updateState, versionFromTag,
 } from "../src/lib/releases.js";
 
 test("parseRepo accepts owner/repo and github.com URLs of the repo or a release", () => {
@@ -128,6 +128,21 @@ test("updateState: digest decides when Extainium installed the running version, 
   assert.equal(updateState({ latest, installed: { tag: "1.78.0", digest: "sha256:old", version: "1.78.0" } }, ext("1.78.0")), "update");
   assert.equal(updateState({ latest: { ...latest, asset: asset("n") }, installed: { tag: "1.77.0", digest: null, version: "5" } }, ext("5")), "update");
   assert.equal(updateState({ latest: { tag: "nightly", asset: asset("n") }, installed: null }, ext("5")), "unknown");
+});
+
+// Chromium's base::Version reads "1.03" as 1.3 and reports it so: leading zeros
+// after the first part compare by value, against the browser's and the store's spelling.
+test("leading-zero versions compare and match by value, as Chromium reads them", () => {
+  assert.equal(compareVersions("1.03", "1.3"), 0);
+  assert.equal(compareVersions("1.03", "1.2"), 1);
+  assert.equal(compareVersions("1.03", "1.30"), -1);
+  for (const [a, b] of [["1.03", "1.3"], ["1.3", "1.03"], ["1.0", "1"], ["1.00.0", "1"], ["2024-01", "2024-01"]]) assert.equal(sameVersion(a, b), true, `${a} = ${b}`);
+  for (const [a, b] of [["1.03", "1.30"], ["1.3", "1.4"], ["2024-01", "2024-1"], ["1.0", null], [undefined, "1.0"]]) assert.equal(sameVersion(a, b), false, `${a} != ${b}`);
+  // The running "1.3" is the build Extainium installed as manifest "1.03": its digest tells a rebuild.
+  const latest = { tag: "v1.03", asset: { ...asset("ext.crx"), digest: "sha256:new" } };
+  const running = { id: "x", version: "1.3" };
+  assert.equal(updateState({ latest, installed: { tag: "v1.03", digest: "sha256:old", version: "1.03" } }, running), "update");
+  assert.equal(updateState({ latest, installed: { tag: "v1.03", digest: "sha256:new", version: "1.03" } }, running), "current");
 });
 
 // F12: version ordering decides first; a digest difference only marks a rebuild of the same release.

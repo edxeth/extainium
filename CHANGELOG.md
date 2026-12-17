@@ -11,6 +11,13 @@ All notable changes to Extainium are listed here. Versions match the
   Add field to install and update that extension from Microsoft's update
   service. A bare extension ID still means the Chrome Web Store.
 
+### Fixed
+
+- Fixed store extensions whose version has a leading zero (such as `1.03`,
+  which the Chrome Web Store serves for some older extensions) failing every
+  check. The browser shows such a version as `1.3`; Extainium now treats both
+  spellings as the same version.
+
 ## [0.1.21] - 2026-11-24
 
 ### Fixed
