@@ -55,6 +55,18 @@ stays dismissed across updates.
   name template such as `uBlock0_{version}.chromium.crx` (`{version}` for the
   version, `*` for any text) to find the same file in later releases. Adding
   something already tracked shows its card instead.
+- **GitLab and Codeberg:** paste a gitlab.com project link (also in nested
+  groups, such as `https://gitlab.com/group/subgroup/project`) or a
+  codeberg.org repository link; it works like a GitHub repo (preview, release
+  file, template, pre-releases, specific release, updates). For a self-hosted
+  GitLab or Forgejo/Gitea, write `gitlab:` or `forgejo:` before its https
+  link, for example `forgejo:https://git.example.org/owner/repo`. The
+  browser asks once for access to the instance, and to a host a release file
+  is served from (GitLab release files are links, often to other sites).
+  Extainium asks their APIs without an account (no token is sent); when the
+  request limit is used up, the card says until when. GitLab has no
+  pre-release flag: an upcoming release counts as one. Install from file and
+  Link repo still take GitHub repos only.
 - **Finding things in the list:** the Extensions list has sections in this
   order: Updates, New (not installed yet), Needs attention (errors, items the
   store does not offer, a new extension ID), Held back (paused or waiting
@@ -257,8 +269,10 @@ Only when you track such an extension, and after you allow the host, it also
 connects to the Chrome Web Store's update hosts (`clients2.google.com`,
 `clients2.googleusercontent.com`, without cookies), to Microsoft Edge
 Add-ons' update and download hosts (`edge.microsoft.com`,
-`msedgeextensions.sf.tlu.dl.delivery.mp.microsoft.com`) or to the extension's
-own update address. The page handoff reads the address of the tab you are on
+`msedgeextensions.sf.tlu.dl.delivery.mp.microsoft.com`), to the extension's
+own update address, or to a GitLab or Forgejo instance you track a project
+on (`gitlab.com`, `codeberg.org` or your own) and the hosts its release
+files are served from, without cookies or a token. The page handoff reads the address of the tab you are on
 (GitHub, and the store sites when the page button is on) only to show the
 **+** badge and fill in the Add field. It sends no data anywhere else. The optional token is kept in
 `chrome.storage.local` and sent only to `api.github.com`. The backup file

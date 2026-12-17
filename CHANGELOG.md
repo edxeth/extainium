@@ -63,6 +63,15 @@ All notable changes to Extainium are listed here. Versions match the
   pages. Turning it on asks for the optional `scripting` permission and
   access to the two store sites; turning it off gives them back. Chrome Web
   Store pages cannot show it, since Chromium lets no extension change them.
+- Added GitLab and Codeberg release sources: paste a gitlab.com project link
+  (nested groups included) or a codeberg.org repository link into the Add
+  field to follow its releases like a GitHub repo (preview, file choice, file
+  name template, pre-releases, a specific release, updates). A self-hosted
+  GitLab or Forgejo works with `gitlab:` or `forgejo:` before its https
+  link. The browser asks once for access to the instance (and to a host a
+  release file is served from). Their APIs are used without an account; a
+  used-up request limit says until when. Backups now use format 5, which
+  older Extainium versions do not import.
 
 ### Fixed
 
