@@ -641,3 +641,26 @@ test("a CRX whose manifest version is invalid (01.3) is refused although the ser
   assert.deepEqual(env.handedOff, []);
   assert.deepEqual(entries(env), []);
 });
+
+// Extainium's own update event carries the manifest's spelling (runtime.getManifest: "1.03"),
+// chrome.management the browser's ("1.3"): the same version is no change, so no second install.
+test("after its own update event a pending 1.03 build is not taken as applied by the browser's 1.3", async () => {
+  const key = await crxKey();
+  const env = fakeChrome({ extensions: [{ id: key.id, version: "1.3", name: "Self", enabled: true, installType: "normal" }] });
+  env.store.schema = 2;
+  env.runtimeId = key.id;
+  env.manifestVersion = "1.03";
+  env.store["repo:o/r"] = { ...newRecord("o", "r"), extensionId: key.id };
+  const entry = (token, promptAt, digest) => ({
+    token, repoKey: "o/r", extensionId: key.id, version: "1.03", installed: { tag: token, digest, version: "1.03" }, crxHash: digest,
+    fromVersion: "1.2", signedWith: null, downloadId: null, downloadDone: true, promptAt, at: promptAt, confirmedAt: null, fileGone: true, removeError: null,
+  });
+  env.store["install:old"] = entry("old", 100, "sha256:old");
+  env.store["install:new"] = entry("new", 200, "sha256:new");
+  assert.equal(await manager.confirmOwnInstall({ reason: "update" }), true);
+  assert.ok(env.store["install:new"]?.version, "the newer prompt stays pending");
+  assert.equal(env.store["repo:o/r"].installed.digest, null, "two builds: no digest");
+  await reconcileInstalls();
+  assert.ok(env.store["install:new"]?.version, "still pending: the browser's 1.3 is no new version");
+  assert.equal(env.store["repo:o/r"].installed.digest, null, "no build is guessed");
+});

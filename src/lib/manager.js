@@ -1214,7 +1214,8 @@ export async function reconcileInstalls({ startedAt = null } = {}) {
       if (ext) {
         const ofVersion = await ofVersionLocked(id, ext.version);
         const prompted = ofVersion.filter((e) => e.version && e.downloadDone);
-        if (prompted.some((e) => e.fromVersion !== undefined && e.fromVersion !== ext.version)) {
+        // By value: confirmOwnInstall reports the manifest's spelling ("1.03"), management the browser's ("1.3").
+        if (prompted.some((e) => e.fromVersion !== undefined && !sameVersion(e.fromVersion, ext.version))) {
           await settleInstalled({ id, version: ext.version }, ofVersion, prompted, now, retry);
         }
       }
