@@ -13,6 +13,8 @@ import { updatesXml } from "../scripts/release-files.js";
 import { fakeChrome, fakeGithub } from "./helpers/fake-chrome.js";
 import { fakeUpdateServers } from "./helpers/fake-update.js";
 import { accessReviewOf, accessReviewText, listGroups, popupSummary, popupUpdates } from "../src/ui-logic.js";
+import { accessOf } from "../src/lib/access.js";
+import { makeBackup, parseBackup, newSourceRecord } from "../src/lib/store.js";
 
 const { dismissAccessReview, exportBackup, importBackup, installRelease, installUpdate, setMinReleaseAge, setPaused, trackInstalled, trackedView } = manager;
 const K = "o/r";
@@ -48,30 +50,79 @@ function profile(next = NEW, installed = { version: "1.0", permissions: ["storag
   return env;
 }
 const record = (env, key = K) => env.store["repo:" + key];
+// <all_urls> as host permission: one pattern per scheme Chromium allows there.
+const ALL_HOSTS = accessOf({ manifest_version: 3, host_permissions: ["<all_urls>"] }).hosts;
+const baseline = (version, access) => ({ extensionId: KEY.id, version, permissions: [], hosts: [], scripts: [], ...access });
+// The browser reports the install of version (management.onInstalled).
+const browserInstalls = (env, version) => {
+  env.install(KEY.id, version);
+  return manager.handleExtensionInstalled({ id: KEY.id, version });
+};
 
 test("an update asking for new permissions or hosts is held with what is new, and nothing is handed off", T, async () => {
   const env = profile();
   const res = await installRelease(K);
   assert.equal(env.handedOff.length, 0);
-  assert.deepEqual([res.accessReview.permissions, res.accessReview.hosts], [["downloads"], ["*://*/*"]]);
+  assert.deepEqual([res.accessReview.permissions, res.accessReview.hosts], [["downloads"], ALL_HOSTS]);
   assert.deepEqual(record(env).accessReview, res.accessReview, "kept on the record for the card");
   assert.deepEqual([res.accessReview.version, res.accessReview.tag, res.accessReview.fromVersion, res.accessReview.extensionId], ["2.0", "v2", "1.0", KEY.id]);
 });
 
-test("Install anyway hands off what the user saw, records the package's access and ends the review", T, async () => {
+// Review F5: the access baseline comes from the browser's evidence, not from a hand-off.
+test("Install anyway hands off what the user saw and ends the review; the access counts once the browser confirms it", T, async () => {
   const env = profile();
   const { accessReview } = await installRelease(K);
   const res = await installRelease(K, "v2", undefined, { acceptAccess: accessReview });
   assert.equal(res.accessReview, undefined);
   assert.equal(env.handedOff.length, 1);
   assert.equal(record(env).accessReview, null);
-  assert.deepEqual(record(env).lastAccess, { extensionId: KEY.id, version: "2.0", permissions: ["downloads", "storage"], hosts: ["*://*/*"] });
+  assert.equal(record(env).lastAccess, undefined, "not before the browser confirms it");
+  await browserInstalls(env, "2.0");
+  assert.deepEqual(record(env).lastAccess, baseline("2.0", accessOf(NEW)));
+});
+
+test("a cancelled same-version rebuild leaves no baseline, so its access is reviewed again", T, async () => {
+  const env = profile(NEW, { version: "2.0", permissions: ["storage"], hostPermissions: ["https://example.com/*"] });
+  const { accessReview } = await installRelease(K);
+  await installRelease(K, "v2", undefined, { acceptAccess: accessReview });
+  // The prompt was cancelled: no install event; the next build asks the same.
+  assert.ok((await installRelease(K, "v2")).accessReview);
+  assert.equal(env.handedOff.length, 1);
+});
+
+// Review F6: a page that went away mid-download; the sweep and the browser's evidence still record the access.
+test("the access of a hand-off whose page went away is recorded once the browser reports the install", T, async () => {
+  const env = profile({ ...NEW, permissions: ["storage"], host_permissions: OLD.host_permissions });
+  env.newDownloadState = "in_progress";
+  const { promise: started, resolve } = Promise.withResolvers();
+  env.onDownloadStarted = async () => resolve();
+  installRelease(K);
+  await started;
+  while (!env.changedListeners.size) await new Promise((r) => setTimeout(r, 1));
+  env.locks.abandon("extainium-op");
+  Object.assign(env.files.get(1), { state: "complete", endTime: new Date().toISOString() });
+  await manager.sweepDownloads();
+  env.install(KEY.id, "2.0");
+  await manager.reconcileInstalls();
+  assert.deepEqual(record(env).lastAccess, baseline("2.0", accessOf({ ...NEW, permissions: ["storage"], host_permissions: OLD.host_permissions })));
+});
+
+test("two pending builds of one version with different access leave no baseline", T, async () => {
+  const env = profile({ ...NEW, permissions: ["storage"], host_permissions: OLD.host_permissions });
+  await installRelease(K);
+  const bytes = zipOf({ ...NEW, permissions: ["storage", "tabs"], host_permissions: OLD.host_permissions });
+  record(env).releases[0].assets[0].size = bytes.length;
+  fakeGithub([{ tag: "v2", assets: [{ name: "x-2.zip", bytes }] }]);
+  const { accessReview } = await installRelease(K);
+  await installRelease(K, "v2", undefined, { acceptAccess: accessReview });
+  await browserInstalls(env, "2.0");
+  assert.equal(record(env).lastAccess, null, "the evidence does not say which build runs");
 });
 
 test("an agreement to less than the update asks for does not hand it off", T, async () => {
   const env = profile();
-  const res = await installRelease(K, undefined, undefined, { acceptAccess: { permissions: ["downloads"], hosts: ["https://*/*"] } });
-  assert.deepEqual(res.accessReview.hosts, ["*://*/*"]);
+  const res = await installRelease(K, undefined, undefined, { acceptAccess: { permissions: ["downloads"], hosts: ["https://*/*"], scripts: [] } });
+  assert.deepEqual(res.accessReview.hosts, ALL_HOSTS);
   assert.equal(env.handedOff.length, 0);
 });
 
@@ -85,17 +136,26 @@ test("a first install and an update asking for nothing new are handed off withou
   assert.ok(!record(env).accessReview);
 });
 
-// chrome.management's hostPermissions leave out content script matches
-// (management_api.cc CreateExtensionInfo: explicit_hosts), so without a
-// recorded package of the running version they are not compared.
-test("content script matches count only against a recorded package of the running version", T, async () => {
-  const scripted = (matches) => ({ ...OLD, version: "2.0", content_scripts: [{ matches, js: ["c.js"] }] });
-  let env = profile(scripted(["https://*/*"]), { version: "1.0", permissions: ["storage"], hostPermissions: ["https://example.com/*"] });
-  assert.equal((await installRelease(K)).accessReview, undefined, "management cannot show the installed content scripts");
-  env = profile(scripted(["https://*/*"]), { version: "1.0", permissions: ["storage"], hostPermissions: ["https://example.com/*"] });
-  record(env).lastAccess = { extensionId: KEY.id, version: "1.0", permissions: ["storage"], hosts: ["https://example.com/*"] };
-  assert.deepEqual((await installRelease(K)).accessReview.hosts, ["https://*/*"]);
+// Review F1: chrome.management lists no content script matches (management_api.cc
+// CreateExtensionInfo: explicit_hosts), so without a confirmed package of the
+// running version they are unknown, and the update's scripts are reviewed, marked so.
+test("content script sites are reviewed when the installed ones are unknown, and compared when they are known", T, async () => {
+  const scripted = { ...OLD, version: "2.0", content_scripts: [{ matches: ["https://*/*"], js: ["c.js"] }] };
+  let env = profile(scripted);
+  let res = await installRelease(K);
+  assert.deepEqual([res.accessReview.scripts, res.accessReview.scriptsUnknown], [["https://*/*"], true]);
   assert.equal(env.handedOff.length, 0);
+  env = profile(scripted);
+  record(env).lastAccess = baseline("1.0", accessOf({ ...OLD, content_scripts: [{ matches: ["https://*/*"] }] }));
+  assert.equal((await installRelease(K)).accessReview, undefined, "the same scripts as the running package");
+  env = profile(scripted);
+  record(env).lastAccess = baseline("1.0", accessOf(OLD));
+  res = await installRelease(K);
+  assert.deepEqual([res.accessReview.scripts, res.accessReview.scriptsUnknown], [["https://*/*"], false]);
+  // A baseline of the first form (recorded at hand-off, no scripts list) is not trusted.
+  env = profile(scripted);
+  record(env).lastAccess = { extensionId: KEY.id, version: "1.0", permissions: ["storage"], hosts: ["<all_urls>"] };
+  assert.equal((await installRelease(K)).accessReview.scriptsUnknown, true);
 });
 
 // The popup's row Update and the Update all queue run installUpdate.
@@ -107,15 +167,15 @@ test("the popup's and Update all's update holds a broader update too and says so
   assert.equal((await trackedView())[0].record.accessReview.version, "2.0");
 });
 
-test("without management data the access of the package handed off last counts, for the version the browser runs", T, async () => {
+test("without management data the confirmed package of the running version counts", T, async () => {
   let env = profile(NEW, { version: "1.5" });
-  record(env).lastAccess = { extensionId: KEY.id, version: "1.5", permissions: ["storage", "downloads"], hosts: ["<all_urls>"] };
+  record(env).lastAccess = baseline("1.5", accessOf({ ...NEW, version: "1.5" }));
   assert.equal((await installRelease(K)).accessReview, undefined);
   assert.equal(env.handedOff.length, 1);
   env = profile(NEW, { version: "1.0" });
-  record(env).lastAccess = { extensionId: KEY.id, version: "1.5", permissions: ["storage", "downloads"], hosts: ["<all_urls>"] };
+  record(env).lastAccess = baseline("1.5", accessOf({ ...NEW, version: "1.5" }));
   const { accessReview } = await installRelease(K);
-  assert.deepEqual([accessReview.permissions, accessReview.hosts], [["downloads", "storage"], ["*://*/*"]], "1.5 was handed off, 1.0 still runs");
+  assert.deepEqual([accessReview.permissions, accessReview.hosts], [["downloads", "storage"], ALL_HOSTS], "1.5 was confirmed once, 1.0 runs now");
 });
 
 test("Not now forgets the review; the next install asks again", T, async () => {
@@ -249,10 +309,65 @@ test("a release installed by hand on a paused record is still checked, and its r
   assert.equal(popupSummary([v]).attention.length, 0, "the popup leaves a held record alone");
 });
 
+// Review F9: every review an explicit install starts can be answered on the card.
+test("the latest release picked by hand while paused, and a pre-release with no stable latest, show their review", T, async () => {
+  let env = profile();
+  await setPaused(K, true);
+  assert.ok((await installRelease(K, "v2")).accessReview.explicit);
+  let [v] = await trackedView();
+  assert.equal(v.state, "paused");
+  assert.ok(accessReviewOf(v), "the user asked for it");
+  env = profile();
+  record(env).releases[0].prerelease = true;
+  assert.ok((await installRelease(K, "v2")).accessReview);
+  [v] = await trackedView();
+  assert.equal(v.canInstall, false, "no stable latest");
+  assert.ok(accessReviewOf(v));
+  assert.equal(env.handedOff.length, 0);
+});
+
+// Review F10: an asset of another installed extension is an identity change before it is a review.
+test("an asset that installs as another installed extension asks for the identity change, not an access review", T, async () => {
+  const OTHER = "a".repeat(32);
+  const env = profile();
+  env.extensions.push({ id: OTHER, name: "Old", version: "1.0", enabled: true, installType: "normal", permissions: [], hostPermissions: [] });
+  record(env).extensionId = OTHER;
+  await assert.rejects(installRelease(K), /confirm the identity change first/);
+  const [v] = await trackedView();
+  assert.equal(v.state, "identity-change");
+  assert.ok(!v.record.accessReview);
+  assert.equal(env.handedOff.length, 0);
+  await manager.confirmIdentityChange(K);
+  assert.ok((await installRelease(K)).accessReview, "then the update of the new extension is reviewed");
+});
+
+// Review F8: a source re-check that finds a version still held back installs and reviews nothing.
+test("a source update whose re-check finds a held-back version reviews and hands off nothing", T, async () => {
+  for (const next of [{ ...OLD, version: "3.0", permissions: ["storage", "downloads"] }, { ...OLD, version: "3.0" }]) {
+    const SELF_URL = "https://example.org/ext/update.xml";
+    const env = fakeChrome({ extensions: [{ id: KEY.id, version: "1.0", name: "Example", enabled: true, installType: "normal", updateUrl: SELF_URL,
+      permissions: ["storage"], hostPermissions: ["https://example.com/*"] }] });
+    env.store.schema = 2;
+    env.granted.add("https://example.org/*");
+    fakeGithub([]);
+    const k = `url:${KEY.id}`;
+    env.store["repo:" + k] = { ...newSourceRecord("updateUrl", KEY.id, { updateUrl: SELF_URL }),
+      latest: { version: "2.0", codebase: "https://example.org/ext/2.crx", size: null, hash: null }, latestSeen: { version: "2.0", at: Date.now() - 3 * 86400000 } };
+    await setMinReleaseAge(1);
+    const crx = await packCrx3(zipOf(next), KEY.pkcs8);
+    fakeUpdateServers({ files: { [SELF_URL]: updatesXml({ appid: KEY.id, version: "3.0", codebase: "https://example.org/ext/3.crx" }), "https://example.org/ext/3.crx": crx } });
+    assert.equal((await trackedView())[0].state, "update");
+    assert.equal(await installUpdate(k), null);
+    assert.equal(env.handedOff.length, 0, next.permissions.join());
+    assert.ok(!env.store["repo:" + k].accessReview);
+    assert.equal((await trackedView())[0].state, "waiting");
+  }
+});
+
 // Backups keep lastAccess (stored data); a backup without it still imports.
 test("a backup keeps lastAccess and paused together, without the review", T, async () => {
   const env = profile();
-  record(env).lastAccess = { extensionId: KEY.id, version: "1.0", permissions: ["storage"], hosts: ["https://example.com/*"] };
+  record(env).lastAccess = baseline("1.0", accessOf(OLD));
   await installRelease(K);
   await setPaused(K, true);
   const backup = await exportBackup();
@@ -264,9 +379,18 @@ test("a backup keeps lastAccess and paused together, without the review", T, asy
   assert.deepEqual([r.paused, r.lastAccess, r.accessReview], [true, record(env).lastAccess, undefined]);
 });
 
+// Review F11: a backup takes back every lastAccess it can write.
+test("a backup with a lastAccess of 501 sites imports", T, async () => {
+  const hosts = Array.from({ length: 501 }, (_, i) => `https://x${i}.example/*`);
+  const r = { ...newRecord("o", "r"), extensionId: KEY.id, lastAccess: baseline("1.0", { hosts }) };
+  const { repos } = await parseBackup(JSON.stringify(makeBackup([r], {})));
+  assert.deepEqual(repos[0].lastAccess, r.lastAccess);
+});
+
 test("lastAccess round-trips through a backup; a malformed one is refused", T, async () => {
   const env = profile(NEW, null);
   await installRelease(K);
+  await browserInstalls(env, "2.0");
   const saved = record(env).lastAccess;
   assert.ok(saved);
   const backup = await exportBackup();

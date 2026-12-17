@@ -486,15 +486,19 @@ function checkLatestSeen(where, seen) {
 const lastAccessOf = (r) => (r.lastAccess ? { lastAccess: r.lastAccess } : {});
 
 // lastAccess of a backup record: { lastAccess } of an object { extensionId,
-// version, permissions: [text], hosts: [text] }, or {} when absent or null.
+// version, permissions: [text], hosts: [text], scripts?: [text] }, or {} when
+// absent or null. Lists have no length limit: a package may ask for any
+// number of sites, and the backup must take back what it wrote. scripts is
+// absent in lastAccess of the first form (manager.js does not trust those).
 // Throws naming where.
 function checkLastAccess(where, a) {
   if (a === null || a === undefined) return {};
-  const texts = (list) => Array.isArray(list) && list.length <= 500 && list.every((x) => typeof x === "string" && x.length <= 2048);
+  const texts = (list) => Array.isArray(list) && list.every((x) => typeof x === "string");
   const ok = typeof a === "object" && !Array.isArray(a) && typeof a.extensionId === "string" && ID_RE.test(a.extensionId)
-    && typeof a.version === "string" && a.version.length <= 64 && texts(a.permissions) && texts(a.hosts);
-  if (!ok) throw new Error(`${where}: lastAccess is not null or { extensionId, version, permissions, hosts }: ${show(a)}`);
-  return { lastAccess: { extensionId: a.extensionId, version: a.version, permissions: [...a.permissions], hosts: [...a.hosts] } };
+    && typeof a.version === "string" && a.version.length <= 64 && texts(a.permissions) && texts(a.hosts)
+    && (a.scripts === undefined || texts(a.scripts));
+  if (!ok) throw new Error(`${where}: lastAccess is not null or { extensionId, version, permissions, hosts, scripts }: ${show(a)}`);
+  return { lastAccess: { extensionId: a.extensionId, version: a.version, permissions: [...a.permissions], hosts: [...a.hosts], ...(a.scripts ? { scripts: [...a.scripts] } : {}) } };
 }
 
 // The CWS and update-URL records of a version 4 backup, as records.
