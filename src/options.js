@@ -20,6 +20,7 @@ import { checkListFileSize, entryLabel, entrySourceLabel } from "./lib/sharelist
 import { listImportCounts, listImportOrigins, listImportSession } from "./ui-logic.js";
 import { dismissAccessReview } from "./lib/manager.js";
 import { accessReviewOf, accessReviewText } from "./ui-logic.js";
+import { storeLinks } from "./ui-logic.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -483,7 +484,6 @@ const pauseSwitch = (key, record) => h("label", { className: "switch" },
 const errorLine = (className, { text, detail }) =>
   h("p", { className: `error ${className}` }, text, detail && detail !== text ? h("span", { className: "detail" }, detail) : null);
 
-const STORE_LINK = { cws: "Store page", updateUrl: "Update feed" };
 const checkedAt = (record) => (record.checkedAt ? new Date(record.checkedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "never");
 
 function card(v) {
@@ -498,6 +498,7 @@ function card(v) {
   const titleId = `title-${key}`;
   const installLabel = state === "update" ? "Update" : state === "not-installed" ? "Install" : state === "not-applied" ? "Install again" : "Reinstall";
   const identity = state === "identity-change";
+  const link = releases ? null : storeLinks(v);
   // The lib's canInstall: a downloadable build (a self-hosted "noupdate" has none).
   const canInstall = offersInstall(v);
   // An update held for more access: its notice holds the install actions.
@@ -563,7 +564,7 @@ function card(v) {
           h("dl", { className: "facts" },
             h("dt", {}, "Source"), h("dd", {}, v.sourceLabel),
             h("dt", {}, "Extension ID"), h("dd", {}, record.extensionId || record.id || "unknown"),
-            v.source === "updateUrl" ? [h("dt", {}, "Update URL"), h("dd", {}, v.sourceUrl)] : null,
+            link.updateUrl ? [h("dt", {}, "Update URL"), h("dd", {}, link.updateUrl)] : null,
             h("dt", {}, "Checked"), h("dd", {}, checkedAt(record))),
           removeControls(key, record, false, name, title)))
     : h("details", detailsProps, summary,
@@ -609,7 +610,7 @@ function card(v) {
         h("p", { className: "source-line" },
           h("span", { className: "source" }, v.sourceLabel || "GitHub"),
           h("a", { href: github ? `https://github.com/${name}` : v.sourceUrl, target: "_blank", rel: "noopener", "data-ctl": "repo",
-            "aria-label": releases ? null : `${STORE_LINK[v.source]} of ${title}` }, releases ? name : STORE_LINK[v.source])),
+            "aria-label": releases ? null : `${link.label} of ${title}` }, releases ? name : link.label)),
         h("span", { className: `state ${state}${failed ? " failed" : ""}` }, failed ? "Error" : STATE_LABEL[state]))),
     h("dl", { className: "versions" },
       h("div", { className: "installed" }, h("dt", {}, "Installed"), installed),

@@ -1,13 +1,20 @@
 // Decisions of the extension pages (options.js, popup.js) that need no DOM, so
 // the node tests cover them (test/ui-logic.test.js). Imports only from lib/.
 
-import { CWS_ORIGINS, originOf, parseSourceInput } from "./lib/sources.js";
+import { CWS_ORIGINS, EDGE_UPDATE_URL, originOf, parseSourceInput } from "./lib/sources.js";
 import { sameVersion } from "./lib/releases.js";
 import { describeAccess } from "./lib/access.js";
 import { forgeOrigins, isForgeSource, isReleaseSource } from "./lib/forges.js";
 
 // "https://host/*" -> "host".
 export const hostOf = (origin) => origin.replace(/^[a-z]+:\/\//, "").replace(/\/\*?$/, "");
+
+// Edge links to its store listing, but the card's Update URL is the feed.
+export function storeLinks(v) {
+  if (v.source !== "updateUrl") return { label: "Store page", updateUrl: null };
+  const { updateUrl } = v.record;
+  return { label: updateUrl === EDGE_UPDATE_URL ? "Store page" : "Update feed", updateUrl };
+}
 
 // The host permissions the Add form requests in its submit gesture for input:
 // a Chrome Web Store link or ID is checked at once and needs the store's
