@@ -89,10 +89,13 @@ async function idOfKey(pkcs8) {
 // The host permissions a record needs: the CWS hosts, or a self-hosted
 // record's update URL host and the host of the build it announced last; and
 // the destinations of the redirect that made its last fetch fail for want of
-// a permission (record.redirectOrigins, see rememberOrigins).
+// a permission (record.redirectOrigins, see rememberOrigins). A GitHub
+// record's hosts are required ones (manifest host_permissions): only its
+// redirect destinations.
 function neededOrigins(record) {
   const redirects = record.redirectOrigins || [];
   if (isForgeSource(record.source)) return forgeNeededOrigins(record);
+  if (sourceOf(record) === "github") return redirects;
   if (record.source === "cws") return [...CWS_ORIGINS, ...redirects];
   if (record.source !== "updateUrl") return [];
   return [originOf(record.updateUrl), ...(record.latest && record.latest.codebase ? [originOf(record.latest.codebase)] : []), ...redirects];
@@ -504,7 +507,9 @@ function feedCovers(record, feed, now) {
 // Checks a repo for new releases. The releases API (rate-limited) is called
 // unless the repo's releases.atom feed (not rate-limited) covers the release
 // selected last time (feedCovers). The feed is read before the API, so a
-// release published in between shows as a newer entry next time.
+// release published in between shows as a newer entry next time. As a forge
+// check: the origins a failed API fetch names replace redirectOrigins, []
+// after a successful check (a feed that fails is not a result: the API is read).
 export const checkRepo = operation(checkRepoNow);
 
 async function checkRepoNow(key) {
@@ -518,7 +523,7 @@ async function checkRepoNow(key) {
   const { githubToken } = await getSettings();
   const checkedAt = Date.now();
   const feed = await readFeed(record);
-  if (feedCovers(record, feed, checkedAt)) return patchRepo(key, { error: null, checkedAt });
+  if (feedCovers(record, feed, checkedAt)) return patchRepo(key, { error: null, checkedAt, redirectOrigins: [] });
   let res;
   try {
     res = await fetchReleases(record.owner, record.repo, {
@@ -528,6 +533,7 @@ async function checkRepoNow(key) {
     });
   } catch (e) {
     await patchRepo(key, { error: e.message, checkedAt });
+    if (e.neededOrigins) await rememberOrigins(key, e.neededOrigins);
     throw e;
   }
   if (res.rate) await chrome.storage.local.set({ rateLimit: res.rate });
@@ -538,6 +544,7 @@ async function checkRepoNow(key) {
     feed: feed && feedSnapshot(feed),
     checkedCriteria: criteriaOf(record),
     fullCheckAt: checkedAt,
+    redirectOrigins: [],
     error: null,
     checkedAt,
   });
@@ -587,22 +594,30 @@ async function checkForgeNow(key, record) {
   });
 }
 
-// A release file of record key (asset: { name, url, ... }): GitHub's
-// downloads as before (head: the first 64 KiB, downloadAssetHead); a forge
-// record's through fetchFrom, first asking for no host the extension lacks:
-// without the file host's permission it throws naming it (error.neededOrigins)
-// and remembers it (redirectOrigins), as it does the origins a failed fetch names,
-// so the card asks for them.
+// A release file of record key (asset: { name, url, ... }; head: the first
+// 64 KiB), through fetchFrom: GitHub's with downloadAsset / downloadAssetHead
+// (its file host is a required one); a forge record's first asking for no host
+// the extension lacks: without the file host's permission it throws naming it
+// (error.neededOrigins) and remembers it (redirectOrigins). Both remember the
+// origins a failed fetch names, [] after an answer, so the card asks for them.
 async function assetBytes(key, record, asset, { head = false } = {}) {
-  if (!isForgeSource(record.source)) return head ? downloadAssetHead(asset) : downloadAsset(asset);
+  if (!isForgeSource(record.source)) {
+    return rememberingOrigins(key, () => (head ? downloadAssetHead(asset) : downloadAsset(asset)));
+  }
   const origin = assetOrigin(asset);
   const missing = origin ? await missingOriginsOf([origin]) : [];
   if (missing.length) {
     await rememberOrigins(key, missing);
     throw Object.assign(new Error(`download ${asset.name}: no host permission for ${missing.join(", ")}`), { neededOrigins: missing });
   }
+  return rememberingOrigins(key, () => downloadForgeAsset(asset, { head }));
+}
+
+// download()'s bytes; record key's redirectOrigins become the origins its
+// failure names (error.neededOrigins), [] after an answer.
+async function rememberingOrigins(key, download) {
   try {
-    const bytes = await downloadForgeAsset(asset, { head });
+    const bytes = await download();
     await rememberOrigins(key, []); // the fetch answered: no redirect needs a host now
     return bytes;
   } catch (e) {
@@ -885,9 +900,10 @@ function previewReleaseOf(releases) {
 //   request first (the update host, or a redirect's destination), [] once
 //   the server was asked; while not empty, nothing was asked, and latest and
 //   unavailable are null;
-// - { kind: "github", key, owner, repo, release: { tag, publishedAt,
-//   htmlUrl, prerelease, assets: [{ name, size, package }] } | null }
-//   (previewReleaseOf);
+// - { kind: "github", key, owner, repo, needsOrigins, release: { tag,
+//   publishedAt, htmlUrl, prerelease, assets: [{ name, size, package }] } |
+//   null } (previewReleaseOf); needsOrigins: a redirect's destination without
+//   a permission, then release is null; else [];
 // - { kind: "forge", key, source: "gitlab" | "forgejo", host, path, title,
 //   sourceLabel, sourceUrl, needsOrigins, release (as for GitHub) }: a
 //   GitLab or Forgejo project; needsOrigins: the host permissions to request
@@ -903,10 +919,17 @@ export async function previewAdd(input) {
     const key = repoKey({ owner, repo });
     if (records.some((r) => repoKey(r) === key)) return { kind: "existing", key };
     const { githubToken } = await getSettings();
-    const res = await fetchReleases(owner, repo, { token: githubToken, enough: (releases) => releases.some((r) => !r.prerelease && r.assets.some((a) => isPackageAsset(a.name))) });
+    let res;
+    try {
+      res = await fetchReleases(owner, repo, { token: githubToken, enough: (releases) => releases.some((r) => !r.prerelease && r.assets.some((a) => isPackageAsset(a.name))) });
+    } catch (e) {
+      // A redirect to a host without a permission: the preview asks for it, as a forge preview does.
+      if (e.neededOrigins && e.neededOrigins.length) return { kind: "github", key, owner, repo, needsOrigins: e.neededOrigins, release: null };
+      throw e;
+    }
     const release = previewReleaseOf(res.releases);
     return {
-      kind: "github", key, owner, repo,
+      kind: "github", key, owner, repo, needsOrigins: [],
       release: release && {
         tag: release.tag, publishedAt: release.publishedAt, htmlUrl: release.htmlUrl, prerelease: release.prerelease,
         assets: release.assets.map((a) => ({ name: a.name, size: a.size, package: isPackageAsset(a.name) })),

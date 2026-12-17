@@ -1112,7 +1112,7 @@ test("previewAdd lists the newest stable release's assets of a GitHub repo witho
   const before = storeSnapshot(env);
   const p = await previewAdd("https://github.com/o/r");
   assert.deepEqual(p, {
-    kind: "github", key: "o/r", owner: "o", repo: "r",
+    kind: "github", key: "o/r", owner: "o", repo: "r", needsOrigins: [],
     release: {
       tag: "v1.2.3", publishedAt: "2026-02-01T00:00:00Z", htmlUrl: "https://github.com/o/r/releases/tag/v1.2.3", prerelease: false,
       assets: [{ name: "ext-1.2.3.crx", size: 3, package: true }, { name: "notes.txt", size: 1, package: false }],

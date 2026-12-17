@@ -1134,7 +1134,7 @@ function previewVersions(d) {
       h("div", { className: "latest" }, h("dt", {}, "Latest release"), r
         ? h("dd", {}, r.tag, h("span", { className: "sub" }, formatDate(r.publishedAt), r.prerelease ? " · pre-release" : "", " · ",
             h("a", { className: "notes", href: r.htmlUrl, target: "_blank", rel: "noopener", "aria-label": `notes for ${r.tag}` }, "notes")))
-        : h("dd", {}, "—", h("span", { className: "sub" }, d.kind === "forge" && d.needsOrigins.length ? "Not checked yet" : "No release with files found"))));
+        : h("dd", {}, "—", h("span", { className: "sub" }, d.needsOrigins.length ? "Not checked yet" : "No release with files found"))));
   }
   const latest = d.needsOrigins.length ? h("dd", {}, "—", h("span", { className: "sub" }, "Not checked yet"))
     : d.latest ? h("dd", {}, d.latest.version, d.latest.size ? h("span", { className: "sub" }, formatSize(d.latest.size)) : null)
@@ -1178,7 +1178,7 @@ function renderPreview() {
   const icon = github ? `https://github.com/${encodeURIComponent(d.owner)}.png?size=96` : forge ? null : d.installed && d.installed.icon;
   const initial = h("span", { className: "fallback", hidden: !!icon, "aria-hidden": "true" }, (github ? d.owner : title).slice(0, 1));
   const img = icon ? h("img", { className: "owner", alt: "", width: 48, height: 48, decoding: "async", src: icon, onerror: () => { img.hidden = true; initial.hidden = false; } }) : null;
-  const needs = github ? [] : d.needsOrigins;
+  const needs = d.needsOrigins;
   const primary = needs.length
     ? h("button", {
         className: "primary", "data-ctl": "preview-grant",
@@ -1199,7 +1199,7 @@ function renderPreview() {
             : title !== d.id ? h("span", { className: "preview-id" }, d.id) : null),
         !github && !forge && !needs.length ? h("span", { className: `state ${d.state}` }, STATE_LABEL[d.state]) : null)),
     previewVersions(d),
-    needs.length ? h("p", { className: "notice" }, `Extainium needs access to ${needs.map(hostOf).join(", ")} to look ${forge ? "this project" : "this extension"} up.`) : null,
+    needs.length ? h("p", { className: "notice" }, `Extainium needs access to ${needs.map(hostOf).join(", ")} to look ${github || forge ? "this project" : "this extension"} up.`) : null,
     github || forge ? previewAssets(state) : null,
     h("div", { className: "card-actions" },
       primary,
@@ -1230,7 +1230,7 @@ async function runPreview(button, input, asked) {
     }
     const first = (data.kind === "github" || data.kind === "forge") && data.release && data.release.assets.find((a) => a.package);
     setPreview({ input, token: run, data, assetName: first ? first.name : null });
-    announce((data.kind === "source" || data.kind === "forge") && data.needsOrigins.length ? "Allow access to look this up." : "Check what was found, then add it to Extainium.");
+    announce(data.needsOrigins && data.needsOrigins.length ? "Allow access to look this up." : "Check what was found, then add it to Extainium.");
     return null;
   }, "addStatus");
   if (existing && lookups.isCurrent(run)) {
@@ -1256,10 +1256,10 @@ function confirmPreview(e) {
         lookups.cancel();
         setPreview(null);
         $("addInput").value = "";
-      } else if (err.neededOrigins && err.neededOrigins.length && preview && preview.data === data && data.kind !== "github") {
+      } else if (err.neededOrigins && err.neededOrigins.length && preview && preview.data === data) {
         // A host became necessary since the lookup (a forge's file on another host, or a
         // redirect): the preview asks for it, and its Allow access looks the input up again.
-        setPreview({ ...preview, data: { ...data, needsOrigins: err.neededOrigins, ...(data.kind === "forge" ? { release: null } : {}) } });
+        setPreview({ ...preview, data: { ...data, needsOrigins: err.neededOrigins, ...(data.kind === "forge" || data.kind === "github" ? { release: null } : {}) } });
       }
       throw err;
     }

@@ -1,5 +1,5 @@
-// Fetches of update servers and the builds they announce, with the host
-// permission a redirect needs. Chromium follows a redirect of an extension's
+// Fetches of update servers, forges, GitHub (API, feed, release files) and the
+// builds they announce, with the host permission a redirect needs. Chromium follows a redirect of an extension's
 // fetch only to a host the extension holds a permission for (or one that
 // allows CORS); otherwise fetch fails with a bare "Failed to fetch", and with
 // redirect: "manual" the answer is an opaque redirect without its Location
@@ -67,6 +67,19 @@ async function reportedHop(watch) {
   return watch.hops[0] ?? null;
 }
 
+// The request headers of init without Authorization, as the Fetch standard
+// sends them after a redirect to another origin.
+function withoutAuthorization(headers = {}) {
+  const entries = headers instanceof Headers ? [...headers] : Array.isArray(headers) ? headers : Object.entries(headers);
+  return Object.fromEntries(entries.filter(([name]) => name.toLowerCase() !== "authorization"));
+}
+
+// An HTTP error of host's answer res: status, headers and the unread response
+// let a caller tell, e.g., a rate limit (forges.js) or 304 Not Modified (github.js).
+function httpError(host, res) {
+  return Object.assign(needing(`HTTP ${res.status} from ${host}`), { status: res.status, headers: res.headers, response: res });
+}
+
 // GETs url (no credentials unless init says so); throws a message naming the
 // host on an HTTP error or a network error. Redirects are followed one hop at
 // a time (redirect: "manual"), and a hop is requested only once it is https
@@ -80,8 +93,11 @@ async function reportedHop(watch) {
 // the destination is unknown: the error asks for ANY_HTTPS, and while that is
 // held every https host is approved, so the browser follows and only the
 // answer's URL is checked.
+// An Authorization header of init goes only to hops on url's origin: it is
+// dropped from the first hop to another origin on (as the Fetch standard does
+// for a followed redirect), and not sent when the browser follows.
 export async function fetchFrom(url, init = {}) {
-  const request = { credentials: "omit", ...init, redirect: "manual" };
+  let request = { credentials: "omit", ...init, redirect: "manual" };
   const host = new URL(url).host;
   let current = url;
   for (let hops = 0; ; hops++) {
@@ -99,8 +115,7 @@ export async function fetchFrom(url, init = {}) {
           res.body?.cancel().catch(() => {}); // not read
           throw insecure;
         }
-        // status and headers let a caller tell, e.g., a rate limit (forges.js).
-        if (!res.ok) throw Object.assign(needing(`HTTP ${res.status} from ${host}`), { status: res.status, headers: res.headers });
+        if (!res.ok) throw httpError(host, res);
         return res;
       }
       if (hops >= MAX_REDIRECTS) throw needing(`${host} redirects more than ${MAX_REDIRECTS} times`);
@@ -109,7 +124,7 @@ export async function fetchFrom(url, init = {}) {
         if ((await missingOriginsOf([ANY_HTTPS])).length) {
           throw needing(`${host} redirects to a host the browser does not name; there is no host permission for ${ANY_HTTPS}`, [ANY_HTTPS]);
         }
-        const followed = await fetch(current, { ...request, redirect: "follow" }).catch((e) => {
+        const followed = await fetch(current, { ...request, headers: withoutAuthorization(request.headers), redirect: "follow" }).catch((e) => {
           throw needing(`cannot reach ${new URL(current).host} (${e.message})`);
         });
         const insecure = insecureHop(host, [followed.url || current]);
@@ -117,13 +132,14 @@ export async function fetchFrom(url, init = {}) {
           followed.body?.cancel().catch(() => {});
           throw insecure;
         }
-        if (!followed.ok) throw Object.assign(needing(`HTTP ${followed.status} from ${host}`), { status: followed.status, headers: followed.headers });
+        if (!followed.ok) throw httpError(host, followed);
         return followed;
       }
       const insecure = insecureHop(host, [next]);
       if (insecure) throw insecure;
       const missing = await missingOriginsOf([originOf(next)]);
       if (missing.length) throw needing(`${host} redirects to ${new URL(next).host}, and there is no host permission for ${missing.join(", ")}`, missing);
+      if (new URL(next).origin !== new URL(current).origin) request = { ...request, headers: withoutAuthorization(request.headers) };
       current = next;
     } finally {
       watch.stop();

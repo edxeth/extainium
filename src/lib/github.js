@@ -1,5 +1,10 @@
-// GitHub REST API access. The token is sent only to api.github.com.
+// GitHub REST API access, the releases feed and release file downloads, all
+// through fetchFrom (net.js): a redirect is followed only to an https host the
+// extension holds a permission for, else the error names it (neededOrigins).
+// The token is sent only to api.github.com (fetchFrom drops it on a hop to
+// another origin).
 
+import { fetchFrom } from "./net.js";
 import { simplifyReleases } from "./releases.js";
 
 const API = "https://api.github.com";
@@ -32,21 +37,29 @@ function nextLink(res, what) {
 }
 
 // One page of the releases list: { notModified, releases (raw API JSON), etag, next, rate }.
+// Errors carry neededOrigins (fetchFrom's; [] once GitHub answered).
 async function fetchPage(url, etag, token, what) {
   const headers = { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" };
   if (etag) headers["If-None-Match"] = etag;
   if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(url, { headers, credentials: "omit", cache: "no-store" });
+  let res;
+  try {
+    res = await fetchFrom(url, { headers, credentials: "omit", cache: "no-store" });
+  } catch (e) {
+    // An HTTP error answer (304 too) is read below; any other failure is not an answer.
+    if (!e.response) throw Object.assign(new Error(`fetch ${what}: ${e.message}`), { neededOrigins: e.neededOrigins || [] });
+    res = e.response;
+  }
   const rate = rateOf(res);
   if (res.status === 304) return { notModified: true, next: nextLink(res, what), rate };
   if ((res.status === 403 || res.status === 429) && rate && rate.remaining === 0) {
     const at = new Date(rate.reset).toLocaleTimeString();
-    throw new RateLimitError(`GitHub API rate limit exhausted until ${at} (fetching ${what})`);
+    throw Object.assign(new RateLimitError(`GitHub API rate limit exhausted until ${at} (fetching ${what})`), { neededOrigins: [] });
   }
   if (!res.ok) {
     let detail = "";
     try { detail = (await res.json()).message || ""; } catch {}
-    throw new Error(`fetch ${what}: HTTP ${res.status}${detail ? " " + detail : ""}`);
+    throw Object.assign(new Error(`fetch ${what}: HTTP ${res.status}${detail ? " " + detail : ""}`), { neededOrigins: [] });
   }
   return { notModified: false, releases: await res.json(), etag: res.headers.get("etag"), next: nextLink(res, what), rate };
 }
@@ -215,15 +228,24 @@ export function parseReleaseFeed(text) {
 // Reads https://github.com/<owner>/<repo>/releases.atom (no API quota, no token).
 export async function fetchReleaseFeed(owner, repo) {
   const url = `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases.atom`;
-  const res = await fetch(url, { credentials: "omit", cache: "no-store" });
-  if (!res.ok) throw new Error(`fetch releases feed ${url}: HTTP ${res.status}`);
+  let res;
+  try {
+    res = await fetchFrom(url, { credentials: "omit", cache: "no-store" });
+  } catch (e) {
+    throw new Error(`fetch releases feed ${url}: ${e.message}`);
+  }
   return parseReleaseFeed(await res.text());
 }
 
+// The bytes of a release file; errors read "download <what>: ..." and carry
+// neededOrigins (fetchFrom's; [] once a server answered).
 async function getBytes(url, init, what) {
-  const res = await fetch(url, { credentials: "omit", ...init });
-  if (!res.ok) throw new Error(`download ${what}: HTTP ${res.status} from ${url}`);
-  return new Uint8Array(await res.arrayBuffer());
+  try {
+    const res = await fetchFrom(url, { credentials: "omit", ...init });
+    return new Uint8Array(await res.arrayBuffer());
+  } catch (e) {
+    throw Object.assign(new Error(`download ${what}: ${e.message}`), { neededOrigins: e.neededOrigins || [] });
+  }
 }
 
 export function sha256Hex(bytes) {
