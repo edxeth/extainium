@@ -1,6 +1,6 @@
 // The page handoff: the options page URL that opens Add for a supported page
 // (popup and page button), and the optional page button (Files & settings):
-// a content script on store listings and GitHub repository pages, registered
+// a content script on store listings and GitHub, GitLab and Codeberg repository pages, registered
 // while Extainium holds the optional "scripting" permission and the store hosts.
 // Registration and removal run in the service worker only (background.js), one at a time.
 
@@ -14,7 +14,7 @@ export const PAGE_SCRIPT_FILE = "page-button-content.js";
 // URL raw, the Add preview running (options.js, ?add=). Throws for an unsupported page.
 export function pageOptionsUrl(raw) {
   const listing = pageListing(raw);
-  if (!listing) throw new Error(`open add: not a supported store listing or GitHub repository page: ${raw}`);
+  if (!listing) throw new Error(`open add: not a supported store listing or GitHub, GitLab or Codeberg repository page: ${raw}`);
   return chrome.runtime.getURL(`options.html?add=${encodeURIComponent(listing)}`);
 }
 
@@ -117,7 +117,7 @@ export function handlePageMessage(msg, sender) {
   if (type === "page-button-open" && fromPageButton(sender)) {
     return (async () => {
       const listing = pageListing(senderPage(sender));
-      if (!listing) return { error: "This page is not a store listing or GitHub repository." };
+      if (!listing) return { error: "This page is not a store listing or a GitHub, GitLab or Codeberg repository." };
       if (!(await pageButtonGranted())) return { error: "The page button is turned off in Extainium." };
       await chrome.tabs.create({ url: pageOptionsUrl(listing), index: sender.tab.index + 1, openerTabId: sender.tab.id });
       return { ok: true };

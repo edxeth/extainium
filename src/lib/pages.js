@@ -1,16 +1,20 @@
 // Pages Extainium recognizes as something to add: Chrome Web Store and
-// Microsoft Edge Add-ons listings, and a GitHub repository's root or releases
-// pages. The one place that decides it: the popup, the per-tab badge, the
+// Microsoft Edge Add-ons listings, and the root or releases pages of a GitHub
+// repository, a gitlab.com project or a codeberg.org repository. The one place that decides it: the popup, the per-tab badge, the
 // options page and the worker for the page button all call pageListing (the
 // injected page button asks the worker, so there is no second copy).
-//   storeListing / githubListing / pageListing: canonical Add input or null
+//   storeListing / githubListing / forgeListing / repoListing / pageListing:
+//     canonical Add input or null
 //   PAGE_STORE_ORIGINS / PAGE_SCRIPT_MATCHES / PAGE_SCRIPT_ID: the optional page button
 
 import { EDGE_STORE_ORIGIN, edgeListingId, parseSourceInput } from "./sources.js";
 import { parseRepo } from "./releases.js";
+import { parseForgeInput } from "./forges.js";
 
 export const CWS_STORE_ORIGIN = "https://chromewebstore.google.com/*";
 export const GITHUB_PAGE_ORIGIN = "https://github.com/*";
+export const GITLAB_PAGE_ORIGIN = "https://gitlab.com/*";
+export const CODEBERG_PAGE_ORIGIN = "https://codeberg.org/*";
 // Hosts the page button setting asks for beyond the required github.com: the
 // stores' listing pages. With them the tab URL is visible, so the per-tab badge
 // also shows on store listings.
@@ -18,7 +22,10 @@ export const PAGE_STORE_ORIGINS = [CWS_STORE_ORIGIN, EDGE_STORE_ORIGIN];
 // Where the button's script is registered. Not the Chrome Web Store: Chromium
 // never runs an extension's scripts there (ChromeExtensionsClient::IsScriptableURL,
 // "The extensions gallery cannot be scripted"); the badge and the popup cover it.
-export const PAGE_SCRIPT_MATCHES = [EDGE_STORE_ORIGIN, GITHUB_PAGE_ORIGIN];
+// gitlab.com and codeberg.org are not asked for with the button (a button
+// turned on before stays on): Chromium registers the script for them, and
+// runs it only once Extainium holds the host, as for a project tracked there.
+export const PAGE_SCRIPT_MATCHES = [EDGE_STORE_ORIGIN, GITHUB_PAGE_ORIGIN, GITLAB_PAGE_ORIGIN, CODEBERG_PAGE_ORIGIN];
 export const PAGE_SCRIPT_ID = "extainium-page-button";
 
 // First path segments on github.com that are GitHub's own pages, not owners
@@ -79,7 +86,46 @@ export function githubListing(raw) {
   }
 }
 
+// First path segments of gitlab.com that GitLab reserves for its own pages
+// (beyond those forges.js parseForgeInput refuses), so no group has them.
+const FORGE_PAGE_RESERVED = new Set([
+  "files", "health_check", "import", "jwt", "login", "profile", "public", "s", "sitemap", "snippets", "unsubscribes", "v2",
+]);
+
+// A gitlab.com project's root (gitlab.com/<group>[/<subgroup>...]/<project>[.git][/])
+// or a page under its releases (/-/releases[/...]), or a codeberg.org
+// repository's root (codeberg.org/<owner>/<repo>[.git][/]) or a page under
+// its releases (/releases[/...]), as https://<host>/<path> (the Add input
+// parseForgeInput reads as that project); else null (other project pages,
+// the instance's own pages, self-hosted instances). A gitlab.com subgroup
+// page has the form of a project root: only the lookup can tell them apart.
+export function forgeListing(raw) {
+  const url = parse(raw);
+  if (!url || (url.origin !== "https://gitlab.com" && url.origin !== "https://codeberg.org")) return null;
+  const parts = url.pathname.split("/").filter(Boolean);
+  let project;
+  if (url.host === "gitlab.com") {
+    // GitLab's project pages other than the root are under /-/.
+    const dash = parts.indexOf("-");
+    project = dash < 0 ? parts : parts[dash + 1] === "releases" ? parts.slice(0, dash) : null;
+  } else {
+    project = parts.length === 2 || parts[2] === "releases" ? parts.slice(0, 2) : null;
+  }
+  if (!project || project.length < 2 || FORGE_PAGE_RESERVED.has(project[0].toLowerCase())) return null;
+  try {
+    const { host, path } = parseForgeInput(`https://${url.host}/${project.join("/")}`);
+    return `https://${host}/${path}`;
+  } catch {
+    return null; // an instance page or a name GitLab and Forgejo do not allow
+  }
+}
+
+// A repository page: GitHub, gitlab.com or codeberg.org (githubListing, forgeListing), or null.
+export function repoListing(raw) {
+  return githubListing(raw) || forgeListing(raw);
+}
+
 // The canonical Add input for a supported page, or null.
 export function pageListing(raw) {
-  return storeListing(raw) || githubListing(raw);
+  return storeListing(raw) || repoListing(raw);
 }

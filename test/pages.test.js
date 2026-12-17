@@ -4,7 +4,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fc from "fast-check";
-import { GITHUB_RESERVED, githubListing, pageListing, storeListing } from "../src/lib/pages.js";
+import { GITHUB_RESERVED, forgeListing, githubListing, pageListing, repoListing, storeListing } from "../src/lib/pages.js";
+import { parseSourceInput } from "../src/lib/sources.js";
 
 const ID = "bdiifdefkgmcblbcghdlonllpjhhjgof";
 const CWS = `https://chromewebstore.google.com/detail/${ID}`;
@@ -97,4 +98,80 @@ test("property: other hosts, other schemes and reserved owners are never a page"
     pageListing(`${scheme}://github.com/${o}/${r}`) === null
     && pageListing(`${scheme}://chromewebstore.google.com/detail/${ID}`) === null));
   fc.assert(fc.property(fc.constantFrom(...GITHUB_RESERVED), name, (o, r) => githubListing(`https://github.com/${o}/${r}`) === null));
+});
+
+// ---- GitLab (gitlab.com) and Codeberg (codeberg.org) project pages ----
+
+test("GitLab and Codeberg: project root and releases pages become the project link", () => {
+  for (const [input, want] of [
+    ["https://gitlab.com/g/p", "https://gitlab.com/g/p"],
+    ["https://gitlab.com/g/p/", "https://gitlab.com/g/p"],
+    ["https://gitlab.com/g/p.git", "https://gitlab.com/g/p"],
+    ["https://gitlab.com/Group/Sub.Group/ext-project?tab=readme#top", "https://gitlab.com/Group/Sub.Group/ext-project"],
+    ["https://gitlab.com/g/p/-/releases", "https://gitlab.com/g/p"],
+    ["https://gitlab.com/g/sub/p/-/releases/v1.0", "https://gitlab.com/g/sub/p"],
+    ["https://gitlab.com/g/p/-/releases/permalink/latest", "https://gitlab.com/g/p"],
+    ["https://GITLAB.com/g/p", "https://gitlab.com/g/p"],
+    ["https://codeberg.org/LibRedirect/browser_extension", "https://codeberg.org/LibRedirect/browser_extension"],
+    ["https://codeberg.org/LibRedirect/browser_extension/", "https://codeberg.org/LibRedirect/browser_extension"],
+    ["https://codeberg.org/o/r.git", "https://codeberg.org/o/r"],
+    ["https://codeberg.org/o/r/releases", "https://codeberg.org/o/r"],
+    ["https://codeberg.org/o/r/releases/tag/v3.5.1?x=1", "https://codeberg.org/o/r"],
+    ["https://codeberg.org/o/r/releases/latest", "https://codeberg.org/o/r"],
+  ]) {
+    assert.equal(forgeListing(input), want, input);
+    assert.equal(pageListing(input), want, input);
+    assert.equal(repoListing(input), want, input);
+  }
+});
+
+test("GitLab and Codeberg: their own pages, other project pages, single names, self-hosted instances and look-alikes are refused", () => {
+  for (const input of [
+    "https://gitlab.com/", "https://gitlab.com/g", "https://gitlab.com/g/p/-/issues", "https://gitlab.com/g/p/-/tree/main/src",
+    "https://gitlab.com/g/p/-/blob/main/README.md", "https://gitlab.com/g/p/-/merge_requests/1",
+    "https://gitlab.com/explore/projects", "https://gitlab.com/users/sign_in", "https://gitlab.com/dashboard/projects",
+    "https://gitlab.com/groups/g/-/epics", "https://gitlab.com/-/profile/preferences", "https://gitlab.com/help/user/index",
+    "https://gitlab.com/snippets/123", "https://gitlab.com/search/x", "https://gitlab.com/api/v4/projects",
+    "https://gitlab.com/import/github/status", "https://gitlab.com/files/note/1", "https://gitlab.com/profile/keys",
+    "https://codeberg.org/", "https://codeberg.org/o", "https://codeberg.org/o/r/issues", "https://codeberg.org/o/r/src/branch/main",
+    "https://codeberg.org/o/r/pulls/1", "https://codeberg.org/user/login", "https://codeberg.org/explore/repos",
+    "https://codeberg.org/org/x/teams", "https://codeberg.org/repo/create", "https://codeberg.org/api/v1/repos",
+    "http://gitlab.com/g/p", "http://codeberg.org/o/r", "https://www.gitlab.com/g/p", "https://gitlab.com:8443/g/p",
+    "https://gitlab.com.evil.test/g/p", "https://evil.test/?u=https://codeberg.org/o/r",
+    // self-hosted instances need the gitlab: or forgejo: prefix in the Add field: no page of theirs is recognized
+    "https://gitlab.gnome.org/somepaulo/simple-pleasures", "https://git.example.org/o/r",
+    "https://gitlab.com/g/p%20x", "javascript:alert(1)", null,
+  ]) {
+    assert.equal(forgeListing(input), null, String(input));
+    assert.equal(pageListing(input), null, String(input));
+  }
+});
+
+test("repoListing is a GitHub, GitLab or Codeberg repository page, never a store listing", () => {
+  assert.equal(repoListing("https://github.com/o/r/releases"), "https://github.com/o/r");
+  assert.equal(repoListing(`https://chromewebstore.google.com/detail/x/${ID}`), null);
+  assert.equal(pageListing(`https://chromewebstore.google.com/detail/x/${ID}`), CWS);
+});
+
+const glName = fc.stringMatching(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,12}$/).filter((s) => !s.toLowerCase().endsWith(".git"));
+const FORGE_PAGES_RESERVED = ["-", "api", "admin", "dashboard", "explore", "groups", "help", "projects", "search", "users", "uploads", "assets", "oauth",
+  "files", "import", "jwt", "login", "profile", "public", "s", "sitemap", "snippets", "unsubscribes", "v2",
+  "attachments", "avatars", "notifications", "org", "repo", "user"];
+const glPath = fc.array(glName, { minLength: 2, maxLength: 21 }).filter((p) => !FORGE_PAGES_RESERVED.includes(p[0].toLowerCase()));
+
+// Property: the link of a page is the project's, and it is a page itself and an Add input of that project
+// (options.html?add= judges it again with pageListing, and the preview parses it).
+test("property: any GitLab project's or Codeberg repo's root and releases pages map to one link, which maps to itself and parses as that project", () => {
+  fc.assert(fc.property(glPath, fc.constantFrom("", "/", ".git", "/-/releases", "/-/releases/v1.0", "?a=b", "#x"), (parts, tail) => {
+    const want = `https://gitlab.com/${parts.join("/")}`;
+    const got = forgeListing(want + tail);
+    return got === want && forgeListing(got) === got
+      && JSON.stringify(parseSourceInput(got)) === JSON.stringify({ source: "gitlab", host: "gitlab.com", path: parts.join("/") });
+  }));
+  fc.assert(fc.property(glPath.map((p) => p.slice(0, 2)), fc.constantFrom("", "/", ".git", "/releases", "/releases/tag/v1.0", "?a=b"), ([o, r], tail) => {
+    const want = `https://codeberg.org/${o}/${r}`;
+    const got = forgeListing(want + tail);
+    return got === want && forgeListing(got) === got
+      && JSON.stringify(parseSourceInput(got)) === JSON.stringify({ source: "forgejo", host: "codeberg.org", path: `${o}/${r}` });
+  }));
 });

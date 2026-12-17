@@ -1638,7 +1638,7 @@ function openAddFromPage() {
   if (!params.has("add")) return;
   history.replaceState(null, "", location.pathname);
   const input = pageListing(params.get("add"));
-  if (!input) return say("addStatus", "That page is not a store listing or GitHub repository.", true);
+  if (!input) return say("addStatus", "That page is not a store listing or a GitHub, GitLab or Codeberg repository.", true);
   selectTab($("tabList"));
   $("addInput").value = input;
   runPreview(null, input, Promise.resolve(true));

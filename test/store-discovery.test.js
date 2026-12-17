@@ -39,6 +39,19 @@ test("supported tabs show + and a tooltip; other tabs and the tab after leaving 
   assert.equal(env.badge, "4");
 });
 
+// A GitLab or Codeberg tab is visible with that host's permission (a tracked project there) or after the popup opened.
+test("GitLab and Codeberg project pages show + as repositories", async () => {
+  const env = fakeChrome();
+  env.badge = "";
+  env.tabs.set(3, { id: 3, url: "https://gitlab.com/g/p/-/releases" });
+  env.tabs.set(4, { id: 4, url: "https://codeberg.org/o/r" });
+  env.tabs.set(5, { id: 5, url: "https://gitlab.com/g/p/-/issues" });
+  await refreshStoreTabs();
+  assert.deepEqual([shown(env, 3), env.tabTitles.get(3)], ["+", "Add this repository to Extainium"]);
+  assert.deepEqual([shown(env, 4), env.tabTitles.get(4)], ["+", "Add this repository to Extainium"]);
+  assert.deepEqual([shown(env, 5), env.tabTitles.get(5)], ["", DEFAULT_TITLE]);
+});
+
 test("a closed tab is no error", async () => {
   fakeChrome();
   await assert.doesNotReject(refreshStoreTab(99));

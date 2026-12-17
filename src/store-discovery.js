@@ -8,7 +8,7 @@
 // makes the tab fall back to the global text again; it never writes the
 // global text, so the count shows on every other tab and after leaving the page.
 
-import { githubListing, pageListing } from "./lib/pages.js";
+import { pageListing, repoListing } from "./lib/pages.js";
 
 export const DEFAULT_TITLE = "Extainium";
 
@@ -18,7 +18,8 @@ export const DEFAULT_TITLE = "Extainium";
 const pending = new Map();
 
 // The tab's URL is visible only with a host permission for its page (github.com
-// is required; the store hosts come with the page button) or after activeTab
+// is required; the store hosts come with the page button; gitlab.com and
+// codeberg.org with a project tracked there) or after activeTab
 // (the user opened the popup on it); without it the tab gets no badge.
 export function refreshStoreTab(tabId) {
   const run = async () => {
@@ -27,7 +28,7 @@ export function refreshStoreTab(tabId) {
       const listing = pageListing(tab.url);
       await chrome.action.setBadgeText({ tabId, text: listing ? "+" : null });
       const title = !listing ? DEFAULT_TITLE
-        : githubListing(tab.url) ? "Add this repository to Extainium" : "Add this extension to Extainium";
+        : repoListing(tab.url) ? "Add this repository to Extainium" : "Add this extension to Extainium";
       await chrome.action.setTitle({ tabId, title });
     } catch (e) {
       // The tab closed meanwhile: tabs.get and the action calls reject with "No tab with id: <id>".

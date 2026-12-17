@@ -362,3 +362,19 @@ test("an answer about the URL before a history change is asked again", async () 
   assert.equal(page.host.isConnected, false);
   assert.equal(page.sent.length, 2);
 });
+
+// Add this page on GitLab and Codeberg: the button's script is registered there
+// too (it runs only where Extainium holds the host, as for a tracked project),
+// and the worker judges those pages as any other.
+test("page button on GitLab and Codeberg project pages: registered there, judged by the worker, opening Add with the project link", async () => {
+  const env = profile();
+  turnOn(env);
+  assert.equal(await syncPageButton(), true, "a button that was on stays on: no new permission is asked for");
+  for (const host of ["https://gitlab.com/*", "https://codeberg.org/*"]) assert.ok(env.scripts[0].matches.includes(host), host);
+  const page = "https://gitlab.com/g/sub/p/-/releases/v1.0";
+  assert.deepEqual(await handlePageMessage({ type: "page-button-supported" }, pageSender(env, page)), { supported: true, off: false, url: page });
+  assert.equal((await handlePageMessage({ type: "page-button-supported" }, pageSender(env, "https://gitlab.com/g/p/-/issues"))).supported, false);
+  assert.deepEqual(await handlePageMessage({ type: "page-button-open" }, pageSender(env, "https://codeberg.org/o/r/releases")), { ok: true });
+  assert.equal(new URL(env.createdTabs[0].url).searchParams.get("add"), "https://codeberg.org/o/r");
+  assert.equal(new URL(pageOptionsUrl(page)).searchParams.get("add"), "https://gitlab.com/g/sub/p");
+});

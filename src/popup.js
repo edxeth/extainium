@@ -2,7 +2,7 @@ import { installUpdate, requestUpdates, trackedView, whenQueued } from "./lib/ma
 import { friendly } from "./friendly.js";
 import { cardId, checkLine, plural, popupSummary, popupUpdates, updateQueue, updateTabHash, waitingForBrowser } from "./ui-logic.js";
 import { startTheme } from "./theme.js";
-import { githubListing, pageListing } from "./lib/pages.js";
+import { pageListing, repoListing } from "./lib/pages.js";
 import { pageOptionsUrl } from "./page-button.js";
 import { accessReviewOf, accessReviewText, nextHoldEnd } from "./ui-logic.js";
 
@@ -222,7 +222,7 @@ chrome.storage.onChanged.addListener((_changes, area) => {
   if (area === "local") render();
 });
 
-// Add this page: on a store listing or GitHub repository page, open Extainium's
+// Add this page: on a store listing or a GitHub, GitLab or Codeberg repository page, open Extainium's
 // Add with the page's canonical link filled in and the preview running
 // (options.js, ?add=). activeTab makes the tab's URL visible once the user
 // opened this popup. Host access the preview needs is asked for in that tab
@@ -234,7 +234,7 @@ async function offerPage() {
   chrome.runtime.sendMessage({ type: "refresh-tab-badge", tabId: tab.id }).catch((e) => console.error(e));
   if (!pageListing(tab.url)) return;
   const button = $("addPage");
-  button.textContent = githubListing(tab.url) ? "Add this repository to Extainium" : "Add this extension to Extainium";
+  button.textContent = repoListing(tab.url) ? "Add this repository to Extainium" : "Add this extension to Extainium";
   button.hidden = false;
   if (!currentUpdates.length) $("open").className = "";
   button.addEventListener("click", () => {
