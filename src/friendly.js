@@ -14,7 +14,7 @@ const RULES = [
   // sharelist.js parseShareList / manager.js addListEntry, saveList. First: an
   // invalid line's message quotes the line, which may hold any words.
   [/^line \d+: longer than \d+ characters/, () => "This line is too long for a link, owner/repo or extension ID."],
-  [/^line \d+: /, () => "Not a GitHub repository, a store link or an extension ID."],
+  [/^line \d+: /, () => "Not a GitHub, GitLab or Codeberg project, a store link or an extension ID."],
   [/^entry #\d+: |^add list entry: /, () => "This entry is damaged, or not one this Extainium knows."],
   [/^import list: this is a backup file/, () => "This is a backup file. Import it under Backup."],
   [/^import list: version .* a newer Extainium/, () => "A newer Extainium made this list. Update Extainium, then import it again."],

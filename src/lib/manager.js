@@ -1009,10 +1009,11 @@ export async function saveList(filename) {
   return { ...(await saveText(filename, text, "list")), omitted };
 }
 
-// The record a CWS or update-URL list entry becomes; ext: the installed
+// The record a list entry other than GitHub's becomes; ext: the installed
 // extension of its ID, or null. A list's name is not stored: the list may
 // come from anyone, and the record shows the browser's name once installed.
 function listRecordOf(entry, ext) {
+  if (isForgeSource(entry.source)) return { ...newForgeRecord(entry.source, entry.host, entry.path), includePrereleases: entry.includePrereleases };
   const name = ext ? ext.name : null;
   return entry.source === "cws" ? newSourceRecord("cws", entry.id, { name })
     : newSourceRecord("updateUrl", entry.id, { updateUrl: entry.updateUrl, name });
@@ -1021,7 +1022,8 @@ function listRecordOf(entry, ext) {
 // What importing list text (parseShareList) would do here, without writing
 // anything: planShareList's items, each with needsOrigins: the host
 // permissions an entry to add needs and lacks (request them before
-// addListEntry), [] for the others and for GitHub entries. An operation that
+// addListEntry: a forge entry its instance's host, a store entry its update
+// service's), [] for the others and for GitHub entries. An operation that
 // writes nothing, so a running add's provisional record is not read as tracked.
 export const previewList = operation(async (text) => {
   const items = planShareList(parseShareList(text), await listRepos());
@@ -1033,10 +1035,12 @@ export const previewList = operation(async (text) => {
 
 // Adds one list entry (previewList's entry) as addRepo adds its input: one
 // record per extension ID, a first check, and nothing tracked when that
-// fails (the error's neededOrigins name hosts still missing). A GitHub entry
-// takes the list's pre-release setting and file name template (set after the
-// first check, as a chosen asset; a template that selects no file now stays,
-// and the card says so). Returns the record key.
+// fails (the error's neededOrigins name hosts still missing). A GitHub or
+// GitLab / Forgejo entry takes the list's pre-release setting and file name
+// template (set after the first check, as a chosen asset; a template that
+// selects no file now stays, and the card says so); a forge entry needs its
+// instance's host first (forgeOrigins), else it fails naming it before
+// anything is written. Returns the record key.
 // wanted(): asked once the operation holds the lock; false (the import was
 // closed while this add waited) adds nothing and returns null.
 export const addListEntry = operation(async (input, wanted = () => true) => {
@@ -1047,14 +1051,19 @@ export const addListEntry = operation(async (input, wanted = () => true) => {
   } catch (e) {
     throw new Error(`add list entry: ${e.message}`);
   }
-  if (entry.source !== "github") {
+  if (entry.source === "cws" || entry.source === "updateUrl") {
     return addSourceRecordNow(listRecordOf(entry, (await installedExtensions()).get(entry.id) || null), "add repo", { keepForPermissions: false });
   }
-  const key = repoKey(entry);
+  const record = isForgeSource(entry.source) ? listRecordOf(entry, null) : { ...newRecord(entry.owner, entry.repo), includePrereleases: entry.includePrereleases };
+  const key = repoKey(record);
   const hadKey = !!(await getSigningKey(key));
   await withStateLock(async () => {
     if (await findRepo(key)) throw new Error(`add repo: ${key} is already tracked`);
-    await putRepo({ ...newRecord(entry.owner, entry.repo), includePrereleases: entry.includePrereleases });
+    if (isForgeSource(entry.source)) {
+      const missing = await missingOriginsOf(forgeOrigins(record));
+      if (missing.length) throw Object.assign(new Error(`add repo: ${key}: no host permission for ${missing.join(", ")}`), { neededOrigins: missing });
+    }
+    await putRepo(record);
   });
   await checkNewRepo(key, hadKey ? null : () => removeSigningKey(key), entry.template && (() => setTemplateNow(key, entry.template)));
   return key;

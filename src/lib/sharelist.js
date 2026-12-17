@@ -3,11 +3,12 @@
 // (store.js makeBackup) it has no signing keys, no token, no installed
 // state, no errors and no caches, so it can be given to anyone.
 //   makeShareList: the list file of a profile's records (format in DESIGN.md)
-//   parseShareList: that file, or plain text with one GitHub/store link,
-//     owner/repo or extension ID per line, as entries, each valid or not
+//   parseShareList: that file, or plain text with one GitHub/GitLab/Codeberg/
+//     store link, owner/repo or extension ID per line, as entries, each valid or not
 //   planShareList: which parsed entries a profile would add, and why not the others
 // Pure; the operations are in manager.js (exportList, previewList, addListEntry).
 
+import { forgeLabel, isForgeSource, parseForgeInput } from "./forges.js";
 import { parseRepo, validateTemplate } from "./releases.js";
 import { EDGE_UPDATE_URL, parseSourceInput } from "./sources.js";
 import { BACKUP_FORMAT, repoKey, sourceOf } from "./store.js";
@@ -37,6 +38,9 @@ function entryOf(record, name) {
   const source = sourceOf(record);
   if (source === "github") {
     return { source, owner: record.owner, repo: record.repo, template: record.template, includePrereleases: record.includePrereleases, name };
+  }
+  if (isForgeSource(source)) {
+    return { source, host: record.host, path: record.path, template: record.template, includePrereleases: record.includePrereleases, name };
   }
   if (source === "cws") return { source, id: record.id, name };
   return { source, id: record.id, updateUrl: record.updateUrl, name };
@@ -120,21 +124,27 @@ export function checkListEntry(e) {
     }
     const { owner, repo } = parseRepo(`${e.owner}/${e.repo}`);
     if (owner !== e.owner || repo !== e.repo) throw new Error(`not a GitHub repository: ${show(`${e.owner}/${e.repo}`)}`);
-    const template = e.template ?? null;
-    if (template !== null) {
-      if (typeof template !== "string") throw new Error(`template is not null or a text: ${show(template)}`);
-      try {
-        validateTemplate(template);
-      } catch (err) {
-        throw new Error(`template: ${err.message}`);
-      }
-    }
-    // Omitted: off. Given: true or false, nothing else.
-    const includePrereleases = e.includePrereleases === undefined ? false : e.includePrereleases;
-    if (typeof includePrereleases !== "boolean") throw new Error(`includePrereleases is not true/false: ${show(includePrereleases)}`);
-    return { source: "github", owner, repo, template, includePrereleases, name };
+    return { source: "github", owner, repo, ...releaseSettings(e), name };
   }
-  if (e.source !== "cws" && e.source !== "updateUrl") throw new Error(`source is not "github", "cws" or "updateUrl": ${show(e.source)}`);
+  if (isForgeSource(e.source)) {
+    // A project as the add field takes it (store.js parseForges does the same
+    // for a backup): the link from host and path must name exactly that host
+    // and path, so no user name, password, query, other scheme or page gets in.
+    if (typeof e.host === "string" && typeof e.path === "string" && `https://${e.host}/${e.path}`.length > URL_MAX) {
+      throw new Error(`host and path are longer than ${URL_MAX} characters: ${show(`${e.host}/${e.path}`)}`);
+    }
+    let parsed = null;
+    try {
+      parsed = typeof e.host === "string" && typeof e.path === "string" ? parseForgeInput(`${e.source}:https://${e.host}/${e.path}`) : null;
+    } catch {
+      parsed = null;
+    }
+    if (!parsed || parsed.source !== e.source || parsed.host !== e.host || parsed.path !== e.path) {
+      throw new Error(`host and path are not a ${e.source} project: ${show([e.host, e.path])}`);
+    }
+    return { source: e.source, host: e.host, path: e.path, ...releaseSettings(e), name };
+  }
+  if (e.source !== "cws" && e.source !== "updateUrl") throw new Error(`source is not "github", "gitlab", "forgejo", "cws" or "updateUrl": ${show(e.source)}`);
   if (typeof e.id !== "string" || !ID_RE.test(e.id)) throw new Error(`id is not 32 letters a-p: ${show(e.id)}`);
   if (e.source === "cws") return { source: "cws", id: e.id, name };
   let u = null;
@@ -147,30 +157,50 @@ export function checkListEntry(e) {
   return { source: "updateUrl", id: e.id, updateUrl: e.updateUrl, name };
 }
 
+// The template and pre-release setting of a GitHub or forge entry, checked.
+function releaseSettings(e) {
+  const template = e.template ?? null;
+  if (template !== null) {
+    if (typeof template !== "string") throw new Error(`template is not null or a text: ${show(template)}`);
+    try {
+      validateTemplate(template);
+    } catch (err) {
+      throw new Error(`template: ${err.message}`);
+    }
+  }
+  // Omitted: off. Given: true or false, nothing else.
+  const includePrereleases = e.includePrereleases === undefined ? false : e.includePrereleases;
+  if (typeof includePrereleases !== "boolean") throw new Error(`includePrereleases is not true/false: ${show(includePrereleases)}`);
+  return { template, includePrereleases };
+}
+
 // The entry of one line of a plain list (parseSourceInput's forms), checked
 // as a file's entry is (checkListEntry: the same limits).
 function lineEntry(line) {
   if (line.length > LIST_MAX_LINE) throw new Error(`longer than ${LIST_MAX_LINE} characters`);
   const parsed = parseSourceInput(line);
   if (parsed.source === "github") return checkListEntry({ source: "github", owner: parsed.owner, repo: parsed.repo, template: null, includePrereleases: false, name: null });
+  if (isForgeSource(parsed.source)) return checkListEntry({ source: parsed.source, host: parsed.host, path: parsed.path, template: null, includePrereleases: false, name: null });
   if (parsed.source === "cws") return checkListEntry({ source: "cws", id: parsed.id, name: null });
   return checkListEntry({ source: "updateUrl", id: parsed.id, updateUrl: parsed.updateUrl, name: null });
 }
 
-// What a list file's entry is shown as: owner/repo or the ID when they are
-// texts, else the entry number. Never throws, whatever JSON the entry is.
+// What a list file's entry is shown as: owner/repo, host/path or the ID when
+// they are texts, else the entry number. Never throws, whatever JSON the entry is.
 function fileLabel(e, n) {
   const text = (v) => (typeof v === "string" ? v : "?");
   if (e && typeof e === "object" && !Array.isArray(e)) {
     if (e.source === "github" && (typeof e.owner === "string" || typeof e.repo === "string")) return `${text(e.owner)}/${text(e.repo)}`.slice(0, 80);
+    if (isForgeSource(e.source) && (typeof e.host === "string" || typeof e.path === "string")) return `${text(e.host)}/${text(e.path)}`.slice(0, 80);
     if (typeof e.id === "string") return e.id.slice(0, 80);
   }
   return `Entry #${n}`;
 }
 
 // text: a list file (makeShareList, version 1) or plain text with one
-// owner/repo, GitHub link, Chrome Web Store or Edge Add-ons link or extension
-// ID per line (blank lines and lines starting with "#" are skipped).
+// owner/repo, GitHub, GitLab or Codeberg link (or a prefixed self-hosted
+// one), Chrome Web Store or Edge Add-ons link or extension ID per line
+// (blank lines and lines starting with "#" are skipped).
 // Returns [{ n, where, text, entry, error }], one per entry in order: n is
 // the line (plain text) or entry number (file), where "line <n>" or "entry
 // #<n>", text what it was written as,
@@ -227,8 +257,8 @@ export function parseShareList(text) {
 //   (one record per extension ID: an Edge and a Chrome Web Store entry of one
 //   ID are the same extension);
 // - "invalid": entry is null (error says why); key null.
-// A GitHub entry's extension ID is known only once its file is linked: the
-// add itself refuses it then.
+// A GitHub or forge entry's extension ID is known only once its file is
+// linked: the add itself refuses it then.
 export function planShareList(items, records) {
   const byKey = new Map(records.map((r) => [repoKey(r), r]));
   const byId = new Map(records.filter((r) => r.extensionId).map((r) => [r.extensionId, r]));
@@ -236,7 +266,7 @@ export function planShareList(items, records) {
   return items.map((item) => {
     if (!item.entry) return { ...item, key: null, status: "invalid", trackedAs: null };
     const key = repoKey(item.entry);
-    const id = item.entry.source === "github" ? null : item.entry.id;
+    const id = item.entry.source === "cws" || item.entry.source === "updateUrl" ? item.entry.id : null;
     const tracked = byKey.get(key) || (id && byId.get(id));
     if (tracked) return { ...item, key, status: "tracked", trackedAs: repoKey(tracked) };
     if (listed.has(key) || (id && listed.has(id))) return { ...item, key, status: "duplicate", trackedAs: null };
@@ -246,16 +276,17 @@ export function planShareList(items, records) {
   });
 }
 
-// The words for an entry: its name (as the list gives it), with owner/repo
-// or the ID after it, else owner/repo or the ID alone.
+// The words for an entry: its name (as the list gives it), with owner/repo,
+// the project path or the ID after it, else that alone.
 export function entryLabel(entry) {
-  const what = entry.source === "github" ? `${entry.owner}/${entry.repo}` : entry.id;
+  const what = entry.source === "github" ? `${entry.owner}/${entry.repo}` : isForgeSource(entry.source) ? entry.path : entry.id;
   return entry.name ? `${entry.name} (${what})` : what;
 }
 
 // The source an entry is tracked through, in words.
 export function entrySourceLabel(entry) {
   if (entry.source === "github") return "GitHub";
+  if (isForgeSource(entry.source)) return forgeLabel(entry);
   if (entry.source === "cws") return "Chrome Web Store";
   if (entry.updateUrl === EDGE_UPDATE_URL) return "Microsoft Edge Add-ons";
   return new URL(entry.updateUrl).hostname;

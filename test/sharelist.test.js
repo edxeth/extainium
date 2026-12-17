@@ -9,10 +9,10 @@ import assert from "node:assert/strict";
 import fc from "fast-check";
 import {
   GITHUB_OWNER_MAX, GITHUB_REPO_MAX, LIST_FORMAT, LIST_MAX_BYTES, LIST_MAX_CHARS, LIST_MAX_ENTRIES, LIST_MAX_LINE, checkListEntry,
-  checkListFileSize, entryLabel, makeShareList, parseShareList, planShareList,
+  checkListFileSize, entryLabel, entrySourceLabel, makeShareList, parseShareList, planShareList,
 } from "../src/lib/sharelist.js";
 import { EDGE_UPDATE_URL } from "../src/lib/sources.js";
-import { newRecord, newSourceRecord } from "../src/lib/store.js";
+import { newForgeRecord, newRecord, newSourceRecord } from "../src/lib/store.js";
 
 const idArb = fc.array(fc.constantFrom(..."abcdefghijklmnop"), { minLength: 32, maxLength: 32 }).map((a) => a.join(""));
 const nameArb = fc.stringMatching(/^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,19}$/).filter((s) => !/\.git$/i.test(s));
@@ -40,13 +40,27 @@ const sourceRecordArb = fc.oneof(
   fc.record({ id: idArb, updateUrl: updateUrlArb, name: fc.option(fc.string({ maxLength: 30 }), { nil: null }) })
     .map(({ id, updateUrl, name }) => newSourceRecord("updateUrl", id, { updateUrl, name })),
 );
-const recordsArb = fc.array(fc.tuple(fc.oneof(githubRecordArb, sourceRecordArb), extrasArb).map(([r, x]) => ({ ...r, ...x })), { maxLength: 8 });
+// GitLab (nested groups up to 21 levels) and Forgejo projects, on the known instances or self-hosted (with a port).
+const FORGE_RESERVED = ["-", "api", "admin", "dashboard", "explore", "groups", "help", "projects", "search", "users", "uploads", "assets", "oauth",
+  "attachments", "avatars", "notifications", "org", "repo", "user", "login"];
+const forgeSegArb = fc.stringMatching(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,19}$/).filter((s) => !/\.git$/i.test(s));
+const forgeProjectArb = fc.constantFrom("gitlab", "forgejo").chain((source) => fc.record({
+  source: fc.constant(source),
+  host: source === "gitlab" ? fc.constantFrom("gitlab.com", "gitlab.gnome.org", "git.example.org:8443") : fc.constantFrom("codeberg.org", "forgejo.example.net"),
+  parts: fc.array(forgeSegArb, { minLength: 2, maxLength: source === "gitlab" ? 21 : 2 }).filter((p) => !FORGE_RESERVED.includes(p[0].toLowerCase())),
+}));
+const forgeRecordArb = fc.record({ project: forgeProjectArb, template: templateArb, includePrereleases: fc.boolean(), extensionId: fc.option(idArb, { nil: null }) })
+  .map(({ project: { source, host, parts }, ...rest }) => ({ ...newForgeRecord(source, host, parts.join("/")), ...rest }));
+const recordsArb = fc.array(fc.tuple(fc.oneof(githubRecordArb, sourceRecordArb, forgeRecordArb), extrasArb).map(([r, x]) => ({ ...r, ...x })), { maxLength: 8 });
 
 // The entry DESIGN.md's format gives a record (the oracle of the round trip).
 const formatEntry = (r, name) => (r.source === "cws" ? { source: "cws", id: r.id, name }
   : r.source === "updateUrl" ? { source: "updateUrl", id: r.id, updateUrl: r.updateUrl, name }
-    : { source: "github", owner: r.owner, repo: r.repo, template: r.template, includePrereleases: r.includePrereleases, name });
-const ALLOWED = { github: ["source", "owner", "repo", "template", "includePrereleases", "name"], cws: ["source", "id", "name"], updateUrl: ["source", "id", "updateUrl", "name"] };
+    : r.source === "gitlab" || r.source === "forgejo" ? { source: r.source, host: r.host, path: r.path, template: r.template, includePrereleases: r.includePrereleases, name }
+      : { source: "github", owner: r.owner, repo: r.repo, template: r.template, includePrereleases: r.includePrereleases, name });
+const FORGE_FIELDS = ["source", "host", "path", "template", "includePrereleases", "name"];
+const ALLOWED = { github: ["source", "owner", "repo", "template", "includePrereleases", "name"], cws: ["source", "id", "name"], updateUrl: ["source", "id", "updateUrl", "name"],
+  gitlab: FORGE_FIELDS, forgejo: FORGE_FIELDS };
 
 // Requirement: a list never contains signing keys, tokens, installed state, errors or caches, whatever a record holds.
 test("a list made of records holding keys, tokens and state contains none of them, only the format's fields", () => {
@@ -81,6 +95,14 @@ test("plain text lines in every add-field form read as entries, skipping blank a
     fc.tuple(idArb, fc.constantFrom("", "https://chromewebstore.google.com/detail/some-name/", "https://chrome.google.com/webstore/detail/"), fc.boolean())
       .map(([id, pre, upper]) => ({ text: `${pre}${upper ? id.toUpperCase() : id}`, entry: { source: "cws", id, name: null } })),
     idArb.map((id) => ({ text: `https://microsoftedge.microsoft.com/addons/detail/name/${id}`, entry: { source: "updateUrl", id, updateUrl: EDGE_UPDATE_URL, name: null } })),
+    // gitlab.com projects in nested groups and codeberg.org repositories, as links to any of their pages, and prefixed self-hosted ones.
+    fc.tuple(forgeProjectArb, fc.constantFrom("https://", "http://", ""), fc.boolean(), fc.boolean()).map(([{ source, host, parts }, scheme, www, git]) => {
+      const known = { gitlab: "gitlab.com", forgejo: "codeberg.org" }[source];
+      const path = parts.join("/");
+      const tail = (git ? ".git" : "") + (source === "gitlab" ? "/-/releases" : "/releases");
+      const text = host === known ? `${scheme}${www ? "www." : ""}${host}/${path}${tail}` : `${source}:https://${host}/${path}${tail}`;
+      return { text, entry: { source, host, path, template: null, includePrereleases: false, name: null } };
+    }),
   );
   const filler = fc.constantFrom("", "   ", "# a comment", "  # indented comment");
   fc.assert(fc.property(fc.array(fc.tuple(fc.array(filler, { maxLength: 2 }), line, fc.constantFrom("\n", "\r\n", "\r")), { minLength: 1, maxLength: 10 }), (parts) => {
@@ -312,4 +334,107 @@ test("a pre-release setting that is given but not true/false is an invalid entry
   }
   const [omitted] = parseShareList(JSON.stringify({ format: LIST_FORMAT, version: 1, entries: [{ source: "github", owner: "o", repo: "r" }] }));
   assert.equal(omitted.entry.includePrereleases, false);
+});
+
+const GL = { source: "gitlab", host: "gitlab.com", path: "Group/Sub.Group/ext-project", template: "ext-{version}.zip", includePrereleases: true, name: "GL ext" };
+const CB = { source: "forgejo", host: "codeberg.org", path: "LibRedirect/browser_extension", template: null, includePrereleases: false, name: null };
+
+// Requirement: a GitLab or Forgejo entry is valid only as a project the add field accepts (https, no
+// user name or password, no query), within the size limits; a bad one is reported alone.
+test("a forge entry that is not an https project of its instance is invalid, its neighbours still import", () => {
+  const bad = [
+    [{ ...GL, host: "user:pw@gitlab.com" }, /host and path are not a gitlab project/],
+    [{ ...GL, host: "GitLab.com" }, /host and path are not a gitlab project/],
+    [{ ...GL, host: "gitlab.com/evil" }, /host and path are not a gitlab project/],
+    [{ ...GL, path: "group" }, /host and path are not a gitlab project/],
+    [{ ...GL, path: "api/v4" }, /host and path are not a gitlab project/],
+    [{ ...GL, path: "g/p/-/releases" }, /host and path are not a gitlab project/],
+    [{ ...GL, path: "g/p?private_token=abc" }, /host and path are not a gitlab project/],
+    [{ ...GL, path: "g/p#x" }, /host and path are not a gitlab project/],
+    [{ ...GL, path: "g/p.git" }, /host and path are not a gitlab project/],
+    [{ ...GL, path: "g/../p/q" }, /host and path are not a gitlab project/],
+    [{ ...GL, path: Array.from({ length: 22 }, (_, i) => `g${i}`).join("/") }, /host and path are not a gitlab project/],
+    [{ ...GL, path: `g/${"p".repeat(2048)}` }, /longer than 2048/],
+    [{ ...GL, host: 5 }, /host and path are not a gitlab project/],
+    [{ ...GL, path: null }, /host and path are not a gitlab project/],
+    [{ ...CB, path: "o/r/x" }, /host and path are not a forgejo project/],
+    [{ ...CB, path: "-/r" }, /host and path are not a forgejo project/],
+    [{ ...GL, template: "dir/{name}.crx" }, /template/],
+    [{ ...GL, includePrereleases: "yes" }, /includePrereleases/],
+    [{ ...CB, name: "x".repeat(201) }, /name/],
+    [{ source: "gitlab", id: ID_A }, /host and path are not a gitlab project/],
+  ];
+  for (const [entry, error] of bad) {
+    const items = parseShareList(JSON.stringify({ format: LIST_FORMAT, version: 1, entries: [GL, entry, CB] }));
+    assert.deepEqual([items[0].entry, items[2].entry], [GL, CB], JSON.stringify(entry));
+    assert.equal(items[1].entry, null, JSON.stringify(entry));
+    assert.match(items[1].error, /^entry #2: /);
+    assert.match(items[1].error, error, JSON.stringify(entry));
+  }
+  // A self-hosted instance with a port is a project of that instance; unknown fields are dropped.
+  const own = { source: "gitlab", host: "git.example.org:8443", path: "a/b", template: null, includePrereleases: false, name: null };
+  assert.deepEqual(parseShareList(JSON.stringify({ format: LIST_FORMAT, version: 1, entries: [{ ...own, token: "t", keyPkcs8: "k" }] }))[0].entry, own);
+  // Omitted template and pre-release setting: none and off, as for GitHub.
+  assert.deepEqual(checkListEntry({ source: "forgejo", host: "codeberg.org", path: "o/r" }), { source: "forgejo", host: "codeberg.org", path: "o/r", template: null, includePrereleases: false, name: null });
+});
+
+// Hostile input: any host and path is either refused or an https project URL with no user, query or fragment.
+test("an accepted forge entry is always an https link to a project path, whatever host and path it gives", () => {
+  const junk = fc.array(fc.constantFrom(..."aZ09._-/@:?#%\\ "), { maxLength: 8 }).map((a) => a.join(""));
+  const hostArb = fc.oneof({ arbitrary: fc.constantFrom("gitlab.com", "codeberg.org", "git.example.org:8443"), weight: 4 }, fc.constantFrom("gitlab.com", "codeberg.org", "git.example.org:8443", "u:p@gitlab.com", "GitLab.com", "gitlab.com/x"), junk);
+  const segArb = fc.oneof({ arbitrary: forgeSegArb, weight: 12 }, fc.constantFrom("-", ".", "..", "api", "a?b=c", "a#b", "a@b", "a%2Fb", "a b", "a\\b", "x:y", "", "p.git"), junk);
+  const pathArb = fc.array(segArb, { minLength: 1, maxLength: 3 }).map((a) => a.join("/"));
+  let accepted = 0;
+  fc.assert(fc.property(fc.constantFrom("gitlab", "forgejo"), hostArb, pathArb, (source, host, path) => {
+    let e;
+    try {
+      e = checkListEntry({ source, host, path });
+    } catch (err) {
+      assert.match(err.message, /host and path are not a (gitlab|forgejo) project|longer than/);
+      return;
+    }
+    const u = new URL(`https://${e.host}/${e.path}`);
+    assert.equal(`${u.host}${u.pathname}`, `${e.host}/${e.path}`);
+    assert.ok(!u.username && !u.password && !u.search && !u.hash, JSON.stringify(e));
+    assert.ok(e.path.split("/").length >= 2 && e.path.split("/").every((s) => /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(s)), e.path);
+    assert.deepEqual([e.host, e.path], [host, path]);
+    accepted++;
+  }), { numRuns: 500 });
+  assert.ok(accepted > 50, `only ${accepted} of 500 accepted: the property says little`);
+});
+
+// Requirement: a forge record whose entry would carry the token or a key (here a path segment) is left out by key.
+test("a forge record holding the token in its path is left out of the list, named by key only", () => {
+  const token = "glpat_SYNTHETIC0123456789abcdef";
+  const records = [newForgeRecord("gitlab", "gitlab.com", `g/${token}`), newForgeRecord("forgejo", "codeberg.org", "o/r")];
+  const { list, omitted } = makeShareList(records, { secrets: [token] });
+  assert.ok(!JSON.stringify(list).includes(token));
+  assert.deepEqual(omitted, [{ key: `gitlab:gitlab.com/g/${token.toLowerCase()}`, reason: "secret" }]);
+  assert.deepEqual(list.entries.map((e) => e.path), ["o/r"]);
+  // A record restored with a host the import would refuse is left out as invalid.
+  assert.deepEqual(makeShareList([newForgeRecord("gitlab", "u@gitlab.com", "g/p")]).omitted.map((o) => o.reason), ["invalid"]);
+});
+
+// Requirement: show forge entries with their project path and instance; plan them by record key.
+test("forge entries are labelled by project path and instance, and planned by their record key", () => {
+  assert.equal(entryLabel(GL), "GL ext (Group/Sub.Group/ext-project)");
+  assert.equal(entryLabel(CB), "LibRedirect/browser_extension");
+  assert.deepEqual([GL, CB, { ...CB, host: "forgejo.example.net" }].map(entrySourceLabel), ["GitLab", "Codeberg", "forgejo.example.net"]);
+  const records = [{ ...newForgeRecord("gitlab", "gitlab.com", "Group/Sub.Group/ext-project"), extensionId: ID_A }];
+  const text = [
+    "https://gitlab.com/group/sub.group/ext-project/-/releases", // tracked: same key, other case
+    "https://codeberg.org/LibRedirect/browser_extension", // new
+    "codeberg.org/libredirect/browser_extension.git", // listed twice
+    "gitlab:https://codeberg.org/LibRedirect/browser_extension", // another source: another record
+    ID_A, // the GitLab record's extension ID
+    "https://gitlab.com/group", // no project
+  ].join("\n");
+  assert.deepEqual(planShareList(parseShareList(text), records).map((p) => [p.status, p.key, p.trackedAs]), [
+    ["tracked", "gitlab:gitlab.com/group/sub.group/ext-project", "gitlab:gitlab.com/group/sub.group/ext-project"],
+    ["add", "forgejo:codeberg.org/libredirect/browser_extension", null],
+    ["duplicate", "forgejo:codeberg.org/libredirect/browser_extension", null],
+    ["add", "gitlab:codeberg.org/libredirect/browser_extension", null],
+    ["tracked", `cws:${ID_A}`, "gitlab:gitlab.com/group/sub.group/ext-project"],
+    ["invalid", null, null],
+  ]);
 });

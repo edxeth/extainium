@@ -110,7 +110,7 @@ test("each kind of list import error gets its own plain text", async () => {
     throw new Error(`no error for ${text}`);
   };
   const cases = [
-    [parseShareList("network error\nfailed to fetch")[0].error, "Not a GitHub repository, a store link or an extension ID."],
+    [parseShareList("network error\nfailed to fetch")[0].error, "Not a GitHub, GitLab or Codeberg project, a store link or an extension ID."],
     [parseShareList('{"format":"extainium-list","version":1,"entries":[{"source":"cws","id":"x"}]}')[0].error, "This entry is damaged, or not one this Extainium knows."],
     [thrown('{"format":"extainium-backup","version":4}'), "This is a backup file. Import it under Backup."],
     [thrown('{"format":"extainium-list","version":2,"entries":[]}'), "A newer Extainium made this list. Update Extainium, then import it again."],

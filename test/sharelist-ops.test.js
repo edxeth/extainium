@@ -8,12 +8,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fc from "fast-check";
 import { addListEntry, exportList, importBackup, previewList, saveList, trackedView } from "../src/lib/manager.js";
-import { newRecord, newSourceRecord } from "../src/lib/store.js";
+import { newForgeRecord, newRecord, newSourceRecord } from "../src/lib/store.js";
 import { CWS_ORIGINS, EDGE_UPDATE_URL } from "../src/lib/sources.js";
 import { updatesXml } from "../scripts/release-files.js";
 import { listImportCounts, listImportOrigins } from "../src/ui-logic.js";
 import { fakeChrome, fakeGithub } from "./helpers/fake-chrome.js";
 import { JUST_BLACK, REAL_APPS, fixtureBytes, fixtureText, fakeUpdateServers } from "./helpers/fake-update.js";
+import { fakeForge, gitlabApiRelease } from "./helpers/fake-forge.js";
 
 const RSA_CRX = fixtureBytes("signed-rsa.crx");
 const RSA_ID = JSON.parse(fixtureText("crx-fixtures.json"))["signed-rsa.crx"];
@@ -274,4 +275,112 @@ test("addListEntry adds nothing when the import no longer wants it once the lock
   assert.equal(await addListEntry({ source: "github", owner: "o", repo: "r", template: null, includePrereleases: false }, () => (asked++, false)), null);
   assert.equal(asked, 1);
   assert.deepEqual(repoKeys(env), []);
+});
+
+// ---- GitLab and Codeberg (Forgejo) entries ----
+
+// The real Codeberg answer (test/fixtures/SOURCES.md) and a GitLab project in nested groups (built answer: no gitlab.com calls).
+const CODEBERG_API = "https://codeberg.org/api/v1/repos/LibRedirect/browser_extension/releases";
+const CODEBERG_PAGE = JSON.parse(fixtureText("codeberg-libredirect-releases.json"));
+const LR_KEY = "forgejo:codeberg.org/libredirect/browser_extension";
+const LR_CRX = "https://codeberg.org/LibRedirect/browser_extension/releases/download/v3.5.1/libredirect-3.5.1.crx";
+const GL_PROJECT = "Group/Sub.Group/ext-project";
+const GL_API = "https://gitlab.com/api/v4/projects/Group%2FSub.Group%2Fext-project/releases";
+const GL_KEY = "gitlab:gitlab.com/group/sub.group/ext-project";
+const GL_CRX = "https://gitlab.com/api/v4/projects/42/packages/generic/ext/1.0/ext-1.0.crx";
+const CODEBERG = "https://codeberg.org/*";
+const GITLAB = "https://gitlab.com/*";
+
+// Requirement: a forge record exports as its source, host, path, template, pre-release setting and name, never its key.
+test("exportList writes a forge record's project and settings and leaves out its signing key", async () => {
+  const env = profile();
+  fakeGithub([]);
+  put(env, GL_KEY, { ...newForgeRecord("gitlab", "gitlab.com", GL_PROJECT), template: "ext-{version}.zip", includePrereleases: true, extensionId: RSA_ID,
+    installed: { tag: "1.0", digest: null, version: "1.0" }, paused: true, redirectOrigins: ["https://cdn.example/*"] });
+  put(env, LR_KEY, newForgeRecord("forgejo", "codeberg.org", "LibRedirect/browser_extension"));
+  const key = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC+synthetic/forge/key==";
+  env.store[`key:${GL_KEY}`] = key;
+  const text = await exportList();
+  assert.ok(!text.includes(key) && !/installed|paused|redirectOrigins|cdn\.example/.test(text), text);
+  assert.deepEqual(JSON.parse(text).entries, [
+    { source: "forgejo", host: "codeberg.org", path: "LibRedirect/browser_extension", template: null, includePrereleases: false, name: null },
+    { source: "gitlab", host: "gitlab.com", path: GL_PROJECT, template: "ext-{version}.zip", includePrereleases: true, name: null },
+  ]);
+  assert.equal(JSON.parse(text).version, 1);
+});
+
+// Regression (forge worker, 2026-12-17): a pasted gitlab.com or codeberg.org line read as an update-URL
+// entry without an ID, and Check list threw. Now: forge entries asking for their instance's host.
+test("pasted gitlab.com and codeberg.org lines are checked as forge entries that need their instance's host", async () => {
+  const env = profile();
+  fakeGithub([]);
+  const log = fakeForge({ api: CODEBERG_API, pages: [CODEBERG_PAGE] });
+  put(env, `cws:${JUST_BLACK}`, newSourceRecord("cws", JUST_BLACK));
+  env.granted.add(GITLAB);
+  const items = await previewList([
+    `https://gitlab.com/${GL_PROJECT}/-/releases`,
+    "https://codeberg.org/LibRedirect/browser_extension",
+    "codeberg.org/libredirect/browser_extension",
+    "gitlab:https://git.example.org/a/b",
+    "https://gitlab.com/group",
+  ].join("\n"));
+  assert.deepEqual(items.map((i) => [i.status, i.key, i.needsOrigins]), [
+    ["add", GL_KEY, []],
+    ["add", LR_KEY, [CODEBERG]],
+    ["duplicate", LR_KEY, []],
+    ["add", "gitlab:git.example.org/a/b", ["https://git.example.org/*"]],
+    ["invalid", null, []],
+  ]);
+  assert.deepEqual(listImportOrigins(items), [CODEBERG, "https://git.example.org/*"]);
+  assert.equal(log.requests.length, 0, "checking a list asks no forge");
+  assert.deepEqual(repoKeys(env), [`repo:cws:${JUST_BLACK}`]);
+});
+
+// Requirement: a forge entry is added as the Add field adds it, with the list's template and pre-release setting;
+// an export of the result reads back as the same entries.
+test("forge entries of a list file are added with their template and pre-release setting, and export again as written", async () => {
+  const env = profile();
+  fakeGithub([]);
+  const glRelease = gitlabApiRelease({ tag: "1.0", project: GL_PROJECT, upcoming: true, releasedAt: "2027-06-01T00:00:00.000Z", links: [{ name: "Chromium build", url: GL_CRX }] });
+  fakeForge({ api: CODEBERG_API, pages: [CODEBERG_PAGE], files: { [LR_CRX]: RSA_CRX } });
+  fakeForge({ api: GL_API, pages: [[glRelease]], files: { [GL_CRX]: fixtureBytes("signed-ecdsa.crx") } });
+  const entries = [
+    { source: "forgejo", host: "codeberg.org", path: "LibRedirect/browser_extension", template: "libredirect-{version}.crx", includePrereleases: false, name: "LibRedirect" },
+    { source: "gitlab", host: "gitlab.com", path: GL_PROJECT, template: "ext-{version}.crx", includePrereleases: true, name: null },
+  ];
+  const text = JSON.stringify({ format: "extainium-list", version: 1, entries });
+  const plan = await previewList(text);
+  assert.deepEqual(plan.map((p) => [p.status, p.key, p.needsOrigins]), [["add", LR_KEY, [CODEBERG]], ["add", GL_KEY, [GITLAB]]]);
+  env.granted.add(CODEBERG);
+  env.granted.add(GITLAB);
+  for (const p of plan) assert.equal(await addListEntry(p.entry), p.key);
+  const lr = env.store[`repo:${LR_KEY}`];
+  assert.deepEqual([lr.template, lr.includePrereleases, lr.extensionId, lr.name], ["libredirect-{version}.crx", false, RSA_ID, undefined]);
+  const gl = env.store[`repo:${GL_KEY}`];
+  assert.deepEqual([gl.template, gl.includePrereleases, gl.extensionId], ["ext-{version}.crx", true, JSON.parse(fixtureText("crx-fixtures.json"))["signed-ecdsa.crx"]],
+    "linked to the file the template selects in an upcoming release (a pre-release)");
+  assert.deepEqual(keyEntries(env), [], "no key comes from a list");
+  assert.deepEqual((await previewList(text)).map((p) => p.status), ["tracked", "tracked"]);
+  assert.deepEqual(JSON.parse(await exportList()).entries, [entries[0], entries[1]].map((e) => ({ ...e, name: null })).sort((a, b) => a.source.localeCompare(b.source)));
+});
+
+// The add path's rules for forge entries: nothing tracked without the instance's host (named, for Allow access and add),
+// a project tracked already, an invalid entry.
+test("addListEntry of a forge entry without its host or tracked already tracks nothing and names the host", async () => {
+  const env = profile();
+  fakeGithub([]);
+  const log = fakeForge({ api: CODEBERG_API, pages: [CODEBERG_PAGE] });
+  const entry = { source: "forgejo", host: "codeberg.org", path: "LibRedirect/browser_extension", template: null, includePrereleases: false, name: null };
+  await assert.rejects(addListEntry(entry), (e) => {
+    assert.deepEqual(e.neededOrigins, [CODEBERG]);
+    assert.match(e.message, /no host permission for https:\/\/codeberg\.org\/\*$/);
+    return true;
+  });
+  assert.equal(log.requests.length, 0);
+  assert.deepEqual(repoKeys(env), []);
+  put(env, LR_KEY, newForgeRecord("forgejo", "codeberg.org", "LibRedirect/browser_extension"));
+  env.granted.add(CODEBERG);
+  await assert.rejects(addListEntry({ ...entry, path: "libredirect/BROWSER_EXTENSION" }), new RegExp(`^Error: add repo: ${LR_KEY} is already tracked`));
+  await assert.rejects(addListEntry({ ...entry, host: "user@codeberg.org" }), /^Error: add list entry: host and path are not a forgejo project/);
+  assert.deepEqual(repoKeys(env), [`repo:${LR_KEY}`]);
 });

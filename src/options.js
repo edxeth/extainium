@@ -1576,7 +1576,7 @@ function checkList(button, load) {
 // Why Export list left a record out (lib makeShareList's omitted reasons), and the words for
 // the records left out, by key only: the secret itself is never shown.
 const OMIT_WHY = {
-  secret: "its update address or name holds the GitHub token or a signing key",
+  secret: "its update address, project path or name holds the GitHub token or a signing key",
   credentials: "its update address holds a user name or password",
   invalid: "a list could not bring it back",
 };
