@@ -23,7 +23,7 @@ Theme setting (Files & settings > Theme: System / Light / Dark): data-theme on <
 16px base, 14px meta, 18px card titles, 22px app name. Tabular figures for versions, dates, counts. Inputs 16px (no zoom on focus).
 
 ## Layout
-Phone: single column, max 720px (desktop: see Build decisions), fluid padding clamp(12px, 4vw, 24px). Sticky header: name, update count, Check all, and two tabs: Extensions (add field, last check line, cards) and Files & settings (Install from file, GitHub token + rate info, Backup with the key warning, Page button, Theme). 44px minimum controls.
+Phone: single column, max 720px (desktop: see Build decisions), fluid padding clamp(12px, 4vw, 24px). Sticky header: name, update count, Check all, and two tabs: Extensions (add field, last check line, cards) and Files & settings (Install from file, GitHub token + rate info, Backup with the key warning, Share list, Page button, Theme). 44px minimum controls.
 
 ## Build decisions
 - Tree: header(tabs) > panelList(addForm, addPreview, checkInfo, listFilters, list of card sections, empty) | panelTools(groups); dialog#pickerSection (bottom sheet <720px, centered ≥720px); header status strip (#message / #messageAlert).
@@ -40,7 +40,30 @@ Phone: single column, max 720px (desktop: see Build decisions), fluid padding cl
 - Page handoff (lib/pages.js decides which pages count: a Chrome Web Store or Edge Add-ons listing, a GitHub repo root or a page under its releases; reserved GitHub paths such as /settings, /orgs, /topics are not repos). `options.html?add=<canonical link>` (popup, page button) selects Extensions, fills the add field, drops the query and runs the preview as Add does; hosts the preview needs show as its Allow access notice. A link that is not a supported page fills nothing and says so in the Add status line.
 - Page button (Files & settings > Page button): one switch (.switch, checkbox) with a hint and an inline status line. Turning it on asks in the change event for the optional `scripting` permission and both store hosts; the worker then registers the content script on Edge Add-ons and github.com (not the Chrome Web Store: Chromium never runs extension scripts there). Off: the worker removes the script, gives back `scripting` and the two store hosts (only those; any other host is the records' business), and buttons already on open pages disappear (the worker tells their scripts to ask again; answered off, a script removes its button and stops). The button follows URL changes without a reload, also pushState / replaceState, which the worker sees as the tab's URL change and passes on. The switch follows the browser's permission events. The injected button sits fixed at the bottom end corner of the page, 44px high, radius 22, system colours (ButtonFace / ButtonText) in a closed shadow root, since it is the page's surface, not ours; label "Add to Extainium", then "Opened in Extainium" or "Could not open Extainium" (reason as its tooltip). Only a trusted click acts, and it only opens the options page at ?add= for the page the browser reports.
 - Manifest V2 extensions and chrome.management (checked 2026-12-17 against the claim in NeverDecaf/chromium-web-store#182 that getAll stopped listing MV2 on 2026-08-31): no fallback needed. management_api.cc lists the enabled, disabled and terminated sets and filters only component extensions; get(id) looks in every set; no Chromium commit filters by manifest version. Stock Chromium 140+ refuses new MV2 installs and keeps installed ones disabled (listed with enabled false); ungoogled-chromium's extensions-manifestv2.patch turns that off. Local test, ungoogled-chromium 158.0.8127.88: an unpacked MV2 extension is in getAll and get(id), enabled, and its update fires management.onInstalled with the new version; Chrome for Testing 153 refuses to load it at all. So Extainium keeps reading getAll.
+- Share list (Files & settings, after Backup, which stays as it is): a hint that the list has no keys and that .zip-packed extensions get a new ID elsewhere; Export list and Import list (a .json or .txt file); a paste field (textarea styled as the text inputs) for one link, owner/repo or extension ID per line with Check list. Checking reads the list and writes nothing; it opens a subgroup: a summary line ("3 to add · 1 tracked already · 1 listed twice · 2 not valid"), the hosts Add will ask for, then one row per entry in list order (label, "Line n / Entry #n · source", a status chip: New (accent, the entries Add acts on, as Update acts on updates), Tracked / Listed twice (neutral), Not valid (red, with friendly() text and the raw detail)), then Add N (filled) and Cancel. Add N asks in its click for every host the new entries lack, then adds them one at a time through the add path; each row turns Adding… / Added (green) / Skipped (neutral; tracked meanwhile) / Not added (red, with why); a row whose add needs a host (declined, or a redirect) gets Allow access and add, which asks in its click and adds that entry. Cancel stops after the entry being added; the result stays until Close or the next list. A list's names are shown, never stored (the list may come from anyone): a store entry shows its ID next to the name, and its card takes the browser's name once installed.
 - Open for the build: none.
+
+## Shareable list format
+
+`extainium-list` version 1, written by Export list (lib/sharelist.js makeShareList), read by Import list (parseShareList):
+
+```json
+{
+  "format": "extainium-list",
+  "version": 1,
+  "exportedAt": "2026-12-17T16:30:45.382Z",
+  "entries": [
+    { "source": "github", "owner": "gorhill", "repo": "uBlock", "template": "uBlock0_{version}.chromium.crx", "includePrereleases": false, "name": "uBlock Origin" },
+    { "source": "cws", "id": "<32 letters a-p>", "name": "Dark Reader" },
+    { "source": "updateUrl", "id": "<32 letters a-p>", "updateUrl": "https://edge.microsoft.com/extensionwebstorebase/v1/crx?response=updatecheck&prod=edgecrx&acceptformat=crx3", "name": null }
+  ]
+}
+```
+
+- Entries are built field by field from the record: GitHub owner, repo, template (null: none chosen), includePrereleases; Chrome Web Store id; update-URL id and https updateUrl (an Edge Add-ons item is an update-URL entry with Microsoft's update service URL); name (the installed extension's, else the record's, or null; at most 200 characters). Never signing keys (`key:`, `filekey:`), the token, installed state, errors, release caches or redirect origins.
+- Reading: a backup file is refused with a pointer to Backup; another version is refused (a newer Extainium made it); more than 500 entries or none are refused as a whole. Each entry is checked on its own (unknown fields dropped; the same rules as the backup's for names, IDs, templates and https update URLs), so one bad entry is reported and the others still import.
+- Plain text instead of JSON: one entry per line in the Add field's forms; blank lines and lines starting with `#` are skipped. Such entries have no template (the asset is chosen on the card) and no pre-releases.
+- A later version adds fields under a new `version`; version 1 readers ignore unknown fields of an entry.
 
 ## Popup and icon
 

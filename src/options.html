@@ -131,6 +131,23 @@
         <div id="importResult" class="import-result" role="status"></div>
       </section>
 
+      <section class="group list-share" aria-labelledby="listShareHeading">
+        <h2 id="listShareHeading">Share list</h2>
+        <p class="hint">The tracked extensions without signing keys, token or install state: to track the same ones in another browser, or to give to someone. Extensions packed from a .zip get a new extension ID there.</p>
+        <div class="actions">
+          <button id="exportList" class="btn">Export list</button>
+          <button id="importList" class="btn">Import list</button>
+          <input type="file" id="importListInput" accept=".json,.txt,application/json,text/plain" hidden>
+        </div>
+        <form id="listForm">
+          <label for="listText" class="label">Or paste links, owner/repo or extension IDs, one per line</label>
+          <textarea id="listText" rows="4" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="gorhill/uBlock&#10;https://chromewebstore.google.com/detail/…"></textarea>
+          <button id="listCheck" class="btn">Check list</button>
+        </form>
+        <p id="listStatus" class="inline-status"></p>
+        <div id="listPreview" class="subgroup list-preview" hidden></div>
+      </section>
+
       <section class="group" aria-labelledby="pageButtonHeading">
         <h2 id="pageButtonHeading">Page button</h2>
         <label class="switch"><input type="checkbox" id="pageButton" aria-describedby="pageButtonHint"><span>Show “Add to Extainium” on Edge Add-ons and GitHub pages</span></label>

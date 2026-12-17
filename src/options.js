@@ -14,6 +14,9 @@ import {
 import { setTheme, startTheme } from "./theme.js";
 import { pageListing } from "./lib/pages.js";
 import { PAGE_BUTTON_PERMISSIONS, pageButtonGranted } from "./page-button.js";
+import { addListEntry, previewList, saveList } from "./lib/manager.js";
+import { entryLabel, entrySourceLabel } from "./lib/sharelist.js";
+import { listImportCounts, listImportOrigins } from "./ui-logic.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -1357,6 +1360,138 @@ async function showImportResult({ count, errors, conflicts, warnings }) {
     h("p", { className: "result-title" }, `Restored ${plural(count, "repo", "repos")}`, parts.length ? null : h("span", { className: "muted" }, " · no key conflicts")),
     ...parts);
 }
+
+// ---- Share list (lib/sharelist.js: manager exportList, previewList, addListEntry) ----
+
+// Chip words and .state classes of a list entry: previewList's status, then the add's.
+const LIST_STATE = {
+  add: ["New", "update"], tracked: ["Tracked", ""], duplicate: ["Listed twice", ""], invalid: ["Not valid", "failed"],
+  adding: ["Adding…", ""], added: ["Added", "current"], skipped: ["Skipped", ""], failed: ["Not added", "failed"],
+};
+// The list shown under Share list: { items (previewList), state: [{ status, error, needs }] by
+// item index once its add ran, started, done }, or null. It stays until Cancel/Close or the next list.
+let listImport = null;
+
+function renderListPreview() {
+  const box = $("listPreview");
+  box.hidden = !listImport;
+  if (!listImport) {
+    box.replaceChildren();
+    return;
+  }
+  const { items, state, started, done } = listImport;
+  const counts = listImportCounts(items);
+  const others = [
+    counts.tracked && `${counts.tracked} tracked already`,
+    counts.duplicate && `${counts.duplicate} listed twice`,
+    counts.invalid && `${counts.invalid} not valid`,
+  ].filter(Boolean);
+  const added = state.filter((s) => s && s.status === "added").length;
+  const title = done ? `Added ${added} of ${counts.add}` : `${counts.add} to add`;
+  const hosts = started ? [] : listImportOrigins(items);
+  const row = (item, i) => {
+    const s = state[i] || { status: item.status };
+    const [word, cls] = LIST_STATE[s.status];
+    const error = s.error || (item.status === "invalid" ? friendly(item.error) : null);
+    const meta = [item.where.replace(/^./, (c) => c.toUpperCase()), item.entry && entrySourceLabel(item.entry), item.trackedAs && item.trackedAs !== item.key ? `tracked as ${item.trackedAs}` : null];
+    return h("li", {},
+      h("div", { className: "key-name" },
+        h("strong", {}, item.entry ? entryLabel(item.entry) : item.text),
+        h("span", { className: "meta" }, meta.filter(Boolean).join(" · "))),
+      h("span", { className: `state ${cls}` }, word),
+      error ? h("p", { className: "error" }, error.text, h("span", { className: "detail" }, error.detail)) : null,
+      s.needs && s.needs.length
+        ? h("button", {
+            className: "btn",
+            // The permission prompt needs this click: ask before anything awaits.
+            onclick: (e) => addListEntries(e.currentTarget, [i], requestOrigins(s.needs, false)),
+          }, "Allow access and add")
+        : null);
+  };
+  box.replaceChildren(...[
+    h("p", { className: "result-title" }, title, others.length ? h("span", { className: "muted" }, ` · ${others.join(" · ")}`) : null),
+    hosts.length ? h("p", { className: "hint" }, `Adding asks for access to ${hosts.map(hostOf).join(", ")}.`) : null,
+    h("ul", { className: "key-list list-entries", "aria-label": "List entries" }, items.map(row)),
+    h("div", { className: "actions" },
+      !started && counts.add
+        ? h("button", {
+            className: "btn primary",
+            // The hosts of every entry to add are asked for in this click, before anything awaits.
+            onclick: (e) => addListEntries(e.currentTarget, items.flatMap((x, i) => (x.status === "add" ? [i] : [])), requestOrigins(hosts, false)),
+          }, `Add ${counts.add}`)
+        : null,
+      h("button", { className: "btn", onclick: () => { listImport = null; renderListPreview(); say("listStatus", ""); } }, done || !counts.add ? "Close" : "Cancel")),
+  ].filter(Boolean));
+}
+
+// Adds items[indexes] one at a time through the add path; asked: the promise of the
+// permission request made in the click. Each result shows on its row; Cancel stops
+// after the entry being added.
+function addListEntries(button, indexes, asked) {
+  const run = listImport;
+  run.started = true;
+  act(button, async (wait) => {
+    await asked; // declined: an entry that needs a host fails, naming it, with Allow access and add
+    let added = 0;
+    for (const i of indexes) {
+      if (listImport !== run) break;
+      run.state[i] = { status: "adding" };
+      renderListPreview();
+      try {
+        await whenQueued(wait, () => addListEntry(run.items[i].entry));
+        run.state[i] = { status: "added" };
+        added++;
+      } catch (err) {
+        // Tracked since the preview (another tab, an earlier entry of the same extension): skipped.
+        run.state[i] = /is already tracked/.test(err.message)
+          ? { status: "skipped", error: friendly(err) }
+          : { status: "failed", error: friendly(err), needs: err.neededOrigins || [] };
+      }
+      renderListPreview();
+    }
+    if (listImport !== run) return null;
+    run.done = true;
+    renderListPreview();
+    return added === indexes.length ? `Added ${plural(added, "entry", "entries")}.`
+      : `Added ${added} of ${indexes.length}. Each entry that was not added says why.`;
+  }, "listStatus");
+}
+
+// Looks list text (or the promise of a file's text) up, writing nothing, and shows what adding it would do.
+function checkList(button, text) {
+  act(button, async () => {
+    listImport = null;
+    renderListPreview();
+    const items = await previewList(await text);
+    listImport = { items, state: [], started: false, done: false };
+    renderListPreview();
+    const add = listImportCounts(items).add;
+    if (add) announce(`${add} to add. Check the entries, then tap Add ${add}.`);
+    return add ? null : "Nothing to add: each entry is tracked already, listed twice or not valid.";
+  }, "listStatus");
+}
+
+$("exportList").addEventListener("click", (e) =>
+  act(e.currentTarget, async () => {
+    const day = new Date().toISOString().slice(0, 10);
+    const { saved, error } = await saveList(`extainium-list-${day}.json`);
+    if (!saved) {
+      say("listStatus", "The list was not saved. Tap Export list to try again.", true, error);
+      return;
+    }
+    return "List saved to Downloads. It has no signing keys.";
+  }, "listStatus")
+);
+$("importList").addEventListener("click", () => $("importListInput").click());
+$("importListInput").addEventListener("change", (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (file) checkList(null, file.text());
+});
+$("listForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  checkList(e.submitter, $("listText").value);
+});
 
 // Re-render on background changes, but not while the user types in the list.
 chrome.storage.onChanged.addListener((changes, area) => {

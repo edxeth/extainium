@@ -7,6 +7,14 @@ All notable changes to Extainium are listed here. Versions match the
 
 ### Added
 
+- Added a shareable list under **Files & settings** > **Share list**:
+  **Export list** saves the tracked extensions (sources, file name
+  templates, pre-release settings, names) without signing keys, token or
+  install state. **Import list** reads such a file, and the paste field takes
+  one GitHub or store link, `owner/repo` or extension ID per line. Extainium
+  first shows which entries are new, already tracked, listed twice or not
+  valid, adds the new ones as Add does (asking once for the sites they need),
+  and says per entry what happened. The full backup is unchanged.
 - Added update buttons to the toolbar popup: each listed update has an
   **Update** button, and with two or more updates **Update all** opens
   Extainium in a new tab and installs them there one at a time, so the list

@@ -107,6 +107,16 @@ stays dismissed across updates.
 - **Backup:** **Files & settings** > **Export** saves the list and signing keys;
   **Import** restores it. An imported entry for an extension that another
   entry already follows is skipped, with a note.
+- **Share list:** **Files & settings** > **Share list** > **Export list**
+  saves only what tracking needs (each extension's source, file name
+  template, pre-release setting and name), without signing keys, token or
+  install state, so it can be shared. **Import list** reads such a file; or
+  paste one GitHub or store link, `owner/repo` or extension ID per line and
+  tap **Check list**. Extainium shows which entries are new, already
+  tracked, listed twice or not valid before **Add** adds the new ones, as the
+  Add field does; each entry then says whether it was added and why not.
+  An extension that Extainium packs from a `.zip` gets a new extension ID
+  in another browser, since its key is not in the list.
 - **Theme:** System, Light or Dark under **Files & settings**.
 - **GitHub token (optional):** raises GitHub's limit from 60 to 5000 API requests
   per hour. A fine-grained token with no permissions is enough for public repos.

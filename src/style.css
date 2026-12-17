@@ -448,6 +448,18 @@ button.asset .muted { font-size: var(--fs-sm); white-space: nowrap; font-variant
 /* Kept in the accessibility tree while empty (live region), out of the layout. */
 .import-result:empty { position: absolute; margin: 0; }
 .result-title { font-weight: 600; font-variant-numeric: tabular-nums; }
+/* Share list: the paste field (as the text inputs) and the entries of a list to import. */
+.list-share textarea {
+  display: block; inline-size: 100%; min-block-size: calc(var(--tap) * 2); resize: vertical;
+  font: inherit; font-size: var(--fs-base); padding: 8px 12px; margin-block-end: 8px;
+  border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--surface); color: inherit;
+}
+.list-share #listForm { margin-block-start: 12px; }
+.list-share .inline-status { margin-block-start: 8px; }
+.list-entries li { padding-block: 4px; border-block-end: 1px solid var(--line); }
+.list-entries li:last-child { border-block-end: 0; }
+.list-entries .key-name { flex: 1 1 200px; }
+.list-entries .error { flex-basis: 100%; }
 
 /* ---- bottom sheet ---- */
 .sheet {
