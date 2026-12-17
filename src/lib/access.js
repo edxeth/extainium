@@ -57,7 +57,9 @@ const canonicalHosts = (list) => uniqueSorted(parsedHosts(list).map(format));
 // permissions (Manifest V3 grants none from there), and content script
 // matches. Optional permissions are not granted at install, so they do not count.
 // An object entry of permissions (e.g. { "usbDevices": [...] }) counts by its key.
-export function accessOf(manifest) {
+// scripts: false leaves content script matches out, to compare with
+// chrome.management's hostPermissions, which list none (explicit hosts only).
+export function accessOf(manifest, { scripts: withScripts = true } = {}) {
   const m = manifest && typeof manifest === "object" ? manifest : {};
   const raw = Array.isArray(m.permissions) ? m.permissions : [];
   const named = raw.flatMap((p) => (typeof p === "string" ? [p] : p && typeof p === "object" && !Array.isArray(p) ? Object.keys(p).slice(0, 1) : []));
@@ -68,7 +70,7 @@ export function accessOf(manifest) {
     hosts: canonicalHosts([
       ...strings(m.host_permissions),
       ...(mv2 ? named.filter(isHostEntry) : []),
-      ...scripts.flatMap((c) => (c && typeof c === "object" ? strings(c.matches) : [])),
+      ...(withScripts ? scripts.flatMap((c) => (c && typeof c === "object" ? strings(c.matches) : [])) : []),
     ]),
   };
 }

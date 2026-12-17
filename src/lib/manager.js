@@ -35,6 +35,7 @@ import { PAGE_STORE_ORIGINS } from "./pages.js";
 import { fetchFrom, missingOriginsOf } from "./net.js";
 import { checkMinReleaseAge, updateHold } from "./hold.js";
 import { checkListEntry, makeShareList, parseShareList, planShareList } from "./sharelist.js";
+import { accessIncrease, accessOf, accessOfInstalled, coversAccess, isEmptyAccess, mergeAccess } from "./access.js";
 
 // Migrates stored state once per context before the first operation.
 let migrated = null;
@@ -1262,6 +1263,7 @@ async function handOff(crx, { repoKey: key, extensionId, manifest, installed, cl
     if (e.confirmedAt) e = await deleteCopy(e, { quiet: true });
     await storeInstall(e);
     await deleteReleasedKeys(now);
+    if (key) await recordHandedOffAccess(key, extensionId, manifest);
     return e;
   });
   // Not awaited: the install result does not wait for the cleanup retry.
@@ -1581,20 +1583,95 @@ async function claimLocked({ key, change }, extensionId, exts) {
   return null;
 }
 
+// ---- Access an update asks for ----
+// Before a tracked extension's update is handed to the browser, the access its
+// manifest asks for (access.js accessOf) is compared with what the installed
+// extension holds. More access is not handed off silently: the record keeps
+// accessReview { extensionId, version, tag (GitHub release, else null),
+// fromVersion (the installed version it was compared with), permissions,
+// hosts (what is new), at } for the card, until the user installs it anyway
+// (the hand-off clears it) or dismisses it (dismissAccessReview). A record
+// keeps lastAccess { extensionId, version, permissions, hosts }: the access of
+// the package last handed off, recorded when its download completed. Both are
+// absent in older records; lastAccess is in backups, accessReview is not (it
+// names a build of this device's last attempt and is worked out again at the
+// next install).
+
+// The access the installed extension ext of record holds, as far as
+// Extainium can tell: chrome.management's permissions and hostPermissions,
+// with the access of the package Extainium last handed off when the browser
+// runs that version (management reports the granted access; a host the user
+// withheld, or a permission this browser does not know, would otherwise count
+// as new at every update), and Extainium's own manifest for itself.
+// Returns { access, scripts }: scripts is true when a package manifest of the
+// running version is part of it. Without one, content script matches cannot
+// be compared: management's hostPermissions leave them out (management_api.cc
+// CreateExtensionInfo lists active_permissions().explicit_hosts()).
+function installedAccess(record, ext) {
+  const parts = [accessOfInstalled(ext)];
+  const last = record.lastAccess;
+  const recorded = !!last && last.extensionId === ext.id && sameVersion(last.version, ext.version);
+  if (recorded) parts.push({ permissions: last.permissions, hosts: last.hosts });
+  const self = ext.id === chrome.runtime.id;
+  if (self) parts.push(accessOf(chrome.runtime.getManifest()));
+  return { access: parts.filter(Boolean).reduce(mergeAccess, { permissions: [], hosts: [] }), scripts: recorded || self };
+}
+
+// Inside an operation, before the hand-off of the package with manifest that
+// installs as extensionId for tracked record key: when the package asks for
+// access the installed extension does not hold, and accept (an accessReview
+// the user agreed to, or null) does not include all of it, stores and returns
+// the record's accessReview. Returns null for a first install (the browser's
+// own prompt lists everything) and when nothing is new.
+async function reviewAccessNow(key, { extensionId, manifest, tag }, accept) {
+  const ext = (await installedExtensions()).get(extensionId);
+  if (!ext) return null;
+  const { access, scripts } = installedAccess(await getRepo(key), ext);
+  const added = accessIncrease(access, accessOf(manifest, { scripts }));
+  if (isEmptyAccess(added)) return null;
+  if (accept && Array.isArray(accept.permissions) && Array.isArray(accept.hosts) && coversAccess(accept, added)) return null;
+  const accessReview = {
+    extensionId, version: manifest.version, tag, fromVersion: ext.version, permissions: added.permissions, hosts: added.hosts, at: Date.now(),
+  };
+  await patchRepo(key, { accessReview });
+  return accessReview;
+}
+
+// Inside handOff's lock, once the download of a package of record key
+// completed: records its access as lastAccess and ends a review.
+async function recordHandedOffAccess(key, extensionId, manifest) {
+  const r = await findRepo(key);
+  if (!r) return;
+  const { permissions, hosts } = accessOf(manifest);
+  await putRepo({ ...r, lastAccess: { extensionId, version: manifest.version, permissions, hosts }, accessReview: null });
+}
+
+// "Not now" on a card's access notice: forgets record key's accessReview. The
+// next install of that build compares again and asks again.
+export const dismissAccessReview = operation((key) => withStateLock(async () => {
+  const r = await findRepo(key);
+  if (r && r.accessReview) await putRepo({ ...r, accessReview: null });
+}));
+
 // Hands the matching asset of release `tag` (default: latest) to the browser.
 // Page only. onProgress(text) reports the current step. The install counts
 // once the browser confirms it (handleExtensionInstalled); until then the view
 // shows it as pendingInstall. Returns { extensionId, version, name }.
 // A CWS or update-URL record (no tag) installs the newest build its server
 // announces (installSourceNow).
-export const installRelease = operation((key, tag, onProgress) => installReleaseNow(key, tag, onProgress));
+// An update that asks for more access than the installed extension holds is
+// not handed off (reviewAccessNow): the result is then { extensionId,
+// version, name, accessReview } and nothing was installed, unless
+// options.acceptAccess (the accessReview the user agreed to, "Install
+// anyway") includes all of what it asks for.
+export const installRelease = operation((key, tag, onProgress, options) => installReleaseNow(key, tag, onProgress, options));
 
 // installRelease inside an operation.
-async function installReleaseNow(key, tag, onProgress = () => {}) {
+async function installReleaseNow(key, tag, onProgress = () => {}, { acceptAccess = null } = {}) {
   const record = await getRepo(key);
   if (sourceOf(record) !== "github") {
     if (tag) throw new Error(`install ${key}: not a GitHub repo, so there is no release ${tag}`);
-    return installSourceNow(key, onProgress);
+    return installSourceNow(key, onProgress, acceptAccess);
   }
   if (record.identityChange) throw identityError(key, record);
   let release;
@@ -1616,6 +1693,8 @@ async function installReleaseNow(key, tag, onProgress = () => {}) {
   const keyPkcs8 = isCrx(bytes) ? null : await ensureSigningKey(key);
   onProgress(keyPkcs8 ? "Packing and signing CRX…" : "Checking CRX…");
   const { crx, extensionId, manifest } = await prepare(bytes, keyPkcs8, asset.name);
+  const accessReview = await reviewAccessNow(key, { extensionId, manifest, tag: release.tag }, acceptAccess);
+  if (accessReview) return { extensionId, version: manifest.version, name: manifest.name, accessReview };
   onProgress("Handing the CRX to the browser…");
   await handOff(crx, {
     repoKey: key, extensionId, manifest,
@@ -1632,7 +1711,7 @@ const handingOffLatest = (v) => !!v.pendingInstall && (v.source === "github"
   ? v.pendingInstall.tag === v.latest.tag
   : sameVersion(v.pendingInstall.version, v.latest.version));
 
-// Updates record key as installRelease does, but only while trackedView still
+// Updates record key as installRelease does (also its accessReview result), but only while trackedView still
 // offers that update, decided inside the operation (so under the lock that
 // orders it after any other install): its state is "update", it can install,
 // and its latest build is in no pending hand-off. Returns installRelease's
@@ -1679,7 +1758,7 @@ export function takeUpdateRequest(token, now = Date.now()) {
 // its size and SHA-256 against the announcement, verifies the CRX (for the
 // CWS also Google's publisher proof), its ID (the record's) and its version
 // (the announced one), then hands it to the browser. Returns { extensionId, version, name }.
-async function installSourceNow(key, onProgress) {
+async function installSourceNow(key, onProgress, acceptAccess = null) {
   const what = `install ${key}`;
   const error = (await checkSourcesNow([await getRepo(key)])).get(key);
   if (error) throw new Error(`${what}: ${error}`);
@@ -1716,6 +1795,8 @@ async function installSourceNow(key, onProgress) {
   }
   const name = (await manifestName(manifest, entries)) || record.name || record.id;
   await patchRepo(key, { name });
+  const accessReview = await reviewAccessNow(key, { extensionId, manifest, tag: null }, acceptAccess);
+  if (accessReview) return { extensionId, version: manifest.version, name, accessReview };
   onProgress("Handing the CRX to the browser…");
   await handOff(crx, {
     repoKey: key, extensionId, manifest: { ...manifest, name },

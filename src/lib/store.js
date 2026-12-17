@@ -405,6 +405,8 @@ export function migrateStorage() {
 // retained ones included, and the file keys ({ "<extension ID>": pkcs8 }).
 // Version 4 adds sources: the CWS and update-URL records
 // [{ source, id, updateUrl (updateUrl only), name, installed, addedAt }].
+// Repos and sources carry lastAccess (manager.js, the access of the package
+// last handed off) when the record has one; older backups lack it.
 // Optional in version 4 (older versions ignore them): paused: true on a
 // paused record (repos and sources), latestSeen { version, at } on a source
 // record, and settings { minReleaseAgeDays } when settings is given.
@@ -423,6 +425,7 @@ export function makeBackup(records, keys, now = new Date(), fileKeys = {}, setti
       installed: r.installed,
       addedAt: r.addedAt,
       ...paused(r),
+      ...lastAccessOf(r),
     })),
     sources: records.filter((r) => sourceOf(r) !== "github").map((r) => ({
       source: r.source,
@@ -433,6 +436,7 @@ export function makeBackup(records, keys, now = new Date(), fileKeys = {}, setti
       addedAt: r.addedAt,
       ...paused(r),
       ...(r.latestSeen ? { latestSeen: { version: r.latestSeen.version, at: r.latestSeen.at } } : {}),
+      ...lastAccessOf(r),
     })),
     keys,
     fileKeys,
@@ -479,6 +483,20 @@ function checkLatestSeen(where, seen) {
   return { latestSeen: { version: seen.version, at: seen.at } };
 }
 
+const lastAccessOf = (r) => (r.lastAccess ? { lastAccess: r.lastAccess } : {});
+
+// lastAccess of a backup record: { lastAccess } of an object { extensionId,
+// version, permissions: [text], hosts: [text] }, or {} when absent or null.
+// Throws naming where.
+function checkLastAccess(where, a) {
+  if (a === null || a === undefined) return {};
+  const texts = (list) => Array.isArray(list) && list.length <= 500 && list.every((x) => typeof x === "string" && x.length <= 2048);
+  const ok = typeof a === "object" && !Array.isArray(a) && typeof a.extensionId === "string" && ID_RE.test(a.extensionId)
+    && typeof a.version === "string" && a.version.length <= 64 && texts(a.permissions) && texts(a.hosts);
+  if (!ok) throw new Error(`${where}: lastAccess is not null or { extensionId, version, permissions, hosts }: ${show(a)}`);
+  return { lastAccess: { extensionId: a.extensionId, version: a.version, permissions: [...a.permissions], hosts: [...a.hosts] } };
+}
+
 // The CWS and update-URL records of a version 4 backup, as records.
 function parseSources(list, seen) {
   if (!Array.isArray(list)) throw new Error("import backup: sources is not a list");
@@ -512,6 +530,7 @@ function parseSources(list, seen) {
       }),
       ...checkPaused(where, s.paused),
       ...checkLatestSeen(where, s.latestSeen),
+      ...checkLastAccess(where, s.lastAccess),
     };
   });
 }
@@ -605,6 +624,7 @@ export async function parseBackup(text) {
       installed,
       addedAt: r.addedAt ?? Date.now(),
       ...paused,
+      ...checkLastAccess(where, r.lastAccess),
     });
   }
   if (data.version >= 4) repos.push(...parseSources(data.sources, seen));
