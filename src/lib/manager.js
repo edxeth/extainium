@@ -1614,46 +1614,77 @@ async function readPromptHold(e, item) {
 // - when the download completes or is interrupted (delta.state): its end, at
 //   once, as the sweep reads it (downloadEnded), so the card and the badge
 //   need not wait for the hand-off's page, which a popup closes at the
-//   browser's prompt, or for the next sweep. An adopted ID is recorded.
+//   browser's prompt, or for the next sweep. The outcome is the state the
+//   event reported: an interruption installs nothing (failed), also when the
+//   download was erased or resumed since; the download read gives only the
+//   end time, and only while it is still in that state. An adopted ID is
+//   recorded.
 // Both only for entries whose download has not been seen ending, so the first
 // observation (the page's, the sweep's or this) stands and a repeat changes
 // nothing. Copies are deleted by the hand-off, the sweep and the browser's
 // evidence, not here, so the hand-off's page still finds its entry.
-// Nothing is awaited before the lock is requested but ready(), so the events
-// take the lock in the order they came (a name before the end it precedes).
+// The download is read once, as the event comes; one that cannot be a
+// hand-off's (mayBeHandOff: the user's own downloads, other extensions')
+// takes no lock. The events request the lock one after the other, in the
+// order they came (a name before the end it precedes): each waits for the
+// previous event's request (downloadTurn) and ready(), nothing else.
 export async function noteDownloadChanged(delta) {
   const seenAt = Date.now();
   if (!delta) return;
   const named = !!(delta.filename && delta.filename.current);
-  const ended = !!delta.state && (delta.state.current === "complete" || delta.state.current === "interrupted");
-  if (!named && !ended) return;
-  await ready();
-  const endedAny = await withStateLock(async () => {
-    const waiting = (await listInstalls()).filter((e) => !e.downloadDone && !e.fileGone);
-    if (!waiting.length) return false;
-    let item; // the download, read once when needed (null: erased)
-    const itemNow = async () => (item !== undefined ? item : (item = (await chrome.downloads.search({ id: delta.id }))[0] || null));
-    const needsFlag = flagReader();
-    const now = Date.now();
-    let any = false;
-    for (let e of waiting) {
-      if (e.downloadId !== delta.id) {
-        if (e.downloadId !== null || !e.blobUrl) continue;
-        const found = await itemNow();
-        if (!found || found.url !== e.blobUrl) continue;
-        e = adopted(e, found);
-      }
-      if (named) e = namedAt(e, seenAt);
-      if (ended && (await itemNow())?.state !== "in_progress") {
-        e = (await downloadEnded(e, item, now, needsFlag)).entry;
-        any = true;
-      }
-      await putInstall(e);
-    }
-    if (any) await deleteReleasedKeys(now);
-    return any;
+  const state = delta.state && delta.state.current;
+  const endState = state === "complete" || state === "interrupted" ? state : null;
+  if (!named && !endState) return;
+  const read = chrome.downloads.search({ id: delta.id }).then(([found]) => found || null);
+  read.catch(() => {}); // a failed read rejects this event's turn below, not as an unhandled rejection meanwhile
+  const turn = downloadTurn.then(async () => {
+    const item = await read; // null: erased
+    if (!mayBeHandOff(item)) return null;
+    await ready();
+    return { locked: withStateLock(() => downloadChangedLocked(delta, item, named, endState, seenAt)) };
   });
-  if (endedAny) await refreshBadge();
+  downloadTurn = turn.catch(() => {}); // the next event's turn comes after this one's request, whatever its outcome
+  return turn.then(async (t) => {
+    if (t && (await t.locked)) await refreshBadge();
+  });
+}
+
+// Resolves once the last download event's lock request is made (noteDownloadChanged).
+let downloadTurn = Promise.resolve();
+
+// False when download item (null: erased, not known) cannot be a hand-off's:
+// a hand-off starts from a blob URL of an Extainium page (installCrx), which
+// the browser reports as the item's url; and a download another extension
+// started names that extension (byExtensionId, set once and never changed).
+// Unknown (erased) may be one.
+const mayBeHandOff = (item) => !item
+  || (item.url.startsWith("blob:") && (!item.byExtensionId || item.byExtensionId === chrome.runtime.id));
+
+// Inside the lock: noteDownloadChanged's recording for download delta.id,
+// item its download as read when the event came (null: erased), named when
+// the event named its file, endState the end state it reported or null.
+// Returns whether an end was recorded.
+async function downloadChangedLocked(delta, item, named, endState, seenAt) {
+  const waiting = (await listInstalls()).filter((e) => !e.downloadDone && !e.fileGone);
+  if (!waiting.length) return false;
+  const endItem = item && item.state === endState ? item : null; // its end time is this end's
+  const needsFlag = flagReader();
+  const now = Date.now();
+  let any = false;
+  for (let e of waiting) {
+    if (e.downloadId !== delta.id) {
+      if (e.downloadId !== null || !e.blobUrl || !item || item.url !== e.blobUrl) continue;
+      e = adopted(e, item);
+    }
+    if (named) e = namedAt(e, seenAt);
+    if (endState) {
+      e = (await downloadEnded(e, endItem, endState, now, needsFlag)).entry;
+      any = true;
+    }
+    await putInstall(e);
+  }
+  if (any) await deleteReleasedKeys(now);
+  return any;
 }
 
 // Entry e with the browser's download item (found by its blob URL) recorded as its download.
@@ -1665,15 +1696,17 @@ function flagReader() {
   return async () => (needsFlag ??= await installNeedsFlag());
 }
 
-// Inside the lock: pending entry e's download ended, item being the download
-// (null: erased), no longer in progress, as the sweep and the service worker
-// (noteDownloadChanged) read it from the browser. An interrupted download
+// Inside the lock: pending entry e's download ended in state ("complete",
+// "interrupted", or null: not known, the download was erased), item being the
+// download in that state (null: erased, or not in that state any more), as
+// the sweep reads it from the browser and the service worker
+// (noteDownloadChanged) from the browser's event. An interrupted download
 // installs nothing (failed: version and signedWith cleared); the prompt time
 // is the browser's completion time (completedAt) unless already known; on
 // desktop (needsFlag: flagReader's) a completion is read for whether a prompt
 // held it (readPromptHold). Returns { entry, failed }.
-async function downloadEnded(e, item, now, needsFlag) {
-  const failed = !!item && item.state === "interrupted";
+async function downloadEnded(e, item, state, now, needsFlag) {
+  const failed = state === "interrupted";
   if (failed) e = { ...e, version: null, signedWith: null }; // installs nothing
   if (e.promptAt == null) e = { ...e, promptAt: completedAt(e, item), ...completionBounds(e, item, now) };
   e = { ...e, downloadDone: true };
@@ -1949,7 +1982,7 @@ export async function sweepDownloads(now = Date.now()) {
           await putInstall(e); // in flight: its copy stays, and it holds its key
           continue;
         }
-        ({ entry: e, failed } = await downloadEnded(e, item || null, now, needsFlag));
+        ({ entry: e, failed } = await downloadEnded(e, item || null, item ? item.state : null, now, needsFlag));
       }
       if ("refusalCandidate" in e) {
         const { refusalCandidate, ...rest } = e; // an earlier version's (see above)

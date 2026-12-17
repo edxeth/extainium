@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import nodeCrypto from "node:crypto";
 import { readFileSync } from "node:fs";
 import { extensionIdFromSpki, packCrx3 } from "../src/lib/crx.js";
-import { newRecord } from "../src/lib/store.js";
+import { newRecord, withStateLock } from "../src/lib/store.js";
 import { fakeChrome, fakeGithub } from "./helpers/fake-chrome.js";
 
 // The service worker: background.js registers its listeners at load; they
@@ -183,4 +183,98 @@ test("on desktop, an install event before the completion still lets the page rep
   env.emitChanged({ id: 1, state: { previous: "in_progress", current: "complete" } });
   const res = await handing;
   assert.equal(res.confirmed, true);
+});
+
+// Holds the state lock (another context's operation or event) until the
+// returned release() is called; resolves once it is held.
+async function holdStateLock() {
+  let release, held;
+  const gate = new Promise((r) => { release = r; });
+  const acquired = new Promise((r) => { held = r; });
+  const done = withStateLock(async () => { held(); await gate; });
+  await acquired;
+  return () => { release(); return done; };
+}
+
+// Review F1: the browser reported the interruption; the download item may be
+// erased or resumed before the worker reads it or gets the state lock. The
+// event's state decides: an interrupted download installs nothing, so the
+// update is offered again and the badge counts it.
+for (const change of ["erased", "resumed"]) {
+  for (const when of ["while the worker waits for the state lock", "before the worker reads the download"]) {
+    test(`an interruption the worker saw ends the hand-off as failed when the download is ${change} ${when}`, async () => {
+      const { env, workerListener } = await setup("android");
+      await startHandOff(env, () => tab.installUpdate(K));
+      closePage(env, workerListener);
+      const alter = async () => {
+        if (change === "erased") await chrome.downloads.erase({ id: 1 });
+        else Object.assign(env.files.get(1), { state: "in_progress" });
+      };
+      Object.assign(env.files.get(1), { state: "interrupted", endTime: new Date().toISOString() });
+      const release = await holdStateLock();
+      if (when.startsWith("before")) env.searchHook = async () => { env.searchHook = null; await alter(); };
+      env.emitChanged({ id: 1, state: { previous: "in_progress", current: "interrupted" }, error: { current: "NETWORK_FAILED" } });
+      if (!when.startsWith("before")) {
+        await sleep(5);
+        await alter();
+      }
+      await release();
+      await settled(env);
+      const e = entry(env);
+      assert.deepEqual([e.downloadDone, e.version, e.signedWith], [true, null, null], "ended: installs nothing");
+      const [view] = await worker.trackedView();
+      assert.deepEqual([view.state, view.pendingInstall], ["update", null], "offered again, no Waiting or Not applied yet line");
+      assert.equal(env.badge, "1", "the badge counts the update");
+    });
+  }
+}
+
+// Review F2: downloads that are no hand-off (not from a blob URL, or started
+// by another extension) take no state lock and read no stored state.
+test("an unrelated download's events take no state lock; a hand-off's still do", async () => {
+  const { env, workerListener } = await setup("android");
+  await startHandOff(env, () => tab.installUpdate(K));
+  closePage(env, workerListener);
+  await settled(env);
+  const now = new Date().toISOString();
+  env.files.set(50, { url: "https://example.com/file.pdf", filename: "/d/file.pdf", state: "complete", exists: true, startTime: now, endTime: now });
+  env.files.set(51, { url: "blob:chrome-extension://" + "b".repeat(32) + "/x", byExtensionId: "b".repeat(32), filename: "/d/x", state: "complete", exists: true, startTime: now, endTime: now });
+  const before = env.locks.requests.length;
+  const stateLocks = () => env.locks.requests.slice(before).filter((n) => n === "extainium-state");
+  for (const id of [50, 51]) {
+    env.emitChanged({ id, filename: { previous: "", current: env.files.get(id).filename } });
+    env.emitChanged({ id, state: { previous: "in_progress", current: "complete" } });
+  }
+  await settled(env);
+  assert.deepEqual(env.locks.requests.slice(before), [], "no lock requested, no state read");
+  Object.assign(env.files.get(1), { state: "complete", endTime: now });
+  env.emitChanged({ id: 1, state: { previous: "in_progress", current: "complete" } });
+  await settled(env);
+  assert.deepEqual(stateLocks(), ["extainium-state"], "the hand-off's event is handled");
+  assert.equal(entry(env).downloadDone, true);
+});
+
+// The events take the state lock in the order they came, also when reading
+// the first one's download takes longer: a name is recorded before the end it
+// precedes (desktop: the prompt reading uses the naming time).
+test("a download's name and end are recorded in the order the browser reported them, however long reading the download takes", async () => {
+  const { env, workerListener } = await setup("desktop");
+  env.onDownloadStarted = async (id) => { env.files.get(id).filename = ""; }; // not named yet: a Save dialog is open
+  await startHandOff(env, () => popup.installRelease(K));
+  closePage(env, workerListener);
+  await settled(env);
+  const f = env.files.get(1);
+  f.filename = "/home/u/Downloads/Example-1_0";
+  let reads = 0;
+  env.searchHook = async () => { if (reads++ === 0) await sleep(30); }; // the name event's read is slow
+  env.emitChanged({ id: 1, filename: { previous: "", current: f.filename } });
+  // The end comes while the name's read still runs; the user accepted the prompt after 2 s.
+  Object.assign(f, { state: "complete", endTime: new Date(Date.now() + 2000).toISOString(), exists: false });
+  env.emitChanged({ id: 1, state: { previous: "in_progress", current: "complete" } });
+  await sleep(50); // the slow read ends; no lock is requested before
+  await settled(env);
+  const e = entry(env);
+  assert.equal(e.downloadDone, true);
+  assert.notEqual(e.targetAt, undefined, "the name was recorded");
+  assert.equal(e.noPrompt, undefined, "a prompt held the download");
 });

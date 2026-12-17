@@ -26,7 +26,7 @@ export function fakeChrome({ extensions = [], hooks = {} } = {}) {
     store: {},
     session: {}, // chrome.storage.session
     extensions: extensions.map(clone),
-    files: new Map(), // downloadId -> { url, filename, bytes, state: "in_progress"|"complete"|"interrupted", exists, startTime, endTime? (ISO) }
+    files: new Map(), // downloadId -> { url, filename, bytes, state: "in_progress"|"complete"|"interrupted", exists, startTime, endTime? (ISO), byExtensionId? }
     handedOff: [], // CRX bytes passed to chrome.downloads.download, in order
     removed: [],
     erased: [],
@@ -185,7 +185,8 @@ export function fakeChrome({ extensions = [], hooks = {} } = {}) {
         const bytes = new Uint8Array(await (await nativeFetch(url)).arrayBuffer());
         const id = env.nextDownloadId++;
         const startTime = new Date().toISOString();
-        env.files.set(id, { url, filename, bytes, state: env.newDownloadState, exists: true, startTime, ...(env.newDownloadState === "complete" ? { endTime: startTime } : {}) });
+        // byExtensionId: Chromium's for a download an extension started (DownloadedByExtension).
+        env.files.set(id, { url, filename, bytes, state: env.newDownloadState, exists: true, startTime, byExtensionId: env.runtimeId, ...(env.newDownloadState === "complete" ? { endTime: startTime } : {}) });
         env.handedOff.push(bytes);
         if (env.onDownloadStarted) await env.onDownloadStarted(id);
         return id;
@@ -193,7 +194,8 @@ export function fakeChrome({ extensions = [], hooks = {} } = {}) {
       // A query by id, or by url (Chromium's DownloadQuery.url: the URL the download started from, exactly).
       search: async ({ id, url }) => {
         if (env.searchHook) await env.searchHook(id);
-        const item = (i, f) => ({ id: i, url: f.url, filename: f.filename, state: f.state, danger: "safe", exists: f.exists, startTime: f.startTime, endTime: f.endTime });
+        const item = (i, f) => ({ id: i, url: f.url, filename: f.filename, state: f.state, danger: "safe", exists: f.exists, startTime: f.startTime, endTime: f.endTime,
+          ...(f.byExtensionId ? { byExtensionId: f.byExtensionId } : {}) });
         if (url !== undefined) return [...env.files].filter(([, f]) => f.url === url).map(([i, f]) => item(i, f));
         const f = env.files.get(id);
         return f ? [item(id, f)] : [];
