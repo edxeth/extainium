@@ -9,10 +9,9 @@ import { isPackageAsset, matchAssets } from "./lib/releases.js";
 import { friendly } from "./friendly.js";
 import {
   addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, isFileInstallEvent, listGroups, notAppliedText,
-  offersInstall, plural,
+  offersInstall, plural, popupUpdateOrigins, updateAllKeys,
 } from "./ui-logic.js";
 import { setTheme, startTheme } from "./theme.js";
-import { popupUpdateOrigins, updateAllKeys } from "./ui-logic.js";
 
 const $ = (id) => document.getElementById(id);
 
