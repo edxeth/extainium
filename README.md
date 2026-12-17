@@ -173,23 +173,32 @@ stays dismissed across updates.
   linked to a GitHub repo.
 - **Add from the page you are on:** on a Chrome Web Store or Edge Add-ons
   listing, or a GitHub, gitlab.com or codeberg.org repository or releases
-  page, the toolbar icon shows **+** (on GitHub always; on the store sites
+  page, the toolbar icon shows **+**, or **✓** on a store listing of an
+  extension you track (on GitHub always; on the store sites
   once Extainium has access to them, see the page button; on gitlab.com and
   codeberg.org once you track a project there). A gitlab.com subgroup page
   looks like a project page, so it shows **+** too; its preview then finds
-  no project. Open the popup there and tap **Add this
-  extension to Extainium** (or **Add this repository…**): Extainium opens with
+  no project. The icon's tooltip and the popup's button name what a tap
+  does: **Open in Extainium** for a tracked extension (also one tracked
+  from another source, matched by its ID), **Track this extension** for an
+  installed one you don't track yet, otherwise **Add this extension to
+  Extainium** or **Add this repository to Extainium**. A tracked item's
+  card opens directly; for anything else Extainium opens with
   the page's link filled in (a store listing's link keeps its slug, for the
   name above) and runs the preview right away, as **Add** would: a GitHub
   repo is looked up at once; when the item's update host is not allowed
   yet, the preview asks for it first (**Allow access**) and contacts nothing
   before; access for a redirect's host is asked as on **Add**, after the
   allowed hosts have answered. Reading the open tab's address on that tap
-  uses the `activeTab` permission, which shows no install warning.
+  uses the `activeTab` permission, which shows no install warning. Nothing
+  is tracked until you confirm with **Add to Extainium** in the preview.
 - **Page button (optional):** **Files & settings** > **Page button** adds an
   **Add to Extainium** button to Edge Add-ons listings and GitHub repository
   and release pages, and to gitlab.com and codeberg.org ones once Extainium
-  has access to that site; it opens the same preview. Turning it on asks for the
+  has access to that site; it opens the same preview (or the tracked card).
+  The button always says **Add to Extainium**: whether you track or have
+  installed the extension shows only in Extainium's toolbar icon and popup,
+  never on the page. Turning it on asks for the
   optional `scripting` permission and access to the two store sites;
   turning it off gives both back. On Chrome Web Store listings the button
   appears only if the browser lets extensions run scripts there. If it
@@ -330,7 +339,8 @@ anything is tracked, and **Add to Extainium** asks it again (see What a
 preview costs). The page handoff reads the address of the tab you are on
 (GitHub, the store sites when the page button is on, and gitlab.com and
 codeberg.org when you track a project there) only to show the
-**+** badge and fill in the Add field. It sends no data anywhere else. The optional token is kept in
+**+** or **✓** badge and fill in the Add field; the site is never told
+whether you track or have installed its extension. It sends no data anywhere else. The optional token is kept in
 `chrome.storage.local` and sent only to `api.github.com`. The backup file
 contains the signing keys of your `.zip`-based extensions: keep it private.
 Without those keys a reinstall gets a new extension ID and loses its data.

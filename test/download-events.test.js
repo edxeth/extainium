@@ -23,6 +23,7 @@ globalThis.chrome = {
   alarms: { onAlarm: event("alarms.onAlarm") },
   management: { onInstalled: event("management.onInstalled"), onUninstalled: event("management.onUninstalled") },
   downloads: { onChanged: event("downloads.onChanged") },
+  storage: { onChanged: event("storage.onChanged") },
   permissions: { onAdded: event("permissions.onAdded"), onRemoved: event("permissions.onRemoved") },
   tabs: { onUpdated: event("tabs.onUpdated") },
 };

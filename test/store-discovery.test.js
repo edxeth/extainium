@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fakeChrome } from "./helpers/fake-chrome.js";
-import { DEFAULT_TITLE, refreshStoreTab, refreshStoreTabs } from "../src/store-discovery.js";
+import { DEFAULT_TITLE, refreshListingTabs, refreshStoreTab, refreshStoreTabs } from "../src/store-discovery.js";
 
 const LISTING = "https://chromewebstore.google.com/detail/bdiifdefkgmcblbcghdlonllpjhhjgof";
 // What a tab shows: its own text, else the global one (Chromium's rule for setBadgeText with tabId).
@@ -50,6 +50,50 @@ test("GitLab and Codeberg project pages show + as repositories", async () => {
   assert.deepEqual([shown(env, 3), env.tabTitles.get(3)], ["+", "Add this repository to Extainium"]);
   assert.deepEqual([shown(env, 4), env.tabTitles.get(4)], ["+", "Add this repository to Extainium"]);
   assert.deepEqual([shown(env, 5), env.tabTitles.get(5)], ["", DEFAULT_TITLE]);
+});
+
+// Requirement: a tracked store ID shows ✓ and "Open in Extainium"; an installed one "Track"; the global count stays.
+test("listing tabs show the listing's state as tab values only", async () => {
+  const ID = "bdiifdefkgmcblbcghdlonllpjhhjgof";
+  const OTHER = "a".repeat(32);
+  const env = fakeChrome({ extensions: [{ id: OTHER, name: "Y", version: "1" }] });
+  env.badge = "2";
+  env.store["repo:o/r"] = { owner: "o", repo: "r", extensionId: ID };
+  env.tabs.set(7, { id: 7, url: LISTING });
+  env.tabs.set(8, { id: 8, url: `https://microsoftedge.microsoft.com/addons/detail/${OTHER}` });
+  await refreshStoreTabs();
+  assert.deepEqual([shown(env, 7), env.tabTitles.get(7)], ["✓", "Open in Extainium"]);
+  assert.deepEqual([shown(env, 8), env.tabTitles.get(8)], ["+", "Track this extension"]);
+  assert.equal(env.badge, "2");
+  // untracked again: the next refresh puts + back
+  delete env.store["repo:o/r"];
+  await refreshListingTabs();
+  assert.deepEqual([shown(env, 7), env.tabTitles.get(7)], ["+", "Add this extension to Extainium"]);
+  assert.equal(env.badge, "2");
+});
+
+// Requirement: no redundant scans: one storage read per refresh of all tabs, none without a listing tab.
+test("a refresh of all tabs reads the records once, and not at all without a store listing", async () => {
+  let reads = 0;
+  const env = fakeChrome({ hooks: { beforeGet: () => { reads++; } } });
+  env.tabs.set(1, { id: 1, url: "https://github.com/o/r" });
+  env.tabs.set(2, { id: 2, url: "https://example.test/" });
+  await refreshStoreTabs();
+  assert.equal(reads, 0);
+  env.tabs.set(3, { id: 3, url: LISTING });
+  env.tabs.set(4, { id: 4, url: "https://microsoftedge.microsoft.com/addons/detail/" + "c".repeat(32) });
+  await refreshStoreTabs();
+  assert.equal(reads, 1);
+});
+
+// Requirement: a change of tracked IDs refreshes only the tabs whose state it can change.
+test("refreshListingTabs refreshes store listing tabs only", async () => {
+  const env = fakeChrome();
+  env.tabs.set(1, { id: 1, url: "https://github.com/o/r" });
+  env.tabs.set(2, { id: 2, url: LISTING });
+  await refreshListingTabs();
+  assert.equal(env.tabTitles.has(1), false);
+  assert.equal(env.tabTitles.get(2), "Add this extension to Extainium");
 });
 
 test("a closed tab is no error", async () => {

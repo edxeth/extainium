@@ -1,9 +1,9 @@
 import { installUpdate, requestUpdates, trackedView, whenQueued } from "./lib/manager.js";
 import { friendly } from "./friendly.js";
-import { cardId, checkLine, plural, popupSummary, popupUpdates, updateQueue, updateTabHash, waitingForBrowser } from "./ui-logic.js";
+import { cardId, checkLine, plural, popupPageOffer, popupSummary, popupUpdates, updateQueue, updateTabHash, waitingForBrowser } from "./ui-logic.js";
 import { startTheme } from "./theme.js";
-import { pageListing, repoListing } from "./lib/pages.js";
 import { pageOptionsUrl } from "./page-button.js";
+import { listingAction, listingIdentityChanged } from "./store-listing-state.js";
 import { accessReviewOf, accessReviewText, nextHoldEnd } from "./ui-logic.js";
 
 const $ = (id) => document.getElementById(id);
@@ -230,32 +230,61 @@ $("updateAll").addEventListener("click", () => {
   updates.updateAll(currentUpdates).catch((e) => showErrors([e.message], "Update all failed"));
 });
 
-// Background changes (a check, an install the browser confirmed) show at once.
-chrome.storage.onChanged.addListener((_changes, area) => {
-  if (area === "local") render();
+// The page action: on a store listing or a GitHub, GitLab or Codeberg
+// repository page, the label listingAction (store-listing-state.js) gives the
+// active tab of this window: Open in Extainium for an item tracked from any
+// source, Track this extension for an installed untracked one, else Add this
+// page. Its click opens Extainium at ?add=<canonical link> (options.js), which
+// opens a tracked item's card or previews before anything is tracked; nothing
+// is tracked here. activeTab makes the tab's URL visible once the user opened
+// this popup. Host access the preview needs is asked for in that tab (Allow
+// access), not here: a permission prompt closes the popup. Nothing goes to the
+// page: the label lives in this popup only.
+async function activeTab() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  return tab || null;
+}
+
+const pageOffer = popupPageOffer({
+  activeTab,
+  listingAction,
+  show: (s) => {
+    const button = $("addPage");
+    button.hidden = !s;
+    button.textContent = s ? s.action.label : "";
+    $("open").className = currentUpdates.length || s ? "" : "primary";
+  },
+  openTab: async (url) => {
+    await chrome.tabs.create({ url: pageOptionsUrl(url) });
+    window.close();
+  },
+});
+const refreshPage = () => pageOffer.refresh().catch((e) => console.error("[Extainium] page action:", e));
+
+$("addPage").addEventListener("click", () => {
+  // Opening the tab closes the popup: it waits like Update all.
+  if (updates.allBlocked()) return;
+  pageOffer.click().catch((e) => showErrors([e.message], "Could not open Extainium"));
 });
 
-// Add this page: on a store listing or a GitHub, GitLab or Codeberg repository page, open Extainium's
-// Add with the page's canonical link filled in and the preview running
-// (options.js, ?add=). activeTab makes the tab's URL visible once the user
-// opened this popup. Host access the preview needs is asked for in that tab
-// (Allow access), not here: a permission prompt closes the popup.
-async function offerPage() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab) return;
-  // The worker writes the tab's badge; through activeTab it now sees the URL too.
-  chrome.runtime.sendMessage({ type: "refresh-tab-badge", tabId: tab.id }).catch((e) => console.error(e));
-  if (!pageListing(tab.url)) return;
-  const button = $("addPage");
-  button.textContent = repoListing(tab.url) ? "Add this repository to Extainium" : "Add this extension to Extainium";
-  button.hidden = false;
-  if (!currentUpdates.length) $("open").className = "";
-  button.addEventListener("click", () => {
-    if (updates.allBlocked()) return;
-    chrome.tabs.create({ url: pageOptionsUrl(tab.url) }).then(() => window.close(), (e) => showErrors([e.message], "Could not open Extainium"));
-  });
-}
+// Background changes (a check, an install the browser confirmed) show at once;
+// a change to what is tracked looks the page up again.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local") return;
+  render();
+  if (listingIdentityChanged(changes)) refreshPage();
+});
+// Navigation, another tab or window, and installs change the page's label.
+chrome.tabs.onActivated.addListener(refreshPage);
+chrome.tabs.onUpdated.addListener((_id, _change, tab) => {
+  if (tab.active) refreshPage();
+});
+chrome.windows.onFocusChanged.addListener(refreshPage);
+for (const event of ["onInstalled", "onUninstalled", "onEnabled", "onDisabled"]) chrome.management[event].addListener(refreshPage);
 
 startTheme({ observe: false });
 render();
-offerPage().catch((e) => console.error("[Extainium] add this page:", e));
+// The worker writes the tab's badge; through activeTab it now sees the URL too.
+activeTab().then((tab) => tab && chrome.runtime.sendMessage({ type: "refresh-tab-badge", tabId: tab.id }))
+  .catch((e) => console.error("[Extainium] tab badge:", e));
+refreshPage();

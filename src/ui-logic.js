@@ -5,6 +5,7 @@ import { CWS_ORIGINS, EDGE_UPDATE_URL, originOf, parseSourceInput } from "./lib/
 import { sameVersion } from "./lib/releases.js";
 import { describeAccess } from "./lib/access.js";
 import { forgeOrigins, isForgeSource, isReleaseSource } from "./lib/forges.js";
+import { pageListing } from "./lib/pages.js";
 
 // "https://host/*" -> "host".
 export const hostOf = (origin) => origin.replace(/^[a-z]+:\/\//, "").replace(/\/\*?$/, "");
@@ -336,6 +337,82 @@ export function popupUpdates({ install, openTab, onChange = () => {} }) {
     },
   };
   return api;
+}
+
+// The popup's page action, without the DOM (popup.js renders from it):
+// activeTab() -> the active tab of the popup's window or null; listingAction(url)
+// -> { label, badge } or null (src/store-listing-state.js); show(s) with
+// s = { tabId, url, action } or null (hidden); openTab(url) opens Extainium's
+// Add for the page (pageOptionsUrl), which opens a tracked item's card or
+// previews before anything is tracked.
+// refresh() looks the active tab up again (on navigation, focus or a status
+// change); only the newest lookup shows, so a slow older one cannot overwrite
+// it. click() first waits for the lookups still running (a status change),
+// then rechecks: when the newest lookup changed the label or the page it
+// opens nothing (the new label shows); on another tab or another page than
+// the one shown it opens nothing and shows the current page instead.
+// Resolves true when it opened the tab.
+export function popupPageOffer({ activeTab, listingAction, show, openTab }) {
+  let shown = null;
+  let seq = 0;
+  let opening = false;
+  let pending = null; // the newest refresh while it runs
+  // The page a URL stands for: a listing's canonical link, so a fragment or query change keeps it.
+  const pageOf = (url) => pageListing(url) || url;
+  const set = (s) => {
+    shown = s;
+    show(s);
+  };
+  // Same tab, page and action: a click on a stands for b.
+  const same = (a, b) => !!a && !!b && a.tabId === b.tabId && pageOf(a.url) === pageOf(b.url)
+    && a.action.label === b.action.label && a.action.badge === b.action.badge;
+  function refresh() {
+    const p = lookup(++seq);
+    pending = p;
+    const done = () => { if (pending === p) pending = null; };
+    p.then(done, done);
+    return p;
+  }
+  async function lookup(mine) {
+    try {
+      const tab = await activeTab();
+      if (mine !== seq) return;
+      const action = tab && tab.url ? await listingAction(tab.url) : null;
+      if (mine !== seq) return;
+      set(action ? { tabId: tab.id, url: tab.url, action } : null);
+    } catch (e) {
+      if (mine !== seq) return;
+      set(null);
+      throw e;
+    }
+  }
+  return {
+    current: () => shown,
+    refresh,
+    async click() {
+      const was = shown;
+      if (!was || opening) return false;
+      opening = true;
+      try {
+        for (;;) {
+          // The refresh's caller handles its failure, which hides the action.
+          while (pending) await pending.catch(() => {});
+          if (!same(shown, was)) return false;
+          const tab = await activeTab();
+          if (pending) continue;
+          if (!same(shown, was)) return false;
+          if (!tab || tab.id !== was.tabId || !tab.url || pageOf(tab.url) !== pageOf(was.url)) {
+            await refresh();
+            return false;
+          }
+          await openTab(tab.url);
+          return true;
+        }
+      } finally {
+        opening = false;
+      }
+    },
+  };
 }
 
 // The keys of the popup's update entries in the order Update all installs

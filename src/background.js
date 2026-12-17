@@ -1,4 +1,5 @@
-import { refreshStoreTab, refreshStoreTabs } from "./store-discovery.js";
+import { refreshListingTabs, refreshStoreTab, refreshStoreTabs } from "./store-discovery.js";
+import { listingIdentityChanged } from "./store-listing-state.js";
 import {
   fromOwnPage, handlePageMessage, notifyPageButton, notifyPageButtons, queueButton, syncPageButton,
 } from "./page-button.js";
@@ -103,3 +104,12 @@ chrome.runtime.onInstalled.addListener(discovery);
 chrome.runtime.onStartup.addListener(discovery);
 chrome.permissions.onAdded.addListener(discovery);
 chrome.permissions.onRemoved.addListener(discovery);
+// A store listing's ✓ or Track follows the tracked IDs (a record added, removed
+// or given an extension ID; a check's routine writes are no change) and the
+// installed extensions.
+const listings = step("refresh store listing badges", refreshListingTabs);
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && listingIdentityChanged(changes)) listings();
+});
+chrome.management.onInstalled.addListener(listings);
+chrome.management.onUninstalled.addListener(listings);

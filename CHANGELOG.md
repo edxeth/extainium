@@ -8,6 +8,12 @@ All notable changes to Extainium are listed here. Versions match the
 - The optional **Add to Extainium** button now includes Chrome Web Store
   listings where the browser allows it. The toolbar remains available
   when the browser restricts changes to store pages.
+- On a store listing of an extension you already track (from any source),
+  the toolbar icon shows **✓** and the popup offers **Open in Extainium**,
+  which opens its card; for an installed extension you don't track yet it
+  offers **Track this extension**. Other supported pages keep **+**.
+  The page button keeps its generic label so the site doesn't learn your
+  tracking status. Tracking still requires confirmation in the preview.
 
 ## [0.2.0] - 2026-12-17
 

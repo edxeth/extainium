@@ -1,14 +1,15 @@
-// Per-tab discovery badge: "+" and an "Add this … to Extainium" tooltip on a
-// tab showing a supported page (lib/pages.js), nothing on any other tab. Only
-// the service worker calls this (the popup asks it by message), so the
-// refreshes of one tab share one queue.
+// Per-tab discovery badge: on a tab showing a supported page (lib/pages.js)
+// the badge and tooltip of store-listing-state.js listingAction ("+" to add,
+// "✓" for an extension Extainium tracks), nothing on any other tab. Only the
+// service worker calls this (the popup asks it by message), so the refreshes
+// of one tab share one queue.
 //
 // The update count (manager.js refreshBadge) is the global badge text. This
 // file writes only tab-specific values and clears them with text null, which
 // makes the tab fall back to the global text again; it never writes the
 // global text, so the count shows on every other tab and after leaving the page.
 
-import { pageListing, repoListing } from "./lib/pages.js";
+import { listingAction, listingExtensionId, trackedExtensionIds } from "./store-listing-state.js";
 
 export const DEFAULT_TITLE = "Extainium";
 
@@ -21,15 +22,14 @@ const pending = new Map();
 // is required; the store hosts come with the page button; gitlab.com and
 // codeberg.org with a project tracked there) or after activeTab
 // (the user opened the popup on it); without it the tab gets no badge.
-export function refreshStoreTab(tabId) {
+// tracked: listingAction's option, shared by the tabs of one refreshStoreTabs.
+export function refreshStoreTab(tabId, { tracked = trackedExtensionIds } = {}) {
   const run = async () => {
     try {
       const tab = await chrome.tabs.get(tabId);
-      const listing = pageListing(tab.url);
-      await chrome.action.setBadgeText({ tabId, text: listing ? "+" : null });
-      const title = !listing ? DEFAULT_TITLE
-        : repoListing(tab.url) ? "Add this repository to Extainium" : "Add this extension to Extainium";
-      await chrome.action.setTitle({ tabId, title });
+      const action = await listingAction(tab.url, { tracked });
+      await chrome.action.setBadgeText({ tabId, text: action ? action.badge : null });
+      await chrome.action.setTitle({ tabId, title: action ? action.label : DEFAULT_TITLE });
     } catch (e) {
       // The tab closed meanwhile: tabs.get and the action calls reject with "No tab with id: <id>".
       if (!/no tab with id/i.test(e.message)) throw new Error(`refresh badge of tab ${tabId}: ${e.message}`);
@@ -44,6 +44,18 @@ export function refreshStoreTab(tabId) {
   });
 }
 
-export async function refreshStoreTabs() {
-  await Promise.all((await chrome.tabs.query({})).map((tab) => refreshStoreTab(tab.id)));
+// Refreshes the tabs that filter(tab) picks (all by default). The records are
+// read once for them all, when the first store listing among them refreshes
+// (in its queue turn, so after any earlier refresh of that tab).
+async function refreshTabs(filter = () => true) {
+  let ids = null;
+  const tracked = () => (ids ||= trackedExtensionIds().catch((e) => { ids = null; throw e; }));
+  const tabs = (await chrome.tabs.query({})).filter(filter);
+  await Promise.all(tabs.map((tab) => refreshStoreTab(tab.id, { tracked })));
 }
+
+export const refreshStoreTabs = () => refreshTabs();
+
+// After the tracked IDs or the installed extensions changed: only tabs showing
+// a store listing can change. A tab that navigates meanwhile is refreshed by its own update event.
+export const refreshListingTabs = () => refreshTabs((tab) => !!listingExtensionId(tab.url));
