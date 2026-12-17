@@ -1,0 +1,34 @@
+HTTP/2 200 
+server: openresty
+content-type: application/json
+cache-control: max-age=0, private, must-revalidate
+etag: W/"2b8de45b8cdbc2b7b04f554c4a7769f2"
+link: <https://gitlab.gnome.org/api/v4/projects/somepaulo%2Fsimple-pleasures/releases?id=somepaulo%2Fsimple-pleasures&order_by=released_at&page=2&per_page=2&sort=desc>; rel="next", <https://gitlab.gnome.org/api/v4/projects/somepaulo%2Fsimple-pleasures/releases?id=somepaulo%2Fsimple-pleasures&order_by=released_at&page=1&per_page=2&sort=desc>; rel="first", <https://gitlab.gnome.org/api/v4/projects/somepaulo%2Fsimple-pleasures/releases?id=somepaulo%2Fsimple-pleasures&order_by=released_at&page=2&per_page=2&sort=desc>; rel="last"
+nel: {"max_age": 0}
+ratelimit-limit: 14
+ratelimit-name: throttle_unauthenticated_api
+ratelimit-observed: 15
+ratelimit-remaining: 785
+ratelimit-reset: 1797530400
+x-content-type-options: nosniff
+x-frame-options: SAMEORIGIN
+x-gitlab-meta: {"correlation_id":"01MA2F6NH472CWNMP55QBFBACT","version":"1"}
+x-next-page: 2
+x-page: 1
+x-per-page: 2
+x-prev-page: 
+x-request-id: 01MA2F6NH472CWNMP55QBFBACT
+x-runtime: 0.041394
+x-total: 3
+x-total-pages: 2
+accept-ranges: bytes
+date: Thu, 17 Dec 2026 17:01:09 GMT
+via: 1.1 varnish
+x-served-by: cache-mrs1530072-MRS
+x-cache: MISS
+x-cache-hits: 0
+x-timer: S1797526869.203216,VS0,VE423
+vary: Origin, Accept-Encoding
+strict-transport-security: max-age=31557600
+content-length: 6687
+

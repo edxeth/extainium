@@ -399,3 +399,18 @@ test("friendly texts for forge links that name no project, and for an unknown ho
 test("adding a file another forge record follows names no raw key", () => {
   assert.equal(friendly(`link gitlab:gitlab.com/a/b: extension ${RSA_ID} is already tracked as forgejo:codeberg.org/o/r`).text, "This extension is already tracked. Its card is on the Extensions tab.");
 });
+
+// A real GitLab answer (a self-hosted instance, gitlab.gnome.org; the API is GitLab's):
+// expected values read from the saved JSON with Python's json module.
+test("the real GitLab answer reads as releases whose asset link is named by its URL's file name", () => {
+  const json = JSON.parse(fixtureText("gitlab-gnome-simple-pleasures-releases.json"));
+  const rels = simplifyForgeReleases({ source: "gitlab", host: "gitlab.gnome.org", path: "somepaulo/simple-pleasures" }, json);
+  const url = "https://gitlab.gnome.org/somepaulo/simple-pleasures/-/raw/main/simplepleasures@somepaulo.github.io.zip?ref_type=heads&inline=false";
+  assert.deepEqual(rels.map((r) => [r.tag, r.prerelease, r.publishedAt, r.htmlUrl]), [
+    ["v.1.2.0", false, "2026-11-28T07:42:41.373Z", "https://gitlab.gnome.org/somepaulo/simple-pleasures/-/releases/v.1.2.0"],
+    ["v1.1.9", false, "2026-11-19T16:32:31.844Z", "https://gitlab.gnome.org/somepaulo/simple-pleasures/-/releases/v1.1.9"],
+  ]);
+  // The link is named "Installable extension archive"; installing needs the .zip name.
+  assert.deepEqual(rels[0].assets, [{ name: "simplepleasures@somepaulo.github.io.zip", url, size: null, digest: null }]);
+  assert.deepEqual(parseSourceInput("gitlab:https://gitlab.gnome.org/somepaulo/simple-pleasures/-/releases"), { source: "gitlab", host: "gitlab.gnome.org", path: "somepaulo/simple-pleasures" });
+});
