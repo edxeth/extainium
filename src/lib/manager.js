@@ -355,10 +355,17 @@ export async function handOffState(token) {
 // oklch(0.5 0.19 259)) as sRGB hex, the only form setBadgeBackgroundColor takes.
 export const BADGE_COLOR = "#055bcc";
 
+// Alarm at the end of the soonest minimum-release-age wait (just after it),
+// so the badge counts that update then (background.js calls refreshBadge).
+export const HOLD_ALARM = "hold-ends";
+
 export async function refreshBadge() {
-  const n = (await trackedView()).filter((v) => v.state === "update").length;
+  const view = await trackedView();
+  const n = view.filter((v) => v.state === "update").length;
   await chrome.action.setBadgeBackgroundColor({ color: BADGE_COLOR });
   await chrome.action.setBadgeText({ text: n ? String(n) : "" });
+  const ends = view.filter((v) => v.state === "waiting").map((v) => v.hold.until);
+  if (ends.length) await chrome.alarms.create(HOLD_ALARM, { when: Math.min(...ends) + 1000 });
   return n;
 }
 

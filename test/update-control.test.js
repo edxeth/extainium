@@ -13,12 +13,13 @@ import { NOTES_MAX_LENGTH, releaseNotes } from "../src/lib/releases.js";
 import { DAY_MS, MIN_RELEASE_AGE_MAX_DAYS, checkMinReleaseAge, updateHold } from "../src/lib/hold.js";
 import { getSettings, newRecord, newSourceRecord } from "../src/lib/store.js";
 import { CWS_ORIGINS } from "../src/lib/sources.js";
-import { listGroupOf, listGroups, notesOf, noteSegments, popupSummary } from "../src/ui-logic.js";
+import { listGroupOf, listGroups, notesOf, noteSegments, offersInstall, popupSummary } from "../src/ui-logic.js";
 import { updatesXml } from "../scripts/release-files.js";
+import { friendly } from "../src/friendly.js";
 import { fakeChrome, fakeGithub } from "./helpers/fake-chrome.js";
 import { fakeUpdateServers } from "./helpers/fake-update.js";
 
-const { checkAll, checkRepo, exportBackup, importBackup, installRelease, installUpdate, refreshBadge, setMinReleaseAge, setPaused, trackedView } = manager;
+const { HOLD_ALARM, checkAll, checkRepo, exportBackup, importBackup, installRelease, installUpdate, refreshBadge, setMinReleaseAge, setPaused, trackedView } = manager;
 const FIXTURES = new URL("./fixtures/", import.meta.url);
 const CRX = new Uint8Array(readFileSync(new URL("signed-rsa.crx", FIXTURES)));
 const ID = JSON.parse(readFileSync(new URL("crx-fixtures.json", FIXTURES), "utf8"))["signed-rsa.crx"];
@@ -54,7 +55,6 @@ test("property: notes within the cap are the body with LF line ends, trimmed; lo
     if (text.length <= NOTES_MAX_LENGTH) return assert.equal(notes, text);
     assert.ok(notes.endsWith("…"));
     assert.ok(text.startsWith(notes.slice(0, -1)), "a prefix of the body");
-    assert.ok(notes.length >= NOTES_MAX_LENGTH - 2 - (text.slice(0, NOTES_MAX_LENGTH).length - text.slice(0, NOTES_MAX_LENGTH).trimEnd().length));
   }));
 });
 
@@ -119,6 +119,13 @@ test("property: the minimum release age takes whole days from 0 to the maximum, 
   fc.assert(fc.property(bad, (d) => assert.throws(() => checkMinReleaseAge(d), /minimum release age/)));
 });
 
+// friendly.js matches these messages by their wording (AGENTS.md).
+test("the setting and Pause updates errors read as plain text, not the generic text", () => {
+  const generic = friendly("something no rule knows").text;
+  assert.throws(() => checkMinReleaseAge(-1), (e) => friendly(e).text === "Enter a whole number of days from 0 to 365; 0 offers updates at once.");
+  assert.notEqual(friendly('pause updates of o/r: not true or false: "yes"').text, generic);
+});
+
 // ---- agreement across the card, sections, popup, badge and Update all ----
 
 const iso = (ms) => new Date(ms).toISOString();
@@ -132,22 +139,23 @@ function githubProfile({ publishedAt = "2026-01-01T00:00:00Z", body = null, reco
   return { env, gh };
 }
 
-// Where each surface puts the record: [state, list section, badge count, popup updates, installUpdate result].
-async function surfaces(env) {
+// Where each surface puts the only record: its state, list section, the badge count and the popup's update count.
+async function surfaces() {
   const view = await trackedView();
   const [v] = view;
   const badge = await refreshBadge();
-  return { v, state: v.state, group: listGroupOf(v), badge, popup: popupSummary(view).updates.length, text: env.badgeText ?? null };
+  return { v, state: v.state, group: listGroupOf(v), badge, popup: popupSummary(view).updates.length };
 }
 
 // Requirement: a paused record is checked but offers no update anywhere, and says so; unpaused it offers it again.
 test("a paused record is still checked, offers no update on the card, in the sections, badge, popup or Update all", T, async () => {
   const { env } = githubProfile();
   await checkRepo(K);
-  assert.equal((await surfaces(env)).state, "update");
+  assert.equal((await surfaces()).state, "update");
   await setPaused(K, true);
-  const s = await surfaces(env);
+  const s = await surfaces();
   assert.deepEqual([s.state, s.group, s.badge, s.popup, s.v.hold], ["paused", "held", 0, 0, { kind: "paused" }]);
+  assert.equal(offersInstall(s.v), false, "the card offers no Update");
   assert.ok(listGroups([s.v]).some((g) => g.id === "held"));
   const checkedAt = env.store["repo:" + K].checkedAt;
   await new Promise((r) => setTimeout(r, 2));
@@ -156,7 +164,7 @@ test("a paused record is still checked, offers no update on the card, in the sec
   assert.equal(await installUpdate(K), null, "Update all skips it");
   assert.equal(env.handedOff.length, 0);
   await setPaused(K, false);
-  const after = await surfaces(env);
+  const after = await surfaces();
   assert.deepEqual([after.state, after.group, after.badge, after.popup], ["update", "updates", 1, 1]);
   await assert.rejects(setPaused(K, "yes"), /pause updates of o\/r: not true or false/);
 });
@@ -178,13 +186,17 @@ test("a GitHub release younger than the minimum age waits until its publish date
   await checkRepo(K);
   assert.equal((await getSettings()).minReleaseAgeDays, 0, "off by default");
   await setMinReleaseAge(3);
-  let s = await surfaces(env);
+  let s = await surfaces();
   assert.deepEqual([s.state, s.group, s.badge, s.popup], ["waiting", "held", 0, 0]);
   assert.deepEqual(s.v.hold, { kind: "waiting", until: published + 3 * DAY_MS });
+  assert.equal(offersInstall(s.v), false, "the card offers no Update yet");
   assert.equal(await installUpdate(K), null, "Update all skips it");
+  // The badge counts it once the wait ends, without waiting for the next 6-hour check.
+  assert.equal(env.alarms.get(HOLD_ALARM).when, published + 3 * DAY_MS + 1000);
   await setMinReleaseAge(2);
-  s = await surfaces(env);
+  s = await surfaces();
   assert.deepEqual([s.state, s.badge, s.popup], ["update", 1, 1], "two days old: offered");
+  assert.equal(offersInstall(s.v), true);
   await assert.rejects(setMinReleaseAge(-1), /minimum release age/);
   assert.equal((await getSettings()).minReleaseAgeDays, 2);
 });

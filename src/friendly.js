@@ -142,6 +142,10 @@ const RULES = [
   // store.js backup (before the template rule: a backup can carry a bad template)
   [/^import backup|^backup /, () =>
     "This file is not an Extainium backup, or it is damaged. Choose a file made with Export."],
+  // hold.js checkMinReleaseAge (Files & settings > Updates)
+  [/^set minimum release age: not a whole number of days from 0 to (\d+)/, (m) => `Enter a whole number of days from 0 to ${m[1]}; 0 offers updates at once.`],
+  // manager.js setPaused
+  [/^pause updates of \S+: not true or false/, () => "Pause updates could not be changed. Reload the page and try again."],
   // releases.js asset template
   [/^asset template:/, () =>
     "That file name template is not valid. Use {version} for the version and * for any text, for example uBlock0_{version}.chromium.zip."],

@@ -15,6 +15,18 @@ All notable changes to Extainium are listed here. Versions match the
   first shows which entries are new, already tracked, listed twice or not
   valid, adds the new ones as Add does (asking once for the sites they need),
   and says per entry what happened. The full backup is unchanged.
+- Added release notes to GitHub cards: when a release is offered, **What's
+  new in <tag>** opens its notes (plain text, links clickable) before you
+  update. Long notes are cut; the notes link on the card has the full text.
+- Added **Wait before offering an update** under **Files & settings** >
+  **Updates** (0 days by default): a newer version is offered only once it
+  is that many days old, counted from the GitHub release date, or from when
+  Extainium first found a store or self-hosted version. Until then the card
+  says from when; it is not counted in the badge, the popup or Update all.
+- Added **Pause updates** under a card's **More**: the extension is still
+  checked, but no update is offered until you turn it off. Paused and waiting
+  updates are listed under **Held back**. **Install a specific release**
+  still installs any release. Backups keep both settings.
 - Added update buttons to the toolbar popup: each listed update has an
   **Update** button, and with two or more updates **Update all** opens
   Extainium in a new tab and installs them there one at a time, so the list

@@ -43,9 +43,10 @@ export const cardId = (key) => `card-${key.replace(/[^a-z0-9]/gi, (c) => `_${c.c
 
 // True when the card of trackedView entry v offers Install / Update /
 // Reinstall / Install again: the lib says a downloadable build exists
-// (canInstall) and no identity change waits for confirmation. A "not-applied"
-// card keeps it: the prompt may have been cancelled.
-export const offersInstall = (v) => !!v.canInstall && v.state !== "identity-change";
+// (canInstall), no identity change waits for confirmation and the update is
+// not held back (paused, or younger than the minimum release age). A
+// "not-applied" card keeps it: the prompt may have been cancelled.
+export const offersInstall = (v) => !!v.canInstall && !["identity-change", "paused", "waiting"].includes(v.state);
 
 // Set by the storage migration when a 0.1 regex pattern had no template form:
 // a to-do on the card, not a failed check.

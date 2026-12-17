@@ -2,14 +2,14 @@ import {
   addRepo, checkAll, checkRepo, chooseAsset, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
   handOffState, importBackup, installFile, installRelease, installUpdate, installedOverview, linkInstalledToGithub, previewAdd, refreshBadge,
   removeRepo, saveBackup, setGithubToken, setPrereleases, setTemplate, takeUpdateRequest, trackInstalled, trackInstalledFile, trackedView,
-  whenQueued,
+  whenQueued, setMinReleaseAge, setPaused,
 } from "./lib/manager.js";
 import { getRepo, getSettings } from "./lib/store.js";
 import { isPackageAsset, matchAssets } from "./lib/releases.js";
 import { friendly } from "./friendly.js";
 import {
   addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, isFileInstallEvent, listGroups, lookupGate, notAppliedText,
-  offersInstall, plural, popupUpdateOrigins, updateTabToken,
+  offersInstall, plural, popupUpdateOrigins, updateTabToken, notesOf, noteSegments,
 } from "./ui-logic.js";
 import { setTheme, startTheme } from "./theme.js";
 import { pageListing } from "./lib/pages.js";
@@ -203,6 +203,8 @@ const STATE_LABEL = {
   "not-offered": "Not offered",
   "identity-change": "New extension ID",
   "not-applied": "Not applied yet",
+  paused: "Updates paused",
+  waiting: "Update waiting",
 };
 const extOf = (name) => (name.match(/\.(crx|zip)$/i) || [])[1];
 
@@ -342,6 +344,8 @@ $("pickerSection").addEventListener("click", (e) => {
 // ---- tracked list ----
 
 const openDetails = new Set();
+// Cards whose "What's new" is open; kept across renders like openDetails.
+const openNotes = new Set();
 // The list section shown ("all" or a listGroups id); kept across renders, back
 // to "all" when its section empties or showCard needs a card of another section.
 let listFilter = "all";
@@ -396,6 +400,41 @@ function pendingLine(pending, title) {
   }
   return h("p", { className: "card-status" }, notAppliedText(title, pending.version));
 }
+
+// "What's new": the release notes of the offered update (ui-logic notesOf),
+// collapsed, as plain text; http(s) URLs become links (noteSegments). The
+// notes are the author's text: never parsed or inserted as HTML.
+function whatsNew(v, title) {
+  const notes = notesOf(v);
+  if (!notes) return null;
+  const { key, latest } = v;
+  return h("details", {
+    className: "release-notes", open: openNotes.has(key),
+    ontoggle: (e) => (e.target.open ? openNotes.add(key) : openNotes.delete(key)),
+  },
+  h("summary", { "data-ctl": "whats-new", "aria-label": `What's new in ${title} ${latest.tag}` }, h("span", {}, `What's new in ${latest.tag}`), svg(CHEVRON)),
+  h("p", { className: "notes-text" }, noteSegments(notes).map((s) => (s.href
+    ? h("a", { href: s.href, target: "_blank", rel: "noopener noreferrer" }, s.text)
+    : s.text))));
+}
+
+// The card's line for Pause updates and the minimum release age (v.hold).
+function holdLine(v) {
+  const { record, latest, state } = v;
+  const version = latest && (latest.tag || latest.version);
+  if (state === "waiting") {
+    const when = new Date(v.hold.until).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+    return h("p", { className: "card-status hold" }, `Waiting: ${version} is offered from ${when}. Files & settings sets how long new versions wait.`);
+  }
+  if (state === "paused") return h("p", { className: "card-status hold" }, `Updates paused: ${version} is not offered. Turn off Pause updates under More to update.`);
+  if (record.paused) return h("p", { className: "card-status hold" }, "Updates paused: a new version will not be offered. Turn it off under More.");
+  return null;
+}
+
+// Pause updates (under More): the record is still checked, its updates are not offered.
+const pauseSwitch = (key, record) => h("label", { className: "switch" },
+  h("input", { type: "checkbox", "data-ctl": "pause", checked: !!record.paused, onchange: (e) => act(null, () => setPaused(key, e.target.checked), { card: key }) }),
+  h("span", {}, "Pause updates"));
 
 // An error with its raw message as a small secondary line.
 const errorLine = (className, { text, detail }) =>
@@ -472,6 +511,7 @@ function card(v) {
     ? h("details", detailsProps, summary,
         h("div", { className: "more" },
           h("div", { className: "card-actions" }, checkButton),
+          pauseSwitch(key, record),
           h("dl", { className: "facts" },
             h("dt", {}, "Source"), h("dd", {}, v.sourceLabel),
             h("dt", {}, "Extension ID"), h("dd", {}, record.extensionId || record.id || "unknown"),
@@ -502,6 +542,7 @@ function card(v) {
       h("label", { className: "switch" },
         h("input", { type: "checkbox", "data-ctl": "pre", checked: record.includePrereleases, onchange: (e) => act(null, () => setPrereleases(key, e.target.checked), { card: key }) }),
         h("span", {}, "Include pre-releases")),
+      pauseSwitch(key, record),
       identity ? null : olderReleases(key, record, title),
       h("dl", { className: "facts" },
         h("dt", {}, "Extension ID"), h("dd", {}, record.extensionId || "unknown"),
@@ -524,6 +565,8 @@ function card(v) {
     h("dl", { className: "versions" },
       h("div", { className: "installed" }, h("dt", {}, "Installed"), installed),
       h("div", { className: "latest" }, h("dt", {}, "Latest"), latestDd)),
+    holdLine(v),
+    whatsNew(v, title),
     state === "ambiguous"
       ? h("div", { className: "candidates" }, h("p", { className: "meta" }, "Several assets match. Pick the one to install:"),
           latest.candidates.map((a) => h("button", { className: "asset", "data-ctl": `asset-${a.name}`, onclick: (e) => act(e.currentTarget, () => chooseAsset(key, a.name, latest.tag), { card: key }) },
@@ -888,6 +931,8 @@ function render() {
 }
 
 let rateTimer = 0;
+// Re-renders when the soonest minimum-release-age wait ends, so that card turns into an update.
+let holdTimer = 0;
 
 // "Sign a .zip with the key of": a new key, a tracked repo's key, or the key of an
 // extension installed from a file without a repo. The choice survives re-renders
@@ -976,6 +1021,9 @@ async function renderNow() {
       ? `GitHub API: ${rateLimit.remaining}/${rateLimit.limit} requests left, resets ${resetAt}.`
       : `GitHub API: the limit reset at ${resetAt}; ${rateLimit.limit} requests per hour are available again.`;
   if (rateLimit && rateLimit.reset > Date.now()) rateTimer = setTimeout(render, Math.min(rateLimit.reset - Date.now() + 1000, 2 ** 31 - 1));
+  clearTimeout(holdTimer);
+  const holdEnds = view.filter((v) => v.state === "waiting").map((v) => v.hold.until);
+  if (holdEnds.length) holdTimer = setTimeout(render, Math.min(Math.min(...holdEnds) - Date.now() + 1000, 2 ** 31 - 1));
   await renderInstalledNow();
   await renderPicker();
 }
@@ -1287,7 +1335,18 @@ $("fileTrackForm").addEventListener("submit", (e) => {
   }, "trackStatus");
 });
 
-getSettings().then((s) => ($("token").value = s.githubToken));
+getSettings().then((s) => {
+  $("token").value = s.githubToken;
+  $("minAge").value = String(s.minReleaseAgeDays);
+});
+$("minAgeForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  act(e.submitter, async () => {
+    const days = $("minAge").valueAsNumber;
+    await setMinReleaseAge(days);
+    return days ? `Saved. An update is offered once it is ${plural(days, "day", "days")} old.` : "Saved. Updates are offered at once.";
+  }, "minAgeStatus");
+});
 
 startTheme({ observe: true }).then((theme) => ($("theme").value = theme));
 $("theme").addEventListener("change", (e) => act(null, () => setTheme(e.target.value), "themeStatus"));

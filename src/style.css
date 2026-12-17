@@ -88,7 +88,7 @@ svg { inline-size: 20px; block-size: 20px; fill: none; stroke: currentColor; str
 .label { display: block; font-size: var(--fs-sm); font-weight: 600; margin-block-end: 4px; }
 
 /* ---- controls ---- */
-input[type="text"], input[type="password"], select {
+input[type="text"], input[type="password"], input[type="number"], select {
   font: inherit;
   font-size: var(--fs-base);
   min-inline-size: 0;
@@ -109,6 +109,8 @@ input[type="file"]::file-selector-button {
 
 .field { display: flex; gap: 8px; min-inline-size: 0; }
 .field > input { flex: 1; }
+/* Minimum release age: a short number, so the field does not stretch. */
+.field > #minAge { flex: 0 1 8rem; font-variant-numeric: tabular-nums; }
 
 button {
   font: inherit;
@@ -362,6 +364,13 @@ body.checking .appbar::after { opacity: 1; animation: indeterminate 1.4s linear 
 @media (hover: hover) and (pointer: fine) { .card summary:hover { color: var(--fg); background: var(--surface-2); } }
 .card summary:active { background: var(--surface-2); }
 .more { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 4px 16px 16px; }
+/* "What's new": the offered release's notes, collapsed, as plain text in a version-tile surface. */
+.card details.release-notes { border: 0; margin: 0; background: var(--bg); border-radius: var(--r-md); }
+.card details.release-notes summary { padding: 8px 12px; border-radius: var(--r-md); }
+.notes-text {
+  white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-sm);
+  padding: 0 12px 12px; max-block-size: 20rem; overflow-y: auto;
+}
 .more .group-label { font-size: var(--fs-sm); font-weight: 600; margin-block-end: 4px; display: block; }
 .more .field > select { flex: 1; }
 .switch { display: flex; align-items: center; gap: 12px; min-block-size: var(--tap); cursor: pointer; }

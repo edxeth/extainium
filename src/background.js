@@ -3,7 +3,7 @@ import {
   fromOwnPage, handlePageMessage, notifyPageButton, notifyPageButtons, queueButton, syncPageButton,
 } from "./page-button.js";
 import {
-  SWEEP_ALARM, checkAll, confirmOwnInstall, handleExtensionInstalled, reconcileInstalls, refreshBadge, releaseUnusedOrigins,
+  HOLD_ALARM, SWEEP_ALARM, checkAll, confirmOwnInstall, handleExtensionInstalled, reconcileInstalls, refreshBadge, releaseUnusedOrigins,
   sweepDownloads, trackSelf,
 } from "./lib/manager.js";
 
@@ -46,6 +46,8 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   // are kept in lastCheck and on each record, where the UI shows them.
   if (alarm.name === ALARM) sweep().then(() => reconcile()).then(checkAll);
   else if (alarm.name === SWEEP_ALARM) sweep().then(() => reconcile());
+  // A minimum-release-age wait ended: that update counts in the badge now.
+  else if (alarm.name === HOLD_ALARM) step("refresh badge", refreshBadge)();
 });
 
 // The popup closes while a check runs, so it asks the service worker.

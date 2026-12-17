@@ -105,6 +105,19 @@
         </div>
       </section>
 
+      <section class="group" aria-labelledby="minAgeHeading">
+        <h2 id="minAgeHeading">Updates</h2>
+        <form id="minAgeForm">
+          <label for="minAge" class="label">Wait before offering an update (days)</label>
+          <div class="field">
+            <input type="number" id="minAge" min="0" max="365" step="1" inputmode="numeric" required aria-describedby="minAgeHint">
+            <button class="btn">Save</button>
+          </div>
+          <p id="minAgeStatus" class="inline-status"></p>
+        </form>
+        <p id="minAgeHint" class="hint">An update younger than this is not offered yet: no badge, no popup row, not in Update all. GitHub releases count from their release date, store and self-hosted versions from when Extainium first found them. 0 offers updates at once. Install a specific release still works.</p>
+      </section>
+
       <section class="group" aria-labelledby="tokenHeading">
         <h2 id="tokenHeading">GitHub token</h2>
         <form id="tokenForm">

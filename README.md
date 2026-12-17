@@ -57,7 +57,8 @@ stays dismissed across updates.
   something already tracked shows its card instead.
 - **Finding things in the list:** the Extensions list has sections in this
   order: Updates, New (not installed yet), Needs attention (errors, items the
-  store does not offer, a new extension ID) and Up to date. The chips above
+  store does not offer, a new extension ID), Held back (paused or waiting
+  updates) and Up to date. The chips above
   it show one section at a time.
 - **Updates:** a check runs every 6 hours and on demand (**Check all**); the
   toolbar badge counts available updates. Tap **Update** on a card, or on a
@@ -70,6 +71,20 @@ stays dismissed across updates.
   card.
 - **Pre-releases:** off by default; turn on **Include pre-releases** per repo under
   **More**. **Install a specific release** there installs any listed release.
+- **Release notes:** when a GitHub release is offered, its card shows **What's
+  new in <tag>** with the release's notes as plain text (links open on
+  GitHub). Extainium keeps at most 2000 characters of one release's notes per
+  repo; the **notes** link shows the rest. Store and self-hosted extensions
+  have no notes.
+- **Holding updates back:** **Files & settings** > **Updates** > **Wait before
+  offering an update** (0 days, off, by default) offers a new version only
+  once it is that many days old: a GitHub release from its release date, a
+  store or self-hosted version from when Extainium first found it. **Pause
+  updates** under a card's **More** stops offering that extension's updates;
+  it is still checked. A held update sits under **Held back**, its card says
+  why (and when a waiting one is offered), and it counts nowhere as an
+  update: not in the badge, the popup or **Update all**. **Install a specific
+  release** still installs any release.
 - **Chrome Web Store and self-hosted extensions:** paste a Chrome Web Store link
   (or a 32-letter extension ID) into the same field (the preview shows the
   installed and the latest version before anything is tracked), or track an installed
