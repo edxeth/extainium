@@ -158,16 +158,21 @@ const record = fc.record({
   extensionId: fc.option(id, { nil: null }),
   installed,
   addedAt: fc.integer({ min: 0, max: 2 ** 45 }),
+  paused: fc.boolean(),
 });
 const lowerKey = (r) => `${r.owner}/${r.repo}`.toLowerCase();
 const records = fc.uniqueArray(record, { maxLength: 5, selector: lowerKey });
 // Version 4: CWS and update-URL records (keys "cws:<id>", "url:<id>").
 const httpsUrl = fc.tuple(fc.constantFrom("cdn.jsdelivr.net", "gitflic.ru", "github.com"), fc.stringMatching(/^[A-Za-z0-9._~-]{0,12}$/), fc.option(fc.stringMatching(/^[a-z]=[0-9]{1,3}$/), { nil: null }))
   .map(([host, path, query]) => `https://${host}/${path}/update.xml${query ? "?" + query : ""}`);
+// Optional in version 4: Pause updates and when the latest version was first seen.
+const latestSeen = fc.option(fc.record({ version: fc.string({ maxLength: 64 }), at: fc.integer({ min: 0, max: 2 ** 45 }) }), { nil: null });
 const sourceRecord = fc.oneof(
-  fc.record({ source: fc.constant("cws"), id, name: fc.option(fc.string({ maxLength: 30 }), { nil: null }), installed, addedAt: fc.integer({ min: 0, max: 2 ** 45 }) }),
-  fc.record({ source: fc.constant("updateUrl"), id, updateUrl: httpsUrl, name: fc.option(fc.string({ maxLength: 30 }), { nil: null }), installed, addedAt: fc.integer({ min: 0, max: 2 ** 45 }) }),
+  fc.record({ source: fc.constant("cws"), id, name: fc.option(fc.string({ maxLength: 30 }), { nil: null }), installed, addedAt: fc.integer({ min: 0, max: 2 ** 45 }), paused: fc.boolean(), latestSeen }),
+  fc.record({ source: fc.constant("updateUrl"), id, updateUrl: httpsUrl, name: fc.option(fc.string({ maxLength: 30 }), { nil: null }), installed, addedAt: fc.integer({ min: 0, max: 2 ** 45 }), paused: fc.boolean(), latestSeen }),
 );
+// Optional in version 4: the minimum release age.
+const settings = fc.option(fc.record({ minReleaseAgeDays: fc.integer({ min: 0, max: 365 }) }).map((s) => ({ ...s })), { nil: null });
 const sourceRecords = fc.uniqueArray(sourceRecord, { maxLength: 4, selector: (r) => `${r.source}:${r.id}` });
 // Keys for some tracked repos and for some repos that are no longer tracked (retained).
 const backupInput = fc.tuple(records, fc.array(fc.tuple(name, name), { maxLength: 2 }), fc.array(fc.nat(), { maxLength: 10 }), fc.array(fc.nat(), { maxLength: 3 }))
@@ -181,15 +186,16 @@ const backupInput = fc.tuple(records, fc.array(fc.tuple(name, name), { maxLength
 // Item 5: version 3 adds the file keys; version 4 (sources contract) the CWS and update-URL records.
 test("property: a generated valid backup round-trips through export and parse", async () => {
   await fc.assert(
-    fc.asyncProperty(backupInput, sourceRecords, async ({ recs, keys, fileKeys }, srcs) => {
-      const exported = makeBackup([...recs, ...srcs], keys, new Date(0), fileKeys);
+    fc.asyncProperty(backupInput, sourceRecords, settings, async ({ recs, keys, fileKeys }, srcs, set) => {
+      const exported = makeBackup([...recs, ...srcs], keys, new Date(0), fileKeys, set);
       assert.equal(exported.version, 4);
       assert.equal(exported.sources.length, srcs.length);
       const parsed = await parseBackup(JSON.stringify(exported));
       assert.deepEqual(parsed.keys, keys);
       assert.deepEqual(parsed.fileKeys, fileKeys);
       assert.deepEqual(parsed.warnings, []);
-      assert.deepEqual(makeBackup(parsed.repos, parsed.keys, new Date(0), parsed.fileKeys), exported);
+      assert.deepEqual(parsed.settings, set);
+      assert.deepEqual(makeBackup(parsed.repos, parsed.keys, new Date(0), parsed.fileKeys, parsed.settings), exported);
     }),
     { numRuns: 150 }
   );
@@ -239,6 +245,7 @@ const BAD = {
   installed: ["yes", 3, [], { tag: 1, digest: null, version: "1" }, { tag: null, digest: "md5:00", version: "1" }, { tag: null, digest: null, version: 1 }, { tag: null, digest: null, version: "x".repeat(65) }],
   addedAt: ["1", null, {}],
   template: ["", 5, "a/b.zip", "ext-{ver}.zip", "x".repeat(201), "a\u0001b"],
+  paused: ["true", 1, null],
 };
 const BAD_V1 = { pattern: [5, {}, true], keyPkcs8: [false, 5, "bm90IGEga2V5", "not base64!"] };
 const BAD_KEYS = [["Bad Name", null], ["o/r/x", null], [null, "bm90IGEga2V5"], [null, "%%%"], [null, 5]];
@@ -269,8 +276,20 @@ test("property: a generated backup with one invalid field is rejected with an er
     else exported.fileKeys[bad[0] ?? idOfPkcs8(KEY_POOL[0])] = bad[1] ?? KEY_POOL[0];
     return { text: JSON.stringify(exported), field: "fileKeys" };
   });
+  const BAD_SETTINGS = [null, 5, [], {}, { minReleaseAgeDays: -1 }, { minReleaseAgeDays: 1.5 }, { minReleaseAgeDays: "7" }, { minReleaseAgeDays: 366 }];
+  const settingsCase = fc.tuple(backupInput, fc.constantFrom(...BAD_SETTINGS)).map(([{ recs, keys, fileKeys }, bad]) => {
+    const exported = { ...makeBackup(recs, keys, new Date(0), fileKeys), settings: bad };
+    return { text: JSON.stringify(exported), field: "settings" };
+  });
+  const BAD_SEEN = [null, "1.0", { version: 1, at: 0 }, { version: "1", at: "0" }, { version: "x".repeat(65), at: 0 }];
+  const sourceCase = fc.tuple(backupInput, fc.constantFrom(...BAD_SEEN.map((v) => ["latestSeen", v]), ["paused", "yes"], ["paused", null]))
+    .map(([{ recs, keys, fileKeys }, [field, bad]]) => {
+      const exported = makeBackup([...recs, { source: "cws", id: "a".repeat(32), name: null, installed: null, addedAt: 1 }], keys, new Date(0), fileKeys);
+      exported.sources[0][field] = bad;
+      return { text: JSON.stringify(exported), field };
+    });
   await fc.assert(
-    fc.asyncProperty(fc.oneof(v2Case, v1Case, keyCase, fileKeyCase), async ({ text, field }) => {
+    fc.asyncProperty(fc.oneof(v2Case, v1Case, keyCase, fileKeyCase, settingsCase, sourceCase), async ({ text, field }) => {
       await assert.rejects(parseBackup(text), (e) => {
         assert.match(e.message, /^import backup: /);
         assert.ok(e.message.includes(field), `${e.message} names ${field}`);

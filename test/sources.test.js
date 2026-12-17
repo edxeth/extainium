@@ -641,10 +641,13 @@ test("a backup carries CWS and update-URL records and restores them; an existing
   const backup = JSON.parse(text);
   assert.equal(backup.version, 4);
   assert.deepEqual(backup.repos, []);
-  assert.deepEqual(backup.sources.map(({ addedAt, ...s }) => s), [
+  assert.deepEqual(backup.sources.map(({ addedAt, latestSeen, ...s }) => s), [
     { source: "cws", id: JUST_BLACK, name: null, installed: null },
     { source: "updateUrl", id: UBO, updateUrl: UBO_UPDATE_URL, name: "uBlock Origin", installed: null },
   ]);
+  // When each version was first seen (the minimum release age counts from it) goes along.
+  assert.deepEqual(backup.sources.map((s) => s.latestSeen.version), ["3", "1.77.0"]);
+  assert.deepEqual(backup.settings, { minReleaseAgeDays: 0 });
   const fresh = profile({ extensions: [uboExt()] });
   fresh.granted.add("https://cdn.jsdelivr.net/*");
   fakeGithub([]);
@@ -654,6 +657,7 @@ test("a backup carries CWS and update-URL records and restores them; an existing
   assert.deepEqual(errors, []);
   const views = await trackedView();
   assert.deepEqual(views.map((v) => [v.key, v.state]), [[JB_KEY, "not-installed"], [`url:${UBO}`, "update"]]);
+  assert.deepEqual(views.map((v) => v.record.latestSeen), backup.sources.map((s) => s.latestSeen), "the import's check keeps the first-seen times");
   fresh.store[`repo:${JB_KEY}`] = { ...fresh.store[`repo:${JB_KEY}`], name: "Kept" };
   await importBackup(text);
   assert.equal(fresh.store[`repo:${JB_KEY}`].name, "Kept");

@@ -280,7 +280,29 @@ export function isPackageAsset(name) {
   return /\.(crx|zip)$/i.test(name);
 }
 
+// The longest release notes kept (releaseNotes), in UTF-16 code units: one
+// release's notes per record are stored (record.latestNotes), so storage stays bounded.
+export const NOTES_MAX_LENGTH = 2000;
+
+// The notes Extainium keeps of a GitHub release body (the author's Markdown,
+// shown as plain text): line breaks as "\n", HTML comments removed (GitHub's
+// generated notes start with one; one left open runs to the end), trimmed,
+// and cut to at most NOTES_MAX_LENGTH code units, ending in "…" when cut and
+// never inside a surrogate pair. null when the body is not text or nothing is left.
+export function releaseNotes(body) {
+  if (typeof body !== "string") return null;
+  const text = body.replace(/\r\n?/g, "\n").replace(/<!--[\s\S]*?(?:-->|$)/g, "").trim();
+  if (!text) return null;
+  if (text.length <= NOTES_MAX_LENGTH) return text;
+  let end = NOTES_MAX_LENGTH - 1; // room for "…"
+  const last = text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end--;
+  return text.slice(0, end).trimEnd() + "…";
+}
+
 // Reduces the GitHub "list releases" response to what we store; drops drafts.
+// notes: releaseNotes of the body; checkRepoNow keeps only the selected
+// release's notes (record.latestNotes) and stores the releases without them.
 export function simplifyReleases(apiReleases) {
   return apiReleases
     .filter((r) => !r.draft)
@@ -291,6 +313,7 @@ export function simplifyReleases(apiReleases) {
       publishedAt: r.published_at,
       updatedAt: r.updated_at,
       htmlUrl: r.html_url,
+      notes: releaseNotes(r.body),
       assets: r.assets.map((a) => ({
         name: a.name,
         url: a.browser_download_url,

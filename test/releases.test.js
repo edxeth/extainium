@@ -92,7 +92,7 @@ test("simplifyReleases drops drafts and keeps asset digests and the updated time
       assets: [{ name: "a.zip", browser_download_url: "u", size: 3, digest: "sha256:ab" }] },
   ];
   assert.deepEqual(simplifyReleases(api), [
-    { tag: "v1", name: "One", prerelease: true, publishedAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-02T00:00:00Z", htmlUrl: "h1", assets: [{ name: "a.zip", url: "u", size: 3, digest: "sha256:ab" }] },
+    { tag: "v1", name: "One", prerelease: true, publishedAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-02T00:00:00Z", htmlUrl: "h1", notes: null, assets: [{ name: "a.zip", url: "u", size: 3, digest: "sha256:ab" }] },
   ]);
 });
 

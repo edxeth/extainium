@@ -19,7 +19,7 @@
 //                      without a repo; written once, moved to "key:" when tracked
 //   "install:<token>"  a CRX handed to the browser, until its install is
 //                      confirmed and its downloaded copy deleted (manager.js)
-//   "settings"         { githubToken, theme, observedScheme }
+//   "settings"         { githubToken, theme, observedScheme, minReleaseAgeDays }
 //   "schema"           storage format version (SCHEMA)
 // Every read-modify-write runs inside withStateLock, a Web Lock shared by the
 // service worker and the extension pages, so no write is based on a stale read.
@@ -28,6 +28,7 @@
 
 import { base64Decode, extensionIdFromSpki, importSigningKey } from "./crx.js";
 import { deriveTemplate, parseRepo, validateTemplate, VERSION_TOKEN } from "./releases.js";
+import { checkMinReleaseAge } from "./hold.js";
 
 export const REPO_PREFIX = "repo:";
 export const KEY_PREFIX = "key:";
@@ -76,7 +77,10 @@ export async function withOpLock(fn, onWait = null) {
 // Record: { owner, repo, template, includePrereleases, extensionId,
 //   installed: { tag, digest, version } | null  (confirmed by management.onInstalled),
 //   identityChange: { from, to, tag, asset } | null  (relink waiting for confirmation),
-//   releases, pages, feed, checkedCriteria, fullCheckAt, checkedAt, error, addedAt }
+//   releases, pages, feed, checkedCriteria, fullCheckAt, checkedAt, error, addedAt,
+//   latestNotes: { tag, text } | null  (releaseNotes of the release latestFor
+//     selected at the last full check; absent in older records),
+//   paused: true | false  (Pause updates: no update is offered; absent = false) }
 // releases and pages are the release cache of the last full check (API, at
 // fullCheckAt); feed ({ entries: [[id, updated], ...] }: every releases.atom
 // entry it saw, or null; records of older versions hold { newest } and get a
@@ -114,7 +118,10 @@ export function newRecord(owner, repo) {
 //   redirectOrigins: [origin pattern]  (the origins the last fetch's redirect
 //     lacked a host permission for, [] after a fetch that answered; absent in
 //     older records; not in backups),
-//   identityChange: null, checkedAt, error, addedAt }
+//   identityChange: null, checkedAt, error, addedAt,
+//   latestSeen: { version, at } | null  (when a check first found latest's
+//     version; the minimum release age counts from at; absent in older records),
+//   paused: true | false  (as for GitHub records; absent = false) }
 export function newSourceRecord(source, id, { updateUrl = null, name = null, installed = null, addedAt = Date.now() } = {}) {
   return {
     source,
@@ -249,13 +256,15 @@ export function patchRepo(key, patch) {
   return updateRepo(key, (r) => ({ ...r, ...patch }));
 }
 
+// minReleaseAgeDays: an update younger than this many days is not offered
+// yet (hold.js; 0 = off).
 // theme: "system" | "light" | "dark", the colour scheme the UI uses.
 // observedScheme: "light" | "dark" | null, what prefers-color-scheme reported
 // in the options page (a tab); the popup, whose own report can differ, uses it
 // while theme is "system".
 export async function getSettings() {
   const { settings } = await chrome.storage.local.get("settings");
-  return { githubToken: "", theme: "system", observedScheme: null, ...settings };
+  return { githubToken: "", theme: "system", observedScheme: null, minReleaseAgeDays: 0, ...settings };
 }
 
 export function setSettings(patch) {
@@ -396,7 +405,11 @@ export function migrateStorage() {
 // retained ones included, and the file keys ({ "<extension ID>": pkcs8 }).
 // Version 4 adds sources: the CWS and update-URL records
 // [{ source, id, updateUrl (updateUrl only), name, installed, addedAt }].
-export function makeBackup(records, keys, now = new Date(), fileKeys = {}) {
+// Optional in version 4 (older versions ignore them): paused: true on a
+// paused record (repos and sources), latestSeen { version, at } on a source
+// record, and settings { minReleaseAgeDays } when settings is given.
+export function makeBackup(records, keys, now = new Date(), fileKeys = {}, settings = null) {
+  const paused = (r) => (r.paused ? { paused: true } : {});
   return {
     format: BACKUP_FORMAT,
     version: BACKUP_VERSION,
@@ -409,6 +422,7 @@ export function makeBackup(records, keys, now = new Date(), fileKeys = {}) {
       extensionId: r.extensionId,
       installed: r.installed,
       addedAt: r.addedAt,
+      ...paused(r),
     })),
     sources: records.filter((r) => sourceOf(r) !== "github").map((r) => ({
       source: r.source,
@@ -417,9 +431,12 @@ export function makeBackup(records, keys, now = new Date(), fileKeys = {}) {
       name: r.name,
       installed: r.installed,
       addedAt: r.addedAt,
+      ...paused(r),
+      ...(r.latestSeen ? { latestSeen: { version: r.latestSeen.version, at: r.latestSeen.at } } : {}),
     })),
     keys,
     fileKeys,
+    ...(settings ? { settings: { minReleaseAgeDays: settings.minReleaseAgeDays } } : {}),
   };
 }
 
@@ -445,6 +462,21 @@ function checkInstalled(where, inst) {
     && typeof inst.version === "string" && inst.version.length <= 64;
   if (!ok) throw new Error(`${where}: installed is not null or { tag, digest, version }: ${show(inst)}`);
   return { tag: inst.tag, digest: inst.digest, version: inst.version };
+}
+
+// { paused: true } for a backup record with paused true, {} for false or none. Throws naming where.
+function checkPaused(where, paused) {
+  if (paused !== undefined && typeof paused !== "boolean") throw new Error(`${where}: paused is not true/false: ${show(paused)}`);
+  return paused ? { paused: true } : {};
+}
+
+// latestSeen of a backup source record: absent, or { version, at }. Throws naming where.
+function checkLatestSeen(where, seen) {
+  if (seen === undefined) return {};
+  const ok = seen && typeof seen === "object" && !Array.isArray(seen)
+    && typeof seen.version === "string" && seen.version.length <= 64 && Number.isFinite(seen.at);
+  if (!ok) throw new Error(`${where}: latestSeen is not { version, at }: ${show(seen)}`);
+  return { latestSeen: { version: seen.version, at: seen.at } };
 }
 
 // The CWS and update-URL records of a version 4 backup, as records.
@@ -474,15 +506,20 @@ function parseSources(list, seen) {
       throw new Error(`${where}: name is not null or a text of at most 200 characters: ${show(s.name)}`);
     }
     if (s.addedAt !== undefined && !Number.isFinite(s.addedAt)) throw new Error(`${where}: addedAt is not a number: ${show(s.addedAt)}`);
-    return newSourceRecord(s.source, s.id, {
-      updateUrl, name: s.name ?? null, installed: checkInstalled(where, s.installed), addedAt: s.addedAt ?? Date.now(),
-    });
+    return {
+      ...newSourceRecord(s.source, s.id, {
+        updateUrl, name: s.name ?? null, installed: checkInstalled(where, s.installed), addedAt: s.addedAt ?? Date.now(),
+      }),
+      ...checkPaused(where, s.paused),
+      ...checkLatestSeen(where, s.latestSeen),
+    };
   });
 }
 
 // Validates a backup (format 1, 2, 3 or 4) against the full schema and returns
 // { repos: [records without caches, GitHub and (version 4) the other sources],
-//   keys: { "owner/name": pkcs8 }, fileKeys: { "<extension ID>": pkcs8 }, warnings: [] }.
+//   keys: { "owner/name": pkcs8 }, fileKeys: { "<extension ID>": pkcs8 }, warnings: [],
+//   settings: { minReleaseAgeDays } or null when the backup has none }.
 // Version 3 adds fileKeys; each must derive the ID it is filed under.
 // Version 4 adds sources (makeBackup).
 // Throws "import backup: ..." naming the entry, field and value on the first problem.
@@ -538,6 +575,7 @@ export async function parseBackup(text) {
       throw new Error(`${where}: extensionId is not null or 32 letters a-p: ${show(r.extensionId)}`);
     }
     const installed = checkInstalled(where, r.installed);
+    const paused = checkPaused(where, r.paused);
     if (r.addedAt !== undefined && !Number.isFinite(r.addedAt)) throw new Error(`${where}: addedAt is not a number: ${show(r.addedAt)}`);
     let template;
     if (data.version >= 2) {
@@ -566,11 +604,21 @@ export async function parseBackup(text) {
       extensionId: r.extensionId,
       installed,
       addedAt: r.addedAt ?? Date.now(),
+      ...paused,
     });
   }
   if (data.version >= 4) repos.push(...parseSources(data.sources, seen));
   // A key need not derive the repo's extension ID: a retained zip key stays
   // after an explicit switch to the author's CRX. A pairing that does not fit
   // the installed extension ends in an identity change at the next link.
-  return { repos, keys, fileKeys, warnings };
+  let settings = null;
+  if (data.settings !== undefined) {
+    if (!data.settings || typeof data.settings !== "object" || Array.isArray(data.settings)) throw new Error(`import backup: settings is not an object: ${show(data.settings)}`);
+    try {
+      settings = { minReleaseAgeDays: checkMinReleaseAge(data.settings.minReleaseAgeDays) };
+    } catch (e) {
+      throw new Error(`import backup: settings.minReleaseAgeDays: ${e.message}`);
+    }
+  }
+  return { repos, keys, fileKeys, warnings, settings };
 }

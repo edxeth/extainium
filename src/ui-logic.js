@@ -93,6 +93,7 @@ export const LIST_GROUPS = [
   ["updates", "Updates"],
   ["new", "New"],
   ["attention", "Needs attention"],
+  ["held", "Held back"],
   ["current", "Up to date"],
 ];
 
@@ -101,9 +102,11 @@ export const LIST_GROUPS = [
 // first install), "attention" (an identity change, a server that offers no
 // build, versions that do not compare, an asset to choose again for an
 // installed extension, or a failed check of an entry that would otherwise be
-// up to date) or "current".
+// up to date), "held" (an update held back: paused, or younger than the
+// minimum release age) or "current".
 export function listGroupOf(v) {
   if (v.state === "update" || v.state === "not-applied") return "updates";
+  if (v.state === "paused" || v.state === "waiting") return "held";
   if (v.state === "not-installed") return "new";
   if (v.state === "no-asset" || v.state === "ambiguous") return v.ext ? "attention" : "new";
   if (v.state === "identity-change" || v.state === "not-offered" || v.state === "unknown") return "attention";
@@ -138,6 +141,39 @@ export function popupSummary(view) {
           ? `${plural(notApplied.length, "update", "updates")} not applied yet`
           : "All up to date";
   return { state, updates, attention, notApplied, headline };
+}
+
+// The release notes the card of trackedView entry v shows under "What's
+// new": v.notes (a GitHub record's latest release) while that release is an
+// update, held or not, or a hand-off not applied yet; else null.
+export const notesOf = (v) => (v.notes && ["update", "paused", "waiting", "not-applied"].includes(v.state) ? v.notes : null);
+
+// Release notes text as segments to render, in order: { text } as plain text
+// or { text, href } as a link, where href === text is an http(s) URL that
+// parses; the texts joined give the input back. A URL ends before white
+// space, < > " ' ` ( ) [ ] { } and drops trailing . , ; : ! ? * _ ~ so
+// Markdown such as [label](url) and "see url." link the URL alone. Callers
+// render text as text nodes, never as HTML.
+const NOTE_URL = /https?:\/\/[^\s<>"'`()[\]{}]+/g;
+export function noteSegments(text) {
+  const out = [];
+  let at = 0;
+  for (const m of text.matchAll(NOTE_URL)) {
+    const url = m[0].replace(/[.,;:!?*_~]+$/, "");
+    let ok = false;
+    try {
+      const u = new URL(url);
+      ok = (u.protocol === "https:" || u.protocol === "http:") && !!u.hostname;
+    } catch {
+      ok = false;
+    }
+    if (!ok) continue;
+    if (m.index > at) out.push({ text: text.slice(at, m.index) });
+    out.push({ text: url, href: url });
+    at = m.index + url.length;
+  }
+  if (at < text.length) out.push({ text: text.slice(at) });
+  return out;
 }
 
 // The host permissions (origin patterns) the Extensions tab that runs the

@@ -279,6 +279,8 @@ export function fakeGithub(releases, { pageSize = 30, owner = "o", repo = "r", f
     // GitHub's feed shows a release's updated_at as the entry's <updated> (as atomFeed does).
     updated_at: r.updatedAt || r.publishedAt || "2026-01-01T00:00:00Z",
     html_url: `https://github.com/${owner}/${repo}/releases/tag/${r.tag}`,
+    // The release notes as written (Markdown), null when there are none.
+    body: r.body ?? null,
     assets: r.assets.map((a) => ({ name: a.name, browser_download_url: assetUrl(r.tag, a.name), size: a.bytes ? a.bytes.length : 0, digest: a.digest || null })),
   });
   globalThis.fetch = async (input, init = {}) => {

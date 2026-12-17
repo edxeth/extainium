@@ -33,6 +33,7 @@ import {
 import { installCrx } from "./install.js";
 import { PAGE_STORE_ORIGINS } from "./pages.js";
 import { fetchFrom, missingOriginsOf } from "./net.js";
+import { checkMinReleaseAge, updateHold } from "./hold.js";
 import { checkListEntry, makeShareList, parseShareList, planShareList } from "./sharelist.js";
 
 // Migrates stored state once per context before the first operation.
@@ -153,12 +154,19 @@ const sourceLabelOf = (record) => {
 // and update URL: latest has a codebase and the server offers a build; false
 // after a self-hosted "noupdate", whose latest has codebase null). It says
 // nothing about an identity change (state) or missing permissions.
+// hold: null, or why an update is held back (hold.js updateHold): then state
+// is "paused" (record.paused) or "waiting" ({ kind: "waiting", until }: younger
+// than the minimum release age) instead of "update"; a held update counts
+// nowhere as an update (badge, popup, Update all, the Updates section).
+// notes: the release notes (releaseNotes text) of a GitHub record's latest
+// release, from record.latestNotes when it is of that release, else null.
 // The array also carries installBlocked: environment()'s installBlocked.
 export async function trackedView() {
   await ready();
-  const [records, exts, keys, installs, { installBlocked = null }] = await Promise.all([
-    listRepos(), installedExtensions(), listSigningKeys(), listInstalls(), chrome.storage.local.get("installBlocked"),
+  const [records, exts, keys, installs, { installBlocked = null }, { minReleaseAgeDays }] = await Promise.all([
+    listRepos(), installedExtensions(), listSigningKeys(), listInstalls(), chrome.storage.local.get("installBlocked"), getSettings(),
   ]);
+  const now = Date.now();
   const views = await Promise.all(records.map(async (record) => {
     const key = repoKey(record);
     const source = sourceOf(record);
@@ -175,8 +183,13 @@ export async function trackedView() {
       ? { version: pending.version, tag: pending.installed && pending.installed.tag, promptAt: pending.downloadDone ? promptTime(pending) : null }
       : null;
     if ((state === "update" || state === "not-installed") && open.some((i) => i.downloadDone && isLatestBuild(i.installed, latest, github))) state = "not-applied";
+    const hold = state === "update"
+      ? updateHold({ paused: !!record.paused, since: holdSince(record, latest, github), minAgeDays: minReleaseAgeDays, now })
+      : null;
+    if (hold) state = hold.kind;
     return {
-      key, record, latest, ext, state,
+      key, record, latest, ext, state, hold,
+      notes: github && latest && record.latestNotes && record.latestNotes.tag === latest.tag ? record.latestNotes.text : null,
       hasKey: key in keys,
       pendingInstall,
       source,
@@ -191,6 +204,15 @@ export async function trackedView() {
   }));
   views.installBlocked = installBlocked;
   return views;
+}
+
+// When the minimum release age of latest starts (ms), or null when not known:
+// a GitHub release's publish date; for the other sources when a check first
+// found that version (record.latestSeen).
+function holdSince(record, latest, github) {
+  if (github) return Date.parse(latest.release.publishedAt);
+  const seen = record.latestSeen;
+  return seen && sameVersion(seen.version, latest.version) ? seen.at : null;
 }
 
 // ---- Browser environment ----
@@ -350,8 +372,13 @@ function hasEligible(record, releases) {
 // The page cache of the last check as fetchReleases expects it. A cache from
 // before releases carried updatedAt is not reused, so the next full check
 // stores it and the feed can stand in for the API again.
+// Nor is a cache without the notes of the release the record selects
+// (record.latestNotes: older records, a selection that moved to a cached
+// page), so the release bodies are read again once.
 function cachedPages(record) {
   if (!record.pages || !record.releases || record.releases.some((r) => !r.updatedAt)) return null;
+  const latest = latestFor(record);
+  if (latest && !(record.latestNotes && record.latestNotes.tag === latest.tag)) return null;
   let at = 0;
   return record.pages.map(({ count, ...p }) => {
     const releases = record.releases.slice(at, at + count);
@@ -429,7 +456,8 @@ async function checkRepoNow(key) {
   }
   if (res.rate) await chrome.storage.local.set({ rateLimit: res.rate });
   return patchRepo(key, {
-    releases: res.releases,
+    latestNotes: notesOf(record, res.releases),
+    releases: res.releases.map(({ notes, ...r }) => r),
     pages: res.pages.map(({ releases, ...p }) => ({ ...p, count: releases.length })),
     feed: feed && feedSnapshot(feed),
     checkedCriteria: criteriaOf(record),
@@ -437,6 +465,17 @@ async function checkRepoNow(key) {
     error: null,
     checkedAt,
   });
+}
+
+// The latestNotes to store after a full check that read releases: the notes
+// of the release latestFor selects, from a freshly read page (whose releases
+// carry notes); a release from a page reused on 304 keeps the stored notes
+// when they are of that release. null when nothing is selected or known.
+function notesOf(record, releases) {
+  const latest = latestFor({ ...record, releases });
+  if (!latest) return null;
+  if (Object.hasOwn(latest.release, "notes")) return { tag: latest.tag, text: latest.release.notes };
+  return record.latestNotes && record.latestNotes.tag === latest.tag ? record.latestNotes : null;
 }
 
 // Checks every repo; one failure does not stop the others. Returns { updates,
@@ -485,7 +524,9 @@ async function checkSourcesNow(records) {
   // Each result is stored as it arrives, so a slow server holds back no other record's.
   await querySources(records, async (key, answer) => {
     if (answer.found) {
-      await patchRepo(key, { ...answer.found, error: null, checkedAt, redirectOrigins: [] });
+      await updateRepo(key, (r) => ({
+        ...r, ...answer.found, latestSeen: seenOf(r, answer.found.latest, checkedAt), error: null, checkedAt, redirectOrigins: [],
+      }));
       results.set(key, null);
       return;
     }
@@ -498,6 +539,20 @@ async function checkSourcesNow(records) {
     if (origins) await rememberOrigins(key, origins);
   });
   return results;
+}
+
+// The latestSeen of record r after a check found latest at time now: kept
+// while latest is the version it names; for an older record without one, the
+// version its stored latest already had was seen at its last check
+// (r.checkedAt, so the wait is never shorter than the setting); a new version
+// is seen now. Without a latest (nothing offered) the last one is kept.
+function seenOf(r, latest, now) {
+  if (!latest) return r.latestSeen ?? null;
+  if (r.latestSeen && sameVersion(r.latestSeen.version, latest.version)) return r.latestSeen;
+  if (!r.latestSeen && r.latest && sameVersion(r.latest.version, latest.version) && Number.isFinite(r.checkedAt)) {
+    return { version: latest.version, at: r.checkedAt };
+  }
+  return { version: latest.version, at: now };
 }
 
 // Asks the update servers about CWS and update-URL sources (records, or the
@@ -1936,12 +1991,29 @@ export async function releasePageButtonOrigins() {
 // Repos and keys are read in one locked snapshot (event handlers may delete a
 // released key meanwhile), so a repo is never exported without its key.
 export const exportBackup = operation(async () => {
-  const backup = await withStateLock(async () => makeBackup(await listRepos(), await listSigningKeys(), new Date(), await listFileKeys()));
+  const backup = await withStateLock(async () => makeBackup(await listRepos(), await listSigningKeys(), new Date(), await listFileKeys(), await getSettings()));
   return JSON.stringify(backup, null, 2);
 });
 
 // Saves the GitHub token used by checks.
 export const setGithubToken = operation((githubToken) => setSettings({ githubToken }));
+
+// Pause updates of record key (paused true) or offer them again (false): a
+// paused record is still checked, but trackedView never offers its update
+// (state "paused"). Refreshes the badge. Returns the record.
+export const setPaused = operation(async (key, paused) => {
+  if (typeof paused !== "boolean") throw new Error(`pause updates of ${key}: not true or false: ${JSON.stringify(paused)}`);
+  const record = await updateRepo(key, (r) => ({ ...r, paused }));
+  await refreshBadge();
+  return record;
+});
+
+// Sets the minimum release age (whole days, 0 = off; hold.js): an update
+// younger than that is not offered yet. Refreshes the badge.
+export const setMinReleaseAge = operation(async (days) => {
+  await setSettings({ minReleaseAgeDays: checkMinReleaseAge(days) });
+  await refreshBadge();
+});
 
 // How long saveBackup waits for the end of its download before it reports
 // that the save could not be confirmed (the browser may first ask where to save).
@@ -2009,8 +2081,9 @@ async function saveText(filename, text, what) {
 
 // Imports a backup (validated as a whole first). A stored signing key is never
 // replaced: a backup key that differs is reported in conflicts and the current
-// key, ID and installation stay. Tracked repos take the backup's template and
-// pre-release setting. One record follows an extension ID (as in
+// key, ID and installation stay. Tracked repos take the backup's template,
+// pre-release setting and Pause updates (tracked store and update-URL
+// records keep their state). A backup with settings sets the minimum release age. One record follows an extension ID (as in
 // addSourceRecordNow): a backup record of an ID that an existing or earlier
 // imported record follows is skipped with a warning. Which records are
 // imported is decided first, before any key moves. A key lives in one place:
@@ -2021,7 +2094,7 @@ async function saveText(filename, text, what) {
 // stored nowhere becomes the file key of its extension, so it stays usable.
 // Returns { count (records imported), errors, conflicts: [{ key, keptId, backupId }], warnings }.
 export const importBackup = operation(async (text) => {
-  const { repos, keys, fileKeys, warnings } = await parseBackup(text);
+  const { repos, keys, fileKeys, warnings, settings } = await parseBackup(text);
   const conflicts = [];
   let count = 0;
   await withStateLock(async () => {
@@ -2052,6 +2125,7 @@ export const importBackup = operation(async (text) => {
           ...base,
           template: rec.template,
           includePrereleases: rec.includePrereleases,
+          paused: !!rec.paused,
           extensionId: base.extensionId ?? (kept ? kept.keptId : rec.extensionId),
           installed: base.installed ?? (kept ? null : rec.installed),
         };
@@ -2087,6 +2161,7 @@ export const importBackup = operation(async (text) => {
     for (const [id, b64] of Object.entries(fileKeys)) if (!repoKeys.has(b64)) await putFileKeyIfAbsent(id, b64);
     for (const next of writes.values()) await putRepo(next);
   });
+  if (settings) await setSettings(settings);
   // The backup has no release cache; fetch it so the list shows versions again.
   const { errors } = await checkAllNow();
   return { count, errors, conflicts, warnings };
