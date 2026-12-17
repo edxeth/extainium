@@ -153,11 +153,11 @@ test("repoListing is a GitHub, GitLab or Codeberg repository page, never a store
   assert.equal(pageListing(`https://chromewebstore.google.com/detail/x/${ID}`), CWS);
 });
 
-const glName = fc.stringMatching(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,12}$/).filter((s) => !s.toLowerCase().endsWith(".git"));
+const glName = fc.stringMatching(/^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,9}[A-Za-z0-9])?$/).filter((s) => !s.toLowerCase().endsWith(".git"));
 const FORGE_PAGES_RESERVED = ["-", "api", "admin", "dashboard", "explore", "groups", "help", "projects", "search", "users", "uploads", "assets", "oauth",
   "files", "import", "jwt", "login", "profile", "public", "s", "sitemap", "snippets", "unsubscribes", "v2",
   "attachments", "avatars", "notifications", "org", "repo", "user"];
-const glPath = fc.array(glName, { minLength: 2, maxLength: 21 }).filter((p) => !FORGE_PAGES_RESERVED.includes(p[0].toLowerCase()));
+const glPath = fc.array(glName, { minLength: 2, maxLength: 22 }).filter((p) => !FORGE_PAGES_RESERVED.includes(p[0].toLowerCase()));
 
 // Property: the link of a page is the project's, and it is a page itself and an Add input of that project
 // (options.html?add= judges it again with pageListing, and the preview parses it).

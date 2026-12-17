@@ -43,7 +43,7 @@ const sourceRecordArb = fc.oneof(
 // GitLab (nested groups up to 21 levels) and Forgejo projects, on the known instances or self-hosted (with a port).
 const FORGE_RESERVED = ["-", "api", "admin", "dashboard", "explore", "groups", "help", "projects", "search", "users", "uploads", "assets", "oauth",
   "attachments", "avatars", "notifications", "org", "repo", "user", "login"];
-const forgeSegArb = fc.stringMatching(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,19}$/).filter((s) => !/\.git$/i.test(s));
+const forgeSegArb = fc.stringMatching(/^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,9}[A-Za-z0-9])?$/).filter((s) => !/\.git$/i.test(s));
 const forgeProjectArb = fc.constantFrom("gitlab", "forgejo").chain((source) => fc.record({
   source: fc.constant(source),
   host: source === "gitlab" ? fc.constantFrom("gitlab.com", "gitlab.gnome.org", "git.example.org:8443") : fc.constantFrom("codeberg.org", "forgejo.example.net"),
@@ -353,7 +353,7 @@ test("a forge entry that is not an https project of its instance is invalid, its
     [{ ...GL, path: "g/p#x" }, /host and path are not a gitlab project/],
     [{ ...GL, path: "g/p.git" }, /host and path are not a gitlab project/],
     [{ ...GL, path: "g/../p/q" }, /host and path are not a gitlab project/],
-    [{ ...GL, path: Array.from({ length: 22 }, (_, i) => `g${i}`).join("/") }, /host and path are not a gitlab project/],
+    [{ ...GL, path: Array.from({ length: 23 }, (_, i) => `g${i}`).join("/") }, /host and path are not a gitlab project/],
     [{ ...GL, path: `g/${"p".repeat(2048)}` }, /longer than 2048/],
     [{ ...GL, host: 5 }, /host and path are not a gitlab project/],
     [{ ...GL, path: null }, /host and path are not a gitlab project/],

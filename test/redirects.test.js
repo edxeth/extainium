@@ -2,8 +2,9 @@
 // host permissions a record asks for after them (closure review F2, F10, F12).
 // Chromium follows a redirect of an extension's fetch to a host it holds a
 // permission for, or to one that answers with permissive CORS, also over http;
-// otherwise fetch fails with a bare "Failed to fetch", and
-// webRequest.onBeforeRedirect may report the hops after that (fake-update.js).
+// otherwise fetch fails with a bare "Failed to fetch" after requesting it.
+// So fetchFrom follows each hop itself (redirect: "manual"), learning it from
+// webRequest.onBeforeRedirect, and requests only approved https hops.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -36,17 +37,47 @@ const records = (env) => Object.keys(env.store).filter((k) => k.startsWith("repo
 
 // ---- F10: the https boundary holds for every hop, also when the fetch succeeds ----
 
+// Without webRequest the destination is unknown: unless every https host is
+// approved (https://*/*), nothing is followed; with it, the browser follows
+// and the answer's URL is judged.
 test("a check whose redirect to http succeeds through permissive CORS is refused before its answer is read, with and without webRequest", async () => {
-  for (const webRequest of [true, false]) {
+  for (const [webRequest, anyHttps] of [[true, false], [false, true]]) {
     const env = profile();
     if (!webRequest) delete globalThis.chrome.webRequest;
+    if (anyHttps) env.granted.add("https://*/*");
     const insecure = "http://example.org/ext/update.xml";
-    fakeUpdateServers({ redirects: { [SELF_URL]: insecure }, cors: [insecure], files: { [insecure]: feed() } });
+    const log = fakeUpdateServers({ redirects: { [SELF_URL]: insecure }, cors: [insecure], files: { [insecure]: feed() } });
     await assert.rejects(trackInstalled(RSA_ID),
       new RegExp(`^Error: check ${KEY}: example\\.org redirects to http://example\\.org/ext/update\\.xml, which is not an https URL$`), `webRequest ${webRequest}`);
     assert.deepEqual(records(env), [], "no permission helps: the new record goes");
+    if (webRequest) assert.ok(!log.requests.includes(insecure), "the http hop is never requested");
   }
+  const env = profile();
+  delete globalThis.chrome.webRequest;
+  const log = fakeUpdateServers({ redirects: { [SELF_URL]: "https://cdn.example.net/u.xml" }, cors: ["https://cdn.example.net/u.xml"], files: { "https://cdn.example.net/u.xml": feed() } });
+  await assert.rejects(trackInstalled(RSA_ID),
+    new RegExp(`^Error: check ${KEY}: example\\.org redirects to a host the browser does not name; there is no host permission for https://\\*/\\*$`));
+  assert.ok(!log.requests.includes("https://cdn.example.net/u.xml"), "an unknown destination is not requested");
+  assert.deepEqual((await trackedView())[0].needsOrigins, ["https://*/*"]);
+  assert.ok(env);
 });
+
+// A redirecting server as Chromium answers fetchFrom's redirect: "manual"
+// requests: an opaque redirect, reported by webRequest.onBeforeRedirect after
+// delayMs (unless hops[url].report is false). Followed requests fail.
+function manualRedirects(hops) {
+  const log = [];
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input);
+    log.push(url);
+    const from = Object.keys(hops).find((k) => url === k || url.startsWith(k + "?"));
+    const hop = from && hops[from];
+    if (!hop || init.redirect !== "manual") throw new TypeError("Failed to fetch");
+    if (hop.report !== false) setTimeout(() => chrome.webRequest.onBeforeRedirect.dispatch({ requestId: url, url, redirectUrl: hop.to }), hop.delayMs ?? 0);
+    return { type: "opaqueredirect", status: 0, ok: false, redirected: false, url, headers: new Headers() };
+  };
+  return log;
+}
 
 test("a CRX download whose redirect chain passes an http hop is refused although the last hop is https; nothing is handed off", async () => {
   const env = profile();
@@ -70,14 +101,10 @@ test("a redirect chain whose ungranted last hop is reported after the fetch fail
   env.granted.add("https://mid.example.net/*");
   const middle = "https://mid.example.net/feed";
   const dest = "https://last.example.net/feed";
-  globalThis.fetch = async (input) => {
-    const event = chrome.webRequest.onBeforeRedirect;
-    event.dispatch({ requestId: "1", url: String(input), redirectUrl: middle });
-    setTimeout(() => event.dispatch({ requestId: "1", url: middle, redirectUrl: dest }), 20);
-    throw new TypeError("Failed to fetch");
-  };
+  const log = manualRedirects({ [SELF_URL]: { to: middle }, [middle]: { to: dest, delayMs: 20 } });
   await assert.rejects(trackInstalled(RSA_ID),
     new RegExp(`^Error: check ${KEY}: example\\.org redirects to last\\.example\\.net, and there is no host permission for https://last\\.example\\.net/\\*$`));
+  assert.deepEqual(log.map((u) => u.replace(/\?.*/, "")), [SELF_URL, middle], "the ungranted destination is never requested");
   const [view] = await trackedView();
   assert.equal(view.key, KEY, "the record is kept");
   assert.deepEqual(view.needsOrigins, ["https://last.example.net/*"]);
@@ -86,10 +113,7 @@ test("a redirect chain whose ungranted last hop is reported after the fetch fail
 test("a redirect whose failing hop is never reported asks for https://*/* and keeps the new record (a permission may be missing)", async () => {
   const env = profile();
   env.granted.add("https://mid.example.net/*");
-  globalThis.fetch = async (input) => {
-    chrome.webRequest.onBeforeRedirect.dispatch({ requestId: "1", url: String(input), redirectUrl: "https://mid.example.net/feed" });
-    throw new TypeError("Failed to fetch");
-  };
+  manualRedirects({ [SELF_URL]: { to: "https://mid.example.net/feed" }, "https://mid.example.net/feed": { to: "https://far.example.net/feed", report: false } });
   await assert.rejects(trackInstalled(RSA_ID),
     new RegExp(`^Error: check ${KEY}: example\\.org redirects to a host the browser does not name; there is no host permission for https://\\*/\\*$`));
   assert.deepEqual(records(env), [`repo:${KEY}`]);

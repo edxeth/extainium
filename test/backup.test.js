@@ -188,7 +188,7 @@ const sourceRecords = fc.uniqueArray(sourceRecord, { maxLength: 4, selector: (r)
 // Path segments as GitLab and Forgejo name groups and projects; a last
 // segment ending in ".git" or a first one that is an instance page is no
 // project link, so the generator leaves those out.
-const segment = fc.stringMatching(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,10}$/);
+const segment = fc.stringMatching(/^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,9}[A-Za-z0-9])?$/); // valid in every role (forges.js SEGMENT_RULES)
 const forgeRecord = fc.tuple(
   fc.constantFrom("gitlab", "forgejo"),
   fc.constantFrom("gitlab.com", "codeberg.org", "git.example.org", "code.example.net:8443"),

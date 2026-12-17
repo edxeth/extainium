@@ -47,10 +47,10 @@ const repoKeys = (env) => Object.keys(env.store).filter((k) => k.startsWith("rep
 // ---- parsing (pure) ----
 
 // GitLab names: letters, digits, "_", "-", "."; not starting with "-" or ".".
-const segment = fc.stringMatching(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,12}$/).filter((s) => !/\.git$/i.test(s));
+const segment = fc.stringMatching(/^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,9}[A-Za-z0-9])?$/).filter((s) => !/\.git$/i.test(s));
 const RESERVED_FIRST = ["-", "api", "admin", "dashboard", "explore", "groups", "help", "projects", "search", "users", "uploads", "assets", "oauth",
   "attachments", "avatars", "notifications", "org", "repo", "user", "login"];
-const project = fc.array(segment, { minLength: 2, maxLength: 21 }).filter((p) => !RESERVED_FIRST.includes(p[0].toLowerCase()));
+const project = fc.array(segment, { minLength: 2, maxLength: 22 }).filter((p) => !RESERVED_FIRST.includes(p[0].toLowerCase()));
 const linkForm = fc.record({
   scheme: fc.constantFrom("https://", "http://", ""),
   www: fc.boolean(),
@@ -93,7 +93,7 @@ test("a self-hosted instance needs the gitlab: or forgejo: prefix and https; lin
     ["https://gitlab.com/explore/projects", /^Error: parse source: explore is a page of gitlab\.com, not a project: /],
     ["https://user:pw@gitlab.com/a/b", /^Error: parse source: a link with a user name or password: /],
     ["gitlab:https://", /^Error: parse source: not a link to a project: /],
-    [`https://gitlab.com/${Array.from({ length: 22 }, (_, i) => "g" + i).join("/")}`, /more than 21 path levels/],
+    [`https://gitlab.com/${Array.from({ length: 23 }, (_, i) => "g" + i).join("/")}`, /more than 22 path levels/],
   ]) assert.throws(() => parseForgeInput(raw), re, raw);
   // GitHub and store input is unchanged.
   assert.deepEqual(parseSourceInput("https://github.com/o/r"), { source: "github", owner: "o", repo: "r" });

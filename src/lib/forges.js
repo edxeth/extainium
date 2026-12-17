@@ -26,14 +26,40 @@ export const isReleaseSource = (source) => source === undefined || source === "g
 export const isForgeSource = (source) => FORGE_SOURCES.includes(source);
 
 // The instances known by host; any other needs the "gitlab:" or "forgejo:" prefix.
-export const KNOWN_FORGES = { "gitlab.com": "gitlab", "codeberg.org": "forgejo" };
-const LABELS = { "gitlab.com": "GitLab", "codeberg.org": "Codeberg" };
+// Maps, so a host such as "constructor" finds nothing inherited.
+export const KNOWN_FORGES = new Map([["gitlab.com", "gitlab"], ["codeberg.org", "forgejo"]]);
+const LABELS = new Map([["gitlab.com", "GitLab"], ["codeberg.org", "Codeberg"]]);
 
-// GitLab allows nested groups up to 20 levels below the top group.
-export const GITLAB_MAX_DEPTH = 21;
-// A path segment: GitLab's and Forgejo's names (letters, digits, "_", "-", "."),
-// not starting with "-" or ".".
-const SEGMENT = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
+// GitLab: a top group, at most 20 nested subgroups (Namespace
+// NUMBER_OF_ANCESTORS_ALLOWED = 20; project namespaces are exempt) and the
+// project: 22 segments (gitlab-foss lib/gitlab/path_regex.rb
+// FULL_NAMESPACE_FORMAT_REGEX "(NS/){,20}NS" plus the project).
+export const GITLAB_MAX_DEPTH = 22;
+// Path segments as the forges allow them (gitlab-foss path_regex.rb,
+// forgejo models/repo/repo.go IsUsableRepoName and modules/validation
+// username patterns), ASCII only, at most 255 characters; "." and ".." are
+// never a segment (no path traversal in the links built from them):
+// - GitLab group: starts with a letter, digit, "_" or "." (older paths), does not end in ".";
+// - GitLab project: the same, and may end in ".";
+// - Forgejo owner: starts with a letter or digit;
+// - Forgejo repository: any of letters, digits, "_", "-", "." (also first),
+//   but not "-" alone.
+// Neither forge allows a name ending in ".git" or ".atom" (the add field
+// strips a trailing ".git" first, as a clone link has one).
+const SEGMENT_RULES = {
+  gitlab: { group: /^[A-Za-z0-9_.][A-Za-z0-9_.-]*(?<!\.)$/, project: /^[A-Za-z0-9_.][A-Za-z0-9_.-]*$/ },
+  forgejo: { group: /^[A-Za-z0-9][A-Za-z0-9_.-]*$/, project: /^[A-Za-z0-9_.-]+$/ },
+};
+const validSegment = (source, s, last) => s.length <= 255 && s !== "." && s !== ".." && s !== "-"
+  && !/\.(?:git|atom)$/i.test(s) && SEGMENT_RULES[source][last ? "project" : "group"].test(s);
+// A host name label (LDH, as the URL parser gives it: lowercase, IDNs as xn--).
+const LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
+// True for a URL host that names one machine: a DNS name or IPv4 address
+// whose labels are all non-empty LDH labels, or an IPv6 address. No
+// wildcard ("*", "*.example.org"), which would become a host permission for
+// many sites, and no empty label.
+const realHost = (hostname) => /^\[[0-9a-f:.]+\]$/.test(hostname)
+  || (hostname.length <= 253 && hostname.split(".").every((l) => LABEL.test(l)));
 // First path segments that are the instance's own pages, never a namespace.
 const RESERVED = {
   gitlab: new Set(["-", "api", "admin", "dashboard", "explore", "groups", "help", "projects", "search", "users", "uploads", "assets", "oauth"]),
@@ -66,8 +92,9 @@ export function parseForgeInput(text) {
   if (!prefixed && !/^https?:$/.test(url.protocol)) return null;
   // A known instance also under www.; a prefixed one keeps its host as given.
   const host = prefixed ? url.host.toLowerCase() : url.host.toLowerCase().replace(/^www\./, "");
-  const source = prefixed ? prefixed[1].toLowerCase() : KNOWN_FORGES[host];
+  const source = prefixed ? prefixed[1].toLowerCase() : KNOWN_FORGES.get(host);
   if (!source) return null;
+  if (!realHost(url.hostname)) throw fail(raw, "the host is not a host name or IP address");
   if (url.username || url.password) throw fail(raw, "a link with a user name or password");
   let parts = url.pathname.split("/").filter(Boolean);
   if (source === "gitlab") {
@@ -80,7 +107,9 @@ export function parseForgeInput(text) {
   if (parts.length < 2) throw fail(raw, `no project path in the ${source === "gitlab" ? "GitLab" : "Forgejo"} link`);
   if (source === "gitlab" && parts.length > GITLAB_MAX_DEPTH) throw fail(raw, `more than ${GITLAB_MAX_DEPTH} path levels in the GitLab link`);
   if (RESERVED[source].has(parts[0].toLowerCase())) throw fail(raw, `${parts[0]} is a page of ${host}, not a project`);
-  for (const p of parts) if (!SEGMENT.test(p)) throw fail(raw, `${JSON.stringify(p)} is not a project or group name`);
+  parts.forEach((p, i) => {
+    if (!validSegment(source, p, i === parts.length - 1)) throw fail(raw, `${JSON.stringify(p)} is not a project or group name`);
+  });
   return { source, host, path: parts.join("/") };
 }
 
@@ -105,7 +134,7 @@ const base = (r) => `https://${r.host}`;
 // The project page.
 export const forgeWebUrl = (r) => `${base(r)}/${r.path}`;
 // The source badge: "GitLab", "Codeberg", or a self-hosted instance's host.
-export const forgeLabel = (r) => LABELS[r.host] || r.host;
+export const forgeLabel = (r) => LABELS.get(r.host) || r.host;
 // The project's name: its last path segment.
 export const forgeName = (r) => r.path.split("/").at(-1);
 // The host permissions of the forge's API and of its release pages.
@@ -120,7 +149,20 @@ function releasesUrl(r) {
 
 export class ForgeRateLimitError extends Error {}
 
-const isHttps = (url) => /^https:\/\//i.test(url);
+// The URL of a release file or page: an absolute http(s) URL with a host, as
+// the URL parser writes it, or null (a forge may answer anything).
+function webUrl(v) {
+  if (typeof v !== "string" || v.length > 2048) return null;
+  try {
+    const u = new URL(v);
+    return /^https?:$/.test(u.protocol) && u.hostname && realHost(u.hostname) ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+const isHttps = (url) => { const u = webUrl(url); return !!u && u.startsWith("https:"); };
+// A release page on the instance itself, else null.
+const pageUrl = (r, v) => { const u = webUrl(v); return u && new URL(u).origin === new URL(base(r)).origin ? u : null; };
 
 // When an exhausted rate limit is reset, from the answer's headers: Retry-After
 // (seconds; GitLab, Forgejo), else GitLab's RateLimit-Reset (epoch seconds).
@@ -189,12 +231,13 @@ function gitlabRelease(r, rel) {
     prerelease: rel.upcoming_release === true,
     publishedAt: text(rel.released_at) || text(rel.created_at),
     updatedAt: null,
-    htmlUrl: (rel._links && text(rel._links.self)) || `${forgeWebUrl(r)}/-/releases/${encodeURIComponent(rel.tag_name)}`,
+    htmlUrl: pageUrl(r, rel._links && rel._links.self) || `${forgeWebUrl(r)}/-/releases/${encodeURIComponent(rel.tag_name)}`,
     notes: releaseNotes(rel.description),
-    assets: links.filter((l) => l && typeof l.url === "string").map((l) => {
+    // A link whose URL is not an absolute http(s) URL is no file Extainium can fetch: left out.
+    assets: links.filter((l) => l && webUrl(l.url)).map((l) => {
       const fromUrl = [l.direct_asset_url, l.url].map((u) => (typeof u === "string" ? fileNameOf(u) : null)).find(isPackageName);
       const name = typeof l.name === "string" && l.name ? l.name : fileNameOf(l.url) || l.url;
-      return { name: !isPackageName(name) && fromUrl ? fromUrl : name, url: l.url, size: null, digest: null };
+      return { name: !isPackageName(name) && fromUrl ? fromUrl : name, url: webUrl(l.url), size: null, digest: null };
     }),
   };
 }
@@ -208,10 +251,10 @@ function forgejoRelease(r, rel) {
     prerelease: rel.prerelease === true,
     publishedAt: text(rel.published_at) || text(rel.created_at),
     updatedAt: null,
-    htmlUrl: text(rel.html_url) || `${forgeWebUrl(r)}/releases/tag/${encodeURIComponent(rel.tag_name)}`,
+    htmlUrl: pageUrl(r, rel.html_url) || `${forgeWebUrl(r)}/releases/tag/${encodeURIComponent(rel.tag_name)}`,
     notes: releaseNotes(rel.body),
-    assets: (Array.isArray(rel.assets) ? rel.assets : []).filter((a) => a && typeof a.name === "string" && typeof a.browser_download_url === "string")
-      .map((a) => ({ name: a.name, url: a.browser_download_url, size: Number.isFinite(a.size) ? a.size : null, digest: null })),
+    assets: (Array.isArray(rel.assets) ? rel.assets : []).filter((a) => a && typeof a.name === "string" && webUrl(a.browser_download_url))
+      .map((a) => ({ name: a.name, url: webUrl(a.browser_download_url), size: Number.isFinite(a.size) ? a.size : null, digest: null })),
   };
 }
 
@@ -270,4 +313,5 @@ export async function downloadForgeAsset(asset, { head = false } = {}) {
 }
 
 // The host permission a release file's URL needs, or null for one that is not https.
+// Never throws: a release cache from before this check may hold any text.
 export const assetOrigin = (asset) => (asset && isHttps(asset.url) ? originOf(asset.url) : null);
