@@ -416,7 +416,7 @@ function accessNotice(v, review, title, needs) {
           const asked = requestOrigins(needs, false);
           cardAct(key, async (progress) => {
             await asked;
-            const res = await installRelease(key, v.source === "github" ? review.tag : undefined, progress, { acceptAccess: review });
+            const res = await installRelease(key, isReleaseSource(v.source) ? review.tag : undefined, progress, { acceptAccess: review });
             if (res && res.accessReview) announce(accessReviewText(res.accessReview));
             return null;
           }, "Install anyway");

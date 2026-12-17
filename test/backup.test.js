@@ -7,7 +7,7 @@ import { packCrx3 } from "../src/lib/crx.js";
 import {
   confirmIdentityChange, exportBackup, importBackup, installRelease, setPrereleases, setTemplate, trackedView,
 } from "../src/lib/manager.js";
-import { makeBackup, parseBackup } from "../src/lib/store.js";
+import { makeBackup, newForgeRecord, newRecord, newSourceRecord, parseBackup } from "../src/lib/store.js";
 import { fakeChrome, fakeGithub, v1Backup } from "./helpers/fake-chrome.js";
 
 const pkcs8 = () => nodeCrypto.generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "der" }).toString("base64");
@@ -340,4 +340,79 @@ test("property: a generated backup with one invalid field is rejected with an er
     }),
     { numRuns: 300 }
   );
+});
+
+// ---- Format 4 or 5 (user decision 2026-12-17): format 5 only when the backup holds GitLab or Forgejo data ----
+
+const ACCESS = { extensionId: "b".repeat(32), version: "1.0", permissions: ["storage"], hosts: ["https://example.com/*"], scripts: [] };
+const NOTES = { tag: "v1", text: "Fixes" };
+// A profile with a paused GitHub repo with notes and access, a store record
+// with its first sighting, and a minimum release age; forge: also a paused
+// Codeberg repo with notes and access. Every network request fails, so the
+// import's check changes nothing it restored.
+function holdProfile({ forge = false } = {}) {
+  const env = fakeChrome();
+  env.store.schema = 2;
+  globalThis.fetch = async (url) => { throw new TypeError(`offline: ${url}`); };
+  env.store.settings = { githubToken: "", minReleaseAgeDays: 3 };
+  env.store["repo:o/r"] = { ...newRecord("o", "r"), template: "x-{version}.zip", extensionId: "a".repeat(32), paused: true, latestNotes: NOTES, lastAccess: { ...ACCESS, extensionId: "a".repeat(32) } };
+  env.store["repo:cws:" + "c".repeat(32)] = { ...newSourceRecord("cws", "c".repeat(32)), paused: true, latestSeen: { version: "2.0", at: 1234 }, lastAccess: { ...ACCESS, extensionId: "c".repeat(32) } };
+  if (forge) {
+    env.store["repo:forgejo:codeberg.org/o/r"] = { ...newForgeRecord("forgejo", "codeberg.org", "o/r"), template: "y-{version}.crx", extensionId: "d".repeat(32), paused: true, latestNotes: NOTES, lastAccess: { ...ACCESS, extensionId: "d".repeat(32) } };
+  }
+  return env;
+}
+const restored = (env) => ({
+  github: (({ paused, latestNotes, lastAccess }) => ({ paused, latestNotes, lastAccess }))(env.store["repo:o/r"]),
+  cws: (({ paused, latestSeen, lastAccess }) => ({ paused, latestSeen, lastAccess }))(env.store["repo:cws:" + "c".repeat(32)]),
+  minReleaseAgeDays: env.store.settings.minReleaseAgeDays,
+});
+const EXPECTED = {
+  github: { paused: true, latestNotes: NOTES, lastAccess: { ...ACCESS, extensionId: "a".repeat(32) } },
+  cws: { paused: true, latestSeen: { version: "2.0", at: 1234 }, lastAccess: { ...ACCESS, extensionId: "c".repeat(32) } },
+  minReleaseAgeDays: 3,
+};
+
+test("a backup without GitLab or Forgejo records is format 4, without forges, and restores paused, latestSeen, latestNotes, lastAccess and the minimum age", async () => {
+  holdProfile();
+  const text = await exportBackup();
+  const backup = JSON.parse(text);
+  assert.equal(backup.version, 4, "Extainium versions that read formats 1-4 import it");
+  assert.equal("forges" in backup, false);
+  const fresh = holdProfile();
+  for (const k of Object.keys(fresh.store)) if (k.startsWith("repo:") || k === "settings") delete fresh.store[k];
+  const res = await importBackup(text);
+  assert.equal(res.count, 2);
+  assert.deepEqual(restored(fresh), EXPECTED);
+});
+
+test("a backup with a Codeberg record is format 5 with forges and keys, and restores its paused, latestNotes and lastAccess", async () => {
+  const env = holdProfile({ forge: true });
+  env.store["key:forgejo:codeberg.org/o/r"] = KEY_POOL[0];
+  const text = await exportBackup();
+  const backup = JSON.parse(text);
+  assert.equal(backup.version, 5);
+  assert.deepEqual(backup.forges.map(({ addedAt, ...f }) => f), [{
+    source: "forgejo", host: "codeberg.org", path: "o/r", template: "y-{version}.crx", includePrereleases: false, extensionId: "d".repeat(32), installed: null,
+    paused: true, latestNotes: NOTES, lastAccess: { ...ACCESS, extensionId: "d".repeat(32) },
+  }]);
+  assert.equal(backup.keys["forgejo:codeberg.org/o/r"], KEY_POOL[0]);
+  const fresh = holdProfile();
+  for (const k of Object.keys(fresh.store)) if (k.startsWith("repo:") || k === "settings") delete fresh.store[k];
+  const res = await importBackup(text);
+  assert.equal(res.count, 3);
+  assert.deepEqual(restored(fresh), EXPECTED);
+  const f = fresh.store["repo:forgejo:codeberg.org/o/r"];
+  assert.deepEqual([f.template, f.extensionId, f.paused, f.latestNotes, f.lastAccess], ["y-{version}.crx", "d".repeat(32), true, NOTES, { ...ACCESS, extensionId: "d".repeat(32) }]);
+  assert.equal(fresh.store["key:forgejo:codeberg.org/o/r"], KEY_POOL[0]);
+});
+
+// A retained forge key (its record removed) must survive the backup, and a
+// format 4 reader refuses forge keys, so it makes the backup format 5.
+test("a backup whose only forge data is a retained forge signing key is format 5 and keeps the key", async () => {
+  const env = holdProfile();
+  env.store["key:gitlab:gitlab.com/g/p"] = KEY_POOL[1];
+  const backup = JSON.parse(await exportBackup());
+  assert.deepEqual([backup.version, backup.forges, backup.keys["gitlab:gitlab.com/g/p"]], [5, [], KEY_POOL[1]]);
+  assert.equal((await parseBackup(JSON.stringify(backup))).keys["gitlab:gitlab.com/g/p"], KEY_POOL[1]);
 });

@@ -263,6 +263,7 @@ test("a GitLab project in a nested group installs a .zip asset link, signed with
   const backup = JSON.parse(text);
   assert.deepEqual(backup.forges.map(({ addedAt, ...f }) => f), [{
     source: "gitlab", host: "gitlab.com", path: GL_PROJECT, template: "ext-{version}.zip", includePrereleases: false, extensionId: result.extensionId, installed: null,
+    latestNotes: { tag: "1.0", text: null }, // the selected release's notes (an empty description: none)
   }]);
   assert.equal(backup.keys[GL_KEY], env.store[`key:${GL_KEY}`]);
   const fresh = profile();

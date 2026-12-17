@@ -12,6 +12,7 @@
 //   downloadForgeAsset: a release file
 
 import { fetchFrom } from "./net.js";
+import { releaseNotes } from "./releases.js";
 
 // As sources.js originOf (not imported: sources.js imports this module).
 const originOf = (url) => {
@@ -179,6 +180,7 @@ const text = (v) => (typeof v === "string" ? v : null);
 // files of the release); a link's name is its file name unless it does not
 // end in .crx or .zip and the link's URL does: then the URL's file name, as
 // installing tells a CRX from a zip by the name. No size or digest is known.
+// notes: releaseNotes of the description (Markdown, kept as plain text).
 function gitlabRelease(r, rel) {
   const links = (rel.assets && Array.isArray(rel.assets.links)) ? rel.assets.links : [];
   return {
@@ -188,6 +190,7 @@ function gitlabRelease(r, rel) {
     publishedAt: text(rel.released_at) || text(rel.created_at),
     updatedAt: null,
     htmlUrl: (rel._links && text(rel._links.self)) || `${forgeWebUrl(r)}/-/releases/${encodeURIComponent(rel.tag_name)}`,
+    notes: releaseNotes(rel.description),
     assets: links.filter((l) => l && typeof l.url === "string").map((l) => {
       const fromUrl = [l.direct_asset_url, l.url].map((u) => (typeof u === "string" ? fileNameOf(u) : null)).find(isPackageName);
       const name = typeof l.name === "string" && l.name ? l.name : fileNameOf(l.url) || l.url;
@@ -196,7 +199,8 @@ function gitlabRelease(r, rel) {
   };
 }
 
-// A Forgejo / Gitea release in simplifyReleases' form (no digest is published).
+// A Forgejo / Gitea release in simplifyReleases' form (no digest is published);
+// notes: releaseNotes of the body.
 function forgejoRelease(r, rel) {
   return {
     tag: rel.tag_name,
@@ -205,6 +209,7 @@ function forgejoRelease(r, rel) {
     publishedAt: text(rel.published_at) || text(rel.created_at),
     updatedAt: null,
     htmlUrl: text(rel.html_url) || `${forgeWebUrl(r)}/releases/tag/${encodeURIComponent(rel.tag_name)}`,
+    notes: releaseNotes(rel.body),
     assets: (Array.isArray(rel.assets) ? rel.assets : []).filter((a) => a && typeof a.name === "string" && typeof a.browser_download_url === "string")
       .map((a) => ({ name: a.name, url: a.browser_download_url, size: Number.isFinite(a.size) ? a.size : null, digest: null })),
   };

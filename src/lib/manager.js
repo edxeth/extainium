@@ -178,7 +178,7 @@ const sourceLabelOf = (record) => {
 // is "paused" (record.paused) or "waiting" ({ kind: "waiting", until }: younger
 // than the minimum release age) instead of "update"; a held update counts
 // nowhere as an update (badge, popup, Update all, the Updates section).
-// notes: the release notes (releaseNotes text) of a GitHub record's latest
+// notes: the release notes (releaseNotes text) of a release record's latest
 // release, from record.latestNotes when it is of that release, else null.
 // The array also carries installBlocked: environment()'s installBlocked.
 export async function trackedView() {
@@ -219,7 +219,7 @@ export async function trackedView() {
     if ((state === "update" || state === "not-installed") && open.some((i) => i.downloadDone && isLatestBuild(i.installed, latest, releases))) state = "not-applied";
     return {
       key, record, latest, ext, state, hold,
-      notes: github && latest && record.latestNotes && record.latestNotes.tag === latest.tag ? record.latestNotes.text : null,
+      notes: releases && latest && record.latestNotes && record.latestNotes.tag === latest.tag ? record.latestNotes.text : null,
       hasKey: key in keys,
       pendingInstall,
       source,
@@ -239,12 +239,13 @@ export async function trackedView() {
 }
 
 // When the minimum release age of latest starts (ms), or null when not known:
-// a GitHub release's publish date; for the other sources when a check first
+// a release's publish date (GitHub, GitLab, Forgejo; null when the forge
+// gave none: then nothing is held); for the other sources when a check first
 // found that version (record.latestSeen). A record from before latestSeen
 // (or whose latestSeen names another version) counts from its last check,
 // which is never earlier than the first sighting, so the wait is never short.
-function holdSince(record, latest, github) {
-  if (github) return Date.parse(latest.release.publishedAt);
+function holdSince(record, latest, releases) {
+  if (releases) return latest.release.publishedAt ? Date.parse(latest.release.publishedAt) : null;
   const seen = record.latestSeen;
   if (seen && sameVersion(seen.version, latest.version)) return seen.at;
   return Number.isFinite(record.checkedAt) ? record.checkedAt : null;
@@ -570,7 +571,9 @@ async function checkForgeNow(key, record) {
     throw e;
   }
   return patchRepo(key, {
-    releases: res.releases,
+    // As a GitHub check: only the selected release's notes are kept (notesOf).
+    latestNotes: notesOf(record, res.releases),
+    releases: res.releases.map(({ notes, ...r }) => r),
     pages: res.pages.map(({ releases, ...p }) => ({ ...p, count: releases.length })),
     redirectOrigins: [],
     error: null,

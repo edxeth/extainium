@@ -19,9 +19,9 @@ export function savedAnswer(headersFile, bodyFile) {
 }
 
 // A GitLab release in the API's form (fields as in the saved gitlab fixture).
-export function gitlabApiRelease({ tag, releasedAt = "2026-01-01T00:00:00.000Z", upcoming = false, links = [], project = "g/p", host = "gitlab.com" }) {
+export function gitlabApiRelease({ tag, releasedAt = "2026-01-01T00:00:00.000Z", upcoming = false, links = [], project = "g/p", host = "gitlab.com", description = "" }) {
   return {
-    name: tag, tag_name: tag, description: "", created_at: releasedAt, released_at: releasedAt, upcoming_release: upcoming,
+    name: tag, tag_name: tag, description, created_at: releasedAt, released_at: releasedAt, upcoming_release: upcoming,
     assets: {
       count: links.length + 4,
       sources: ["zip", "tar.gz", "tar.bz2", "tar"].map((f) => ({ format: f, url: `https://${host}/${project}/-/archive/${tag}/p-${tag}.${f}` })),
@@ -35,9 +35,9 @@ export function gitlabApiRelease({ tag, releasedAt = "2026-01-01T00:00:00.000Z",
 }
 
 // A Forgejo release in the API's form (fields as in the saved Codeberg fixture).
-export function forgejoApiRelease({ tag, publishedAt = "2026-01-01T00:00:00+01:00", prerelease = false, draft = false, assets = [], repo = "o/r", host = "codeberg.org" }) {
+export function forgejoApiRelease({ tag, publishedAt = "2026-01-01T00:00:00+01:00", prerelease = false, draft = false, assets = [], repo = "o/r", host = "codeberg.org", body = "" }) {
   return {
-    id: 1, tag_name: tag, name: tag, body: "", draft, prerelease, created_at: publishedAt, published_at: publishedAt,
+    id: 1, tag_name: tag, name: tag, body, draft, prerelease, created_at: publishedAt, published_at: publishedAt,
     html_url: `https://${host}/${repo}/releases/tag/${tag}`,
     assets: assets.map((a, i) => ({
       id: i + 1, name: a.name, size: a.size ?? (a.bytes ? a.bytes.length : 0), download_count: 0, created_at: publishedAt, uuid: "u" + i,

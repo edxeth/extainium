@@ -328,6 +328,7 @@ export function listImportCounts(items) {
 // review is of the extension that runs now, at the version it was compared
 // with, and its build can still be installed (a GitHub release still listed,
 // another source's latest version). Otherwise the next install compares again.
+// GitLab and Forgejo records are release records as GitHub's.
 // A held-back update (state "paused" or "waiting") shows only a review the
 // user asked for with Install a specific release (explicit), which works
 // while held; the update itself starts none while held (the lib skips it).
@@ -337,14 +338,14 @@ export function accessReviewOf(v) {
   const r = v.record && v.record.accessReview;
   if (!r || v.state === "identity-change" || !v.ext || v.ext.id !== r.extensionId || !sameVersion(v.ext.version, r.fromVersion)) return null;
   if ((v.state === "paused" || v.state === "waiting") && !r.explicit) return null;
-  if (v.source === "github") return (v.record.releases || []).some((rel) => rel.tag === r.tag) ? r : null;
+  if (isReleaseSource(v.source)) return (v.record.releases || []).some((rel) => rel.tag === r.tag) ? r : null;
   return v.canInstall && v.latest && sameVersion(v.latest.version, r.version) ? r : null;
 }
 
 // True when v's latest build waits for an access review (accessReviewOf).
 function heldLatest(v) {
   const r = accessReviewOf(v);
-  return !!r && (v.source === "github" ? !!v.latest && r.tag === v.latest.tag : true);
+  return !!r && (isReleaseSource(v.source) ? !!v.latest && r.tag === v.latest.tag : true);
 }
 
 // review's new access in one sentence: "Wants new access: <phrase>; <phrase>."
