@@ -11,6 +11,16 @@ const serverName = (host) => (/(?:^|\.)(?:google\.com|googleusercontent\.com)$/.
 const ServerName = (host) => serverName(host).replace(/^the /, "The ");
 
 const RULES = [
+  // sharelist.js parseShareList / manager.js addListEntry, saveList. First: an
+  // invalid line's message quotes the line, which may hold any words.
+  [/^line \d+: /, () => "Not a GitHub repository, a store link or an extension ID."],
+  [/^entry #\d+: |^add list entry: /, () => "This entry is damaged, or not one this Extainium knows."],
+  [/^import list: this is a backup file/, () => "This is a backup file. Import it under Backup."],
+  [/^import list: version .* a newer Extainium/, () => "A newer Extainium made this list. Update Extainium, then import it again."],
+  [/^import list: no entries/, () => "There is nothing to import. Put one link, owner/repo or extension ID on each line."],
+  [/^import list: more than (\d+) entries/, (m) => `The list is too long: import at most ${m[1]} entries at a time.`],
+  [/^import list: /, () => "This is not an Extainium list. Choose a file made with Export list, or paste one link per line."],
+  [/^save list /, () => "The list was not saved: the browser did not start the download. Tap Export list to try again."],
   // github.js: RateLimitError
   [/rate limit exhausted until (.+?) \(/, (m) =>
     `GitHub's request limit is used up until ${m[1]}. Try again then, or add a GitHub token under Files & settings.`],

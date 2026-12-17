@@ -96,3 +96,28 @@ test("each kind of source error gets its own plain text with the next step", () 
     assert.equal(f.detail, message, "the lib's message stays as the detail");
   }
 });
+
+// The shareable list's errors, as src/lib/sharelist.js throws them for real
+// input, each get their own text; an invalid line is never read as its words.
+test("each kind of list import error gets its own plain text", async () => {
+  const { parseShareList } = await import("../src/lib/sharelist.js");
+  const thrown = (text) => {
+    try {
+      parseShareList(text);
+    } catch (e) {
+      return e.message;
+    }
+    throw new Error(`no error for ${text}`);
+  };
+  const cases = [
+    [parseShareList("network error\nfailed to fetch")[0].error, "Not a GitHub repository, a store link or an extension ID."],
+    [parseShareList('{"format":"extainium-list","version":1,"entries":[{"source":"cws","id":"x"}]}')[0].error, "This entry is damaged, or not one this Extainium knows."],
+    [thrown('{"format":"extainium-backup","version":4}'), "This is a backup file. Import it under Backup."],
+    [thrown('{"format":"extainium-list","version":2,"entries":[]}'), "A newer Extainium made this list. Update Extainium, then import it again."],
+    [thrown("# nothing"), "There is nothing to import. Put one link, owner/repo or extension ID on each line."],
+    [thrown(Array.from({ length: 501 }, (_, i) => `o/r${i}`).join("\n")), "The list is too long: import at most 500 entries at a time."],
+    [thrown("{ nope"), "This is not an Extainium list. Choose a file made with Export list, or paste one link per line."],
+    ["save list l.json: Invalid filename", "The list was not saved: the browser did not start the download. Tap Export list to try again."],
+  ];
+  for (const [message, text] of cases) assert.equal(friendly(new Error(message)).text, text, message);
+});

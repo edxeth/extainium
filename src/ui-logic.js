@@ -258,3 +258,16 @@ export function waitingForBrowser(v) {
   if (v.source === "github") return v.pendingInstall.tag === v.latest.tag;
   return sameVersion(v.pendingInstall.version, v.latest.version);
 }
+
+// ---- Share list import (lib previewList items) ----
+
+// The host permissions the import asks for in its click: every host an entry
+// to add still lacks (previewList's needsOrigins), each once, in list order.
+export const listImportOrigins = (items) => [...new Set(items.flatMap((i) => (i.status === "add" ? i.needsOrigins : [])))];
+
+// The number of entries of each planShareList status, for the preview's summary.
+export function listImportCounts(items) {
+  const counts = { add: 0, tracked: 0, duplicate: 0, invalid: 0 };
+  for (const i of items) counts[i.status]++;
+  return counts;
+}

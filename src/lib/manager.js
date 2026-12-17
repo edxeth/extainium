@@ -33,6 +33,7 @@ import {
 import { installCrx } from "./install.js";
 import { PAGE_STORE_ORIGINS } from "./pages.js";
 import { fetchFrom, missingOriginsOf } from "./net.js";
+import { checkListEntry, makeShareList, parseShareList, planShareList } from "./sharelist.js";
 
 // Migrates stored state once per context before the first operation.
 let migrated = null;
@@ -746,6 +747,71 @@ async function checkNewRepo(key, undo = null, after = null) {
     throw e;
   }
 }
+
+// ---- Shareable list (sharelist.js) ----
+
+// The list file of the tracked records (makeShareList): sources, templates,
+// pre-release settings and names; no keys, token, installed state or caches.
+// Read-only; the name is the installed extension's, else the record's.
+export async function exportList() {
+  await ready();
+  const exts = await installedExtensions();
+  const nameOf = (r) => (r.extensionId && exts.has(r.extensionId) ? exts.get(r.extensionId).name : r.name) || null;
+  return JSON.stringify(makeShareList(await listRepos(), nameOf), null, 2);
+}
+
+// Saves exportList() to Downloads as filename; result as saveBackup's.
+export async function saveList(filename) {
+  return saveText(filename, await exportList(), "list");
+}
+
+// The record a CWS or update-URL list entry becomes; ext: the installed
+// extension of its ID, or null. A list's name is not stored: the list may
+// come from anyone, and the record shows the browser's name once installed.
+function listRecordOf(entry, ext) {
+  const name = ext ? ext.name : null;
+  return entry.source === "cws" ? newSourceRecord("cws", entry.id, { name })
+    : newSourceRecord("updateUrl", entry.id, { updateUrl: entry.updateUrl, name });
+}
+
+// What importing list text (parseShareList) would do here, without writing
+// anything: planShareList's items, each with needsOrigins: the host
+// permissions an entry to add needs and lacks (request them before
+// addListEntry), [] for the others and for GitHub entries.
+export async function previewList(text) {
+  await ready();
+  const items = planShareList(parseShareList(text), await listRepos());
+  return Promise.all(items.map(async (item) => ({
+    ...item,
+    needsOrigins: item.status === "add" && item.entry.source !== "github" ? await missingOriginsOf(neededOrigins(listRecordOf(item.entry, null))) : [],
+  })));
+}
+
+// Adds one list entry (previewList's entry) as addRepo adds its input: one
+// record per extension ID, a first check, and nothing tracked when that
+// fails (the error's neededOrigins name hosts still missing). A GitHub entry
+// takes the list's pre-release setting and file name template (set after the
+// first check, as a chosen asset; a template that selects no file now stays,
+// and the card says so). Returns the record key.
+export const addListEntry = operation(async (input) => {
+  let entry;
+  try {
+    entry = checkListEntry(input);
+  } catch (e) {
+    throw new Error(`add list entry: ${e.message}`);
+  }
+  if (entry.source !== "github") {
+    return addSourceRecordNow(listRecordOf(entry, (await installedExtensions()).get(entry.id) || null), "add repo", { keepForPermissions: false });
+  }
+  const key = repoKey(entry);
+  const hadKey = !!(await getSigningKey(key));
+  await withStateLock(async () => {
+    if (await findRepo(key)) throw new Error(`add repo: ${key} is already tracked`);
+    await putRepo({ ...newRecord(entry.owner, entry.repo), includePrereleases: entry.includePrereleases });
+  });
+  await checkNewRepo(key, hadKey ? null : () => removeSigningKey(key), entry.template && (() => setTemplateNow(key, entry.template)));
+  return key;
+});
 
 // The repo's signing key; a new one is generated and stored on first use.
 async function ensureSigningKey(key) {
@@ -1895,7 +1961,13 @@ export const saveTiming = { confirmMs: 2 * 60 * 1000 };
 // saved" with a "could not confirm" error. The export is an operation; the
 // save itself is not (the browser's location dialog waits for the user).
 export async function saveBackup(filename) {
-  const url = URL.createObjectURL(new Blob([await exportBackup()], { type: "application/json" }));
+  return saveText(filename, await exportBackup(), "backup");
+}
+
+// Saves text as filename to Downloads, as saveBackup describes; what ("backup",
+// "list") names the file in the errors.
+async function saveText(filename, text, what) {
+  const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
   let id = null;
   const early = []; // [downloadId, apply] of events before download() returns the ID
   let settle;
@@ -1917,12 +1989,12 @@ export async function saveBackup(filename) {
     try {
       id = await chrome.downloads.download({ url, filename });
     } catch (e) {
-      throw new Error(`save backup ${filename}: ${e.message}`);
+      throw new Error(`save ${what} ${filename}: ${e.message}`);
     }
     for (const [eventId, apply] of early.splice(0)) if (eventId === id) apply();
     timer = setTimeout(() => settle({
       saved: false,
-      error: `download #${id}: could not confirm that the backup was saved; no end of the download was reported within ${Math.round(saveTiming.confirmMs / 1000)} s`,
+      error: `download #${id}: could not confirm that the ${what} was saved; no end of the download was reported within ${Math.round(saveTiming.confirmMs / 1000)} s`,
     }), saveTiming.confirmMs);
     chrome.downloads.search({ id }).then(([item]) => item && end(item.state, item.error), () => {});
     return { id, ...(await ended) };
