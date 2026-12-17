@@ -318,14 +318,15 @@ export function listImportCounts(items) {
 // review is of the extension that runs now, at the version it was compared
 // with, and its build can still be installed (a GitHub release still listed,
 // another source's latest version). Otherwise the next install compares again.
-// A held-back update (state "paused" or "waiting") shows no review of its
-// latest build: the hold decides first, and the review shows once the update
-// is offered. A review of another release (Install a specific release, which
-// works while paused) still shows, as the user asked for that release.
+// A held-back update (state "paused" or "waiting") shows only a review the
+// user asked for with Install a specific release (explicit), which works
+// while held; the update itself starts none while held (the lib skips it).
+// A GitHub review needs its own release listed, not an installable latest
+// (a pre-release picked by hand may be the only one).
 export function accessReviewOf(v) {
   const r = v.record && v.record.accessReview;
   if (!r || v.state === "identity-change" || !v.ext || v.ext.id !== r.extensionId || !sameVersion(v.ext.version, r.fromVersion)) return null;
-  if ((v.state === "paused" || v.state === "waiting") && (v.source !== "github" || !v.latest || r.tag === v.latest.tag)) return null;
+  if ((v.state === "paused" || v.state === "waiting") && !r.explicit) return null;
   if (v.source === "github") return (v.record.releases || []).some((rel) => rel.tag === r.tag) ? r : null;
   return v.canInstall && v.latest && sameVersion(v.latest.version, r.version) ? r : null;
 }

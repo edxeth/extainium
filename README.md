@@ -77,10 +77,16 @@ stays dismissed across updates.
   update wants more, the card says what is new ("Wants new access: read and
   change data on all websites; manage your downloads") and waits for
   **Install anyway** or **Not now**; a popup row or **Update all** stops
-  there too and points to the card. **Install anyway** shows the browser's
-  **Add extension** prompt, which lists all the access of that version; once
-  added, Chromium grants it and the extension stays on (a browser's own
-  automatic update would instead turn the extension off until you approve).
+  there too and points to the card. The card names every new site (with
+  its port, path and scheme where they matter) and permission. When
+  Extainium has not yet seen the browser confirm an install of the running
+  version, it cannot know where that version's content scripts run, and says
+  that their sites may not be new. **Install anyway** opens the browser's
+  **Add extension** prompt, which shows the browser's own warnings (some
+  permissions have none). In upstream Chromium, adding it grants this
+  version's access, except sites you withheld and file access you have not
+  allowed, and an extension that was turned off stays off; Titanium's own
+  install path was not checked.
   A first install has no comparison. A paused or waiting update is not
   compared until it is offered.
 - **Pre-releases:** off by default; turn on **Include pre-releases** per repo under

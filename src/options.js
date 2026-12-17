@@ -396,15 +396,15 @@ function identityNotice(key, change, title) {
 // The update of v asks for more access than the installed extension holds
 // (review: ui-logic accessReviewOf): what is new, and Install anyway (hands off
 // that build, agreeing to exactly this access; more asks again) or Not now.
-// After Add at the browser's prompt, which lists all the access the version
-// asks for, Chromium grants it and the extension stays on (crx_installer.cc
-// grants it before the update is registered, so no permissions-increase
-// disable follows; see DESIGN.md).
+// The hint says only what upstream Chromium's source supports (see DESIGN.md):
+// the prompt shows permission warnings, Add grants the requested access before
+// the update registers, withheld sites and file access stay as the user set
+// them, and a disabled extension stays disabled.
 function accessNotice(v, review, title, needs) {
   const { key } = v;
   return h("div", { className: "notice" },
     h("p", {}, h("strong", {}, `${title} ${review.version} asks for more access than ${review.fromVersion}.`), " ", accessReviewText(review)),
-    h("p", { className: "hint" }, "Install anyway shows the browser's Add extension prompt, which lists all the access this version asks for. Once you add it, the extension has this access without asking again."),
+    h("p", { className: "hint" }, "Install anyway opens the browser's Add extension prompt. It shows the browser's own warnings, which leave out permissions that have none (such as storage). In upstream Chromium, Add grants this version's access, except sites you withheld and file access you have not allowed, and an extension that was off stays off."),
     h("div", { className: "card-actions" },
       h("button", {
         "data-ctl": "access-install", "aria-label": `Install ${title} ${review.version} anyway`,
@@ -489,8 +489,9 @@ function card(v) {
   // The lib's canInstall: a downloadable build (a self-hosted "noupdate" has none).
   const canInstall = offersInstall(v);
   // An update held for more access: its notice holds the install actions.
-  // Also on a held-back card for a release picked under More (accessReviewOf decides).
-  const review = v.canInstall && !identity ? accessReviewOf(v) : null;
+  // Also on a held-back card for a release picked under More, and for a release
+  // other than an installable latest (accessReviewOf decides).
+  const review = !identity ? accessReviewOf(v) : null;
   // A migration that could not convert the pattern asks for the asset again: a
   // to-do on the "No asset" card, not a failed check. Once a template is set it is stale.
   const converted = isConversionError(record.error);
@@ -658,7 +659,11 @@ function olderReleases(key, record, title) {
     h("div", { className: "field" }, select,
       h("button", {
         "data-ctl": "release-install", "aria-label": `Install selected release of ${title}`,
-        onclick: () => cardAct(key, (progress) => installRelease(key, select.value, progress).then(() => null), "Install"),
+        onclick: () => cardAct(key, (progress) => installRelease(key, select.value, progress).then((res) => {
+          // Held for access: the card's notice shows what is new.
+          if (res && res.accessReview) announce(accessReviewText(res.accessReview));
+          return null;
+        }), "Install"),
       }, "Install")));
 }
 
