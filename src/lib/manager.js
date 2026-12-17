@@ -799,7 +799,7 @@ export const setPrereleases = operation(async (key, includePrereleases) => {
 // Each CRX handed to the browser gets an "install:<token>" entry:
 //   { token, repoKey|null, extensionId, version|null, installed: {tag, digest, version},
 //     crxHash, fromVersion|null, signedWith|null, downloadId|null, startedAt|null,
-//     downloadDone, promptAt|null, promptSeq?, at, confirmedAt|null, fileGone, removeError|null,
+//     downloadDone, promptAt|null, promptFrom?, promptTo?, promptSeq?, at, confirmedAt|null, fileGone, removeError|null,
 //     refusalCandidate? }
 // version: the manifest version while the entry is pending; null once it ended
 // without being confirmed (failed, detached, or resolved by another entry).
@@ -812,10 +812,16 @@ export const setPrereleases = operation(async (key, includePrereleases) => {
 // downloadDone: the hand-off download completed, so the browser shows its
 // "Add extension?" prompt; promptAt: when that was (the browser's completion
 // time; null before; entries of older versions lack it and count from at).
+// promptFrom, promptTo: the earliest and the latest time the prompt can have
+// appeared (promptBounds): both the download's end time from the browser when
+// it reports one, else from the hand-off's start to the time Extainium saw
+// the completion. These, not promptAt (taken once the state lock is free),
+// order prompts (newestPrompts). Entries stored before them lack them: their
+// order is unknown.
 // promptSeq: the order in which hand-offs saw their own downloads complete
 // (1, 2, ...): those completions are serialized by the operation lock, so it
-// orders prompts within one clock tick. A completion the sweep recovered
-// (its page went away) has none: its order among same-time prompts is unknown.
+// orders such prompts even at the same end time. A completion the sweep
+// recovered (its page went away) has none.
 // refusalCandidate: a desktop hand-off (installNeedsFlag) whose download
 // completed within INSTALL_REFUSED_MS of its start: true until judged
 // (judgeRefusal), then false.
@@ -943,17 +949,34 @@ const promptTime = (e) => e.promptAt ?? e.at;
 
 // Unconfirmed entries in the order their prompts appeared, newest first:
 // entries whose download completed, by promptTime, then by promptSeq; then
-// those still in flight, newest first. Same-time prompts without promptSeq
-// have no known order (newestPrompts).
+// those still in flight, newest first. Which prompts may still be the newest
+// one is newestPrompts's decision, not this order's.
 const promptOrder = (a, b) => Number(b.downloadDone) - Number(a.downloadDone) || promptTime(b) - promptTime(a)
   || (b.promptSeq ?? 0) - (a.promptSeq ?? 0) || b.at - a.at;
 
-// The prompted entries of applied (promptOrder) that may be the newest
-// prompt: applied[0], and every entry of its prompt time unless all of
-// those carry promptSeq (then their order is known).
+// [earliest, latest] time entry e's prompt can have appeared (promptFrom,
+// promptTo); without them, from its hand-off on with no known end.
+const promptBounds = (e) => [e.promptFrom ?? e.startedAt ?? e.at, e.promptTo ?? Infinity];
+
+// True when entry f's prompt certainly appeared after entry e's: both seen
+// live in that order (promptSeq), or f's earliest time after e's latest.
+const promptedAfter = (f, e) => (f.promptSeq != null && e.promptSeq != null && f.promptSeq > e.promptSeq)
+  || promptBounds(f)[0] > promptBounds(e)[1];
+
+// The prompted entries of applied that may be the newest prompt: every one
+// no other prompt certainly came after; all of them when the evidence
+// contradicts itself (a clock change can set promptSeq against the times).
 function newestPrompts(applied) {
-  const tied = applied.filter((e) => e.downloadDone && promptTime(e) === promptTime(applied[0]));
-  return tied.every((e) => e.promptSeq != null) ? [applied[0]] : tied;
+  const prompted = applied.filter((e) => e.downloadDone);
+  const newest = prompted.filter((e) => !prompted.some((f) => f !== e && promptedAfter(f, e)));
+  return newest.length ? newest : prompted;
+}
+
+// promptFrom and promptTo of entry e whose completed download is item (or
+// none), seen at now.
+function completionBounds(e, item, now) {
+  const end = item && item.endTime ? Date.parse(item.endTime) : NaN;
+  return Number.isFinite(end) ? { promptFrom: end, promptTo: end } : { promptFrom: e.startedAt ?? e.at, promptTo: now };
 }
 
 // True while install entry e is in flight: its download may still complete.
@@ -1035,8 +1058,12 @@ async function handOff(crx, { repoKey: key, extensionId, manifest, installed, cl
     }
     const now = Date.now();
     // Its prompt is up now; earlier pending entries stay (any of them may still apply).
-    const promptSeq = e.promptAt === null ? (await listInstalls()).reduce((max, x) => Math.max(max, x.promptSeq ?? 0), 0) + 1 : e.promptSeq;
-    e = { ...e, downloadDone: true, promptAt: e.promptAt ?? now, ...(promptSeq != null ? { promptSeq } : {}) };
+    if (e.promptAt == null) {
+      const promptSeq = (await listInstalls()).reduce((max, x) => Math.max(max, x.promptSeq ?? 0), 0) + 1;
+      const [item] = e.downloadId === null ? [] : await chrome.downloads.search({ id: e.downloadId });
+      e = { ...e, promptAt: now, promptSeq, ...completionBounds(e, item, now) };
+    }
+    e = { ...e, downloadDone: true };
     if (needsFlag && !e.confirmedAt && e.version && e.startedAt && e.promptAt - e.startedAt < INSTALL_REFUSED_MS) e.refusalCandidate = true;
     // management.onInstalled may have come first.
     if (e.confirmedAt) e = await deleteCopy(e, { quiet: true });
@@ -1151,7 +1178,8 @@ function appliedBuild(applied, version) {
 // others end. When several were prompted, the newest stays pending: its
 // prompt may still be unanswered while the event came from an earlier
 // accepted one, so only its own later evidence resolves it; so do all
-// prompts of that time when their order is unknown (newestPrompts). Several in
+// prompts that may be the newest when their order is uncertain
+// (newestPrompts). Several in
 // flight and none prompted (possible only after pages went away) stay
 // pending too: their prompts are yet to come. Every entry of the extension
 // that stays pending gets fromVersion info.version (a later change from it is
@@ -1291,7 +1319,8 @@ export async function sweepDownloads(now = Date.now()) {
         }
         failed = !!item && item.state === "interrupted";
         if (failed) e = { ...e, version: null, signedWith: null }; // installs nothing
-        e = { ...e, downloadDone: true, promptAt: e.promptAt ?? completedAt(e, item) };
+        if (e.promptAt == null) e = { ...e, promptAt: completedAt(e, item), ...completionBounds(e, item, now) };
+        e = { ...e, downloadDone: true };
         if (!e.confirmedAt && e.version && item && completedAtOnce(item) && (needsFlag ??= await installNeedsFlag())) e.refusalCandidate = true;
       }
       if (!e.fileGone && e.refusalCandidate) e = await judgeRefusal(e, (await chrome.downloads.search({ id: e.downloadId }))[0]);

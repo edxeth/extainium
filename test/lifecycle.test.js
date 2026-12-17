@@ -222,6 +222,8 @@ test("a second build of the same extension version ends nothing; their event rec
 
 // Pending entries of two builds of one ID and version (as an older Extainium
 // could leave them): the event cannot say which, so only the version is recorded.
+// They carry only their hand-off start (at), which does not order their prompts
+// (a download whose page went away can complete last), so both stay pending.
 test("an install event matching pending entries of two different builds records the version without a digest", async () => {
   const key = await crxKey();
   const env = fakeChrome({ extensions: [{ id: key.id, version: "1.0", name: "Example", enabled: true }] });
@@ -239,7 +241,8 @@ test("an install event matching pending entries of two different builds records 
   await browserInstalls(env, key.id, "1.0");
   const [view] = await trackedView();
   assert.deepEqual(view.record.installed, { tag: null, digest: null, version: "1.0" });
-  assert.deepEqual(env.removed, [2], "the earlier one is resolved; the newest stays pending");
+  assert.deepEqual(env.removed, [], "either may be the newest prompt: both stay pending");
+  assert.deepEqual(["install:a", "install:b"].map((k) => env.store[k].version), ["1.0", "1.0"]);
 });
 
 // F5: a local CRX never belongs to a tracked repo, even when one is selected;

@@ -17,7 +17,7 @@ import { readFileSync } from "node:fs";
 import fc from "fast-check";
 import { extensionIdFromSpki, packCrx3 } from "../src/lib/crx.js";
 import * as manager from "../src/lib/manager.js";
-import { newRecord, newSourceRecord } from "../src/lib/store.js";
+import { newRecord, newSourceRecord, withStateLock } from "../src/lib/store.js";
 import { compareVersions } from "../src/lib/releases.js";
 import { buildZip, crc32, parseZip, readManifest } from "../src/lib/zip.js";
 import { offersInstall } from "../src/ui-logic.js";
@@ -689,4 +689,87 @@ test("prompts with the same time and no observed order both stay pending after a
     delete env.store["install:old"];
     delete env.store["install:new"];
   }
+});
+
+// A live hand-off records its completion only once it gets the state lock; a download whose page
+// went away completes unobserved. Their order comes from the browser's completion times.
+test("a live completion delayed by the state lock does not outrank a later recovered completion", async () => {
+  const key = await crxKey();
+  const crx = await packCrx3(zip, key.pkcs8);
+  const env = fakeChrome({ extensions: [{ id: key.id, version: "0.9", name: "Example", enabled: true, installType: "normal" }] });
+  env.store.schema = 2;
+  env.setPlatform("android");
+  env.nextDownloadId = 2;
+  env.newDownloadState = "in_progress";
+  const iso = (ms) => new Date(ms).toISOString();
+  env.files.set(1, { filename: "old", bytes: crx, state: "in_progress", exists: true, startTime: iso(1000) });
+  env.store["install:old"] = {
+    token: "old", repoKey: null, extensionId: key.id, version: "1.0", installed: { tag: "old", digest: "sha256:old", version: "1.0" }, crxHash: "old",
+    fromVersion: "0.9", signedWith: null, downloadId: 1, startedAt: 1000, downloadDone: false, promptAt: null, at: 1000, confirmedAt: null, fileGone: false, removeError: null,
+  };
+  let now = 2000;
+  const realNow = Date.now;
+  Date.now = () => now;
+  try {
+    let searched;
+    const started = new Promise((r) => (searched = r));
+    env.searchHook = async (id) => { if (id === 2) searched(); };
+    const live = manager.installFile(crx, "new.crx");
+    await started;
+    let entered, release;
+    const held = new Promise((r) => (entered = r));
+    const gate = new Promise((r) => (release = r));
+    const lock = withStateLock(async () => { entered(); await gate; });
+    await held;
+    // the live download completes at 2000; its bookkeeping waits for the lock
+    Object.assign(env.files.get(2), { state: "complete", endTime: iso(2000) });
+    env.emitChanged({ id: 2, state: { current: "complete" } });
+    // the abandoned one completes at 2010
+    now = 2010;
+    Object.assign(env.files.get(1), { state: "complete", endTime: iso(2010) });
+    now = 2020;
+    release();
+    await lock;
+    const { token } = await live;
+    env.searchHook = null;
+    await sweepDownloads(now);
+    env.install(key.id, "1.0");
+    await manager.handleExtensionInstalled({ id: key.id, version: "1.0" });
+    assert.ok(env.store["install:old"]?.version, "the last prompt (2010) may still be answered");
+    assert.equal(env.store["install:" + token]?.version ?? null, null, "the earlier prompt (2000) is resolved");
+  } finally { Date.now = realNow; }
+});
+
+// Entries stored before completion times were kept (no promptFrom/promptTo) have no certain order.
+test("prompted entries without completion bounds both stay pending after an install event", async () => {
+  const key = await crxKey();
+  const env = fakeChrome({ extensions: [{ id: key.id, version: "1.3", name: "Example", enabled: true, installType: "normal" }] });
+  env.store.schema = 2;
+  env.store["repo:o/r"] = { ...newRecord("o", "r"), extensionId: key.id };
+  const entry = (token, promptAt) => ({
+    token, repoKey: "o/r", extensionId: key.id, version: "1.3", installed: { tag: token, digest: `sha256:${token}`, version: "1.3" }, crxHash: token,
+    fromVersion: "1.2", signedWith: null, downloadId: null, downloadDone: true, promptAt, at: 100, confirmedAt: null, fileGone: true, removeError: null,
+  });
+  env.store["install:old"] = entry("old", 200);
+  env.store["install:new"] = entry("new", 300);
+  await manager.handleExtensionInstalled({ id: key.id, version: "1.3" });
+  assert.ok(env.store["install:old"]?.version && env.store["install:new"]?.version, "either may be the last prompt");
+  assert.equal(env.store["repo:o/r"].installed.digest, null);
+});
+
+// The browser's clock and promptSeq can disagree (a clock change): then no prompt is the certain newest, and all stay pending.
+test("contradicting order evidence keeps every prompt pending", async () => {
+  const key = await crxKey();
+  const env = fakeChrome({ extensions: [{ id: key.id, version: "1.3", name: "Example", enabled: true, installType: "normal" }] });
+  env.store.schema = 2;
+  env.store["repo:o/r"] = { ...newRecord("o", "r"), extensionId: key.id };
+  const entry = (token, promptSeq, end) => ({
+    token, repoKey: "o/r", extensionId: key.id, version: "1.3", installed: { tag: token, digest: `sha256:${token}`, version: "1.3" }, crxHash: token,
+    fromVersion: "1.2", signedWith: null, downloadId: null, downloadDone: true, promptAt: end, promptFrom: end, promptTo: end, promptSeq,
+    at: 100, confirmedAt: null, fileGone: true, removeError: null,
+  });
+  env.store["install:a"] = entry("a", 1, 300);
+  env.store["install:b"] = entry("b", 2, 200);
+  await manager.handleExtensionInstalled({ id: key.id, version: "1.3" });
+  assert.ok(env.store["install:a"]?.version && env.store["install:b"]?.version);
 });
