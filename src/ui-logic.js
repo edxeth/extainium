@@ -173,9 +173,11 @@ export function fileInstallStatus(state, watch, extVersion) {
 export const isFileInstallEvent = (info, watch) => !!watch && info.id === watch.id && sameVersion(info.version, watch.version);
 
 // True when trackedView entry v's pending hand-off (pendingInstall) is its
-// latest build: the same tag, or the same version by value (the CRX may spell
-// "1.3" what the update server announced as "1.03").
+// latest build: a GitHub build by its release tag, exactly (another release
+// can hold the same manifest version); a store or update-URL build by version
+// value (the CRX may spell "1.3" what the update server announced as "1.03").
 export function waitingForBrowser(v) {
-  const latest = v.latest.tag || v.latest.version;
-  return !!v.pendingInstall && (v.pendingInstall.tag === latest || sameVersion(v.pendingInstall.version, latest));
+  if (!v.pendingInstall) return false;
+  if (v.source === "github") return v.pendingInstall.tag === v.latest.tag;
+  return sameVersion(v.pendingInstall.version, v.latest.version);
 }

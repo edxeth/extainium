@@ -177,13 +177,20 @@ test("the install from a file reads the browser's 1.3 as the file's 1.03", () =>
 });
 
 // The popup says "waiting for the browser" when the pending hand-off is the latest build.
-test("the popup's pending hand-off matches the latest build by tag, or by version value", () => {
-  const v = (latest, pendingInstall) => ({ latest, pendingInstall });
-  assert.equal(waitingForBrowser(v({ version: "1.03" }, { version: "1.3", tag: null })), true);
-  assert.equal(waitingForBrowser(v({ version: "1.03" }, { version: "1.2", tag: null })), false);
-  assert.equal(waitingForBrowser(v({ tag: "v2", version: undefined }, { version: "2.0", tag: "v2" })), true);
-  assert.equal(waitingForBrowser(v({ tag: "v2" }, { version: "2.0", tag: "v1" })), false);
-  assert.equal(waitingForBrowser(v({ version: "1.0" }, null)), false);
+// GitHub builds are identified by their release tag (exactly); store and update-URL builds by version value.
+test("the popup's pending hand-off matches the latest build by exact tag on GitHub, by version value otherwise", () => {
+  const v = (source, latest, pendingInstall) => ({ source, latest, pendingInstall });
+  for (const source of ["cws", "updateUrl"]) {
+    assert.equal(waitingForBrowser(v(source, { version: "1.03" }, { version: "1.3", tag: null })), true, source);
+    assert.equal(waitingForBrowser(v(source, { version: "1.03" }, { version: "1.2", tag: null })), false, source);
+    assert.equal(waitingForBrowser(v(source, { version: "1.0" }, null)), false, source);
+  }
+  assert.equal(waitingForBrowser(v("github", { tag: "v2" }, { version: "2.0", tag: "v2" })), true);
+  assert.equal(waitingForBrowser(v("github", { tag: "v2" }, { version: "2.0", tag: "v1" })), false);
+  // an older release whose manifest version equals the latest tag by value, or even in spelling
+  assert.equal(waitingForBrowser(v("github", { tag: "1.03" }, { version: "1.3", tag: "1.02" })), false);
+  assert.equal(waitingForBrowser(v("github", { tag: "1.03" }, { version: "1.03", tag: "1.02" })), false);
+  assert.equal(waitingForBrowser(v("github", { tag: "1.03" }, { version: "1.3", tag: "1.03" })), true);
 });
 
 // ---- F14: the error count follows the records' current errors ----
