@@ -69,6 +69,20 @@ stays dismissed across updates.
   needs access to a site also continues in that tab, which asks for the
   access first (**Allow and update**). A failed update says why on its row or
   card.
+- **More access:** before an update goes to the browser, Extainium compares
+  the access the new version asks for (permissions, host permissions,
+  content script sites) with what the installed extension holds, as the
+  browser reports it (or as the package Extainium installed last asked, for
+  what the browser does not report, such as content script sites). When the
+  update wants more, the card says what is new ("Wants new access: read and
+  change data on all websites; manage your downloads") and waits for
+  **Install anyway** or **Not now**; a popup row or **Update all** stops
+  there too and points to the card. **Install anyway** shows the browser's
+  **Add extension** prompt, which lists all the access of that version; once
+  added, Chromium grants it and the extension stays on (a browser's own
+  automatic update would instead turn the extension off until you approve).
+  A first install has no comparison. A paused or waiting update is not
+  compared until it is offered.
 - **Pre-releases:** off by default; turn on **Include pre-releases** per repo under
   **More**. **Install a specific release** there installs any listed release.
 - **Release notes:** when a GitHub release is offered, its card shows **What's

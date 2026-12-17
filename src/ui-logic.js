@@ -3,6 +3,7 @@
 
 import { CWS_ORIGINS, originOf, parseSourceInput } from "./lib/sources.js";
 import { sameVersion } from "./lib/releases.js";
+import { describeAccess } from "./lib/access.js";
 
 // "https://host/*" -> "host".
 export const hostOf = (origin) => origin.replace(/^[a-z]+:\/\//, "").replace(/\/\*?$/, "");
@@ -124,12 +125,14 @@ export function listGroups(view) {
 
 // The popup's headline for trackedView's view: { state: "empty" | "update" |
 // "attention" | "not-applied" | "current", updates, attention (entries that
-// need a look in Extainium: an identity change, or a server that offers no
-// build to this browser), notApplied (handed off, not applied by the browser
+// need a look in Extainium: an identity change, a server that offers no
+// build to this browser, or an update whose latest build waits for an access
+// review on its card), notApplied (handed off, not applied by the browser
 // yet: trackedView's "not-applied"), headline }.
 export function popupSummary(view) {
-  const updates = view.filter((v) => v.state === "update");
-  const attention = view.filter((v) => v.state === "identity-change" || v.state === "not-offered");
+  const reviewing = (v) => v.state === "update" && heldLatest(v);
+  const updates = view.filter((v) => v.state === "update" && !reviewing(v));
+  const attention = view.filter((v) => v.state === "identity-change" || v.state === "not-offered" || reviewing(v));
   const notApplied = view.filter((v) => v.state === "not-applied");
   const state = !view.length ? "empty" : updates.length ? "update" : attention.length ? "attention" : notApplied.length ? "not-applied" : "current";
   const headline = state === "empty"
@@ -237,7 +240,7 @@ export function popupUpdates({ install, openTab, onChange = () => {} }) {
             set(v.key, { busy: true, text: "Waiting for another action…" });
             return () => set(v.key, { busy: true, text: "" });
           });
-        set(v.key, done ? null : { text: "Nothing to update any more." });
+        set(v.key, done ? (done.accessReview ? { text: "It wants new access. Review it in Extainium." } : null) : { text: "Nothing to update any more." });
       } catch (error) {
         set(v.key, { error });
       }
@@ -308,3 +311,30 @@ export function listImportCounts(items) {
   for (const i of items) counts[i.status]++;
   return counts;
 }
+
+// ---- An update that asks for more access (lib manager.js reviewAccessNow) ----
+
+// The accessReview of trackedView entry v that its card shows, or null: the
+// review is of the extension that runs now, at the version it was compared
+// with, and its build can still be installed (a GitHub release still listed,
+// another source's latest version). Otherwise the next install compares again.
+// A held-back update (state "paused" or "waiting") shows no review of its
+// latest build: the hold decides first, and the review shows once the update
+// is offered. A review of another release (Install a specific release, which
+// works while paused) still shows, as the user asked for that release.
+export function accessReviewOf(v) {
+  const r = v.record && v.record.accessReview;
+  if (!r || v.state === "identity-change" || !v.ext || v.ext.id !== r.extensionId || !sameVersion(v.ext.version, r.fromVersion)) return null;
+  if ((v.state === "paused" || v.state === "waiting") && (v.source !== "github" || !v.latest || r.tag === v.latest.tag)) return null;
+  if (v.source === "github") return (v.record.releases || []).some((rel) => rel.tag === r.tag) ? r : null;
+  return v.canInstall && v.latest && sameVersion(v.latest.version, r.version) ? r : null;
+}
+
+// True when v's latest build waits for an access review (accessReviewOf).
+function heldLatest(v) {
+  const r = accessReviewOf(v);
+  return !!r && (v.source === "github" ? !!v.latest && r.tag === v.latest.tag : true);
+}
+
+// review's new access in one sentence: "Wants new access: <phrase>; <phrase>."
+export const accessReviewText = (review) => `Wants new access: ${describeAccess(review).join("; ")}.`;

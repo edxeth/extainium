@@ -12,8 +12,9 @@ import { newRecord } from "../src/lib/store.js";
 import { updatesXml } from "../scripts/release-files.js";
 import { fakeChrome, fakeGithub } from "./helpers/fake-chrome.js";
 import { fakeUpdateServers } from "./helpers/fake-update.js";
+import { accessReviewOf, accessReviewText, listGroups, popupSummary, popupUpdates } from "../src/ui-logic.js";
 
-const { dismissAccessReview, exportBackup, importBackup, installRelease, installUpdate, trackInstalled, trackedView } = manager;
+const { dismissAccessReview, exportBackup, importBackup, installRelease, installUpdate, setMinReleaseAge, setPaused, trackInstalled, trackedView } = manager;
 const K = "o/r";
 const T = { timeout: 20000 };
 
@@ -151,7 +152,118 @@ test("Extainium's own update compares with its own manifest", T, async () => {
   assert.equal(env.handedOff.length, 1);
 });
 
+// ---- The pages (ui-logic.js), fed with real trackedView entries ----
+
+test("the card shows a review while its build is installable over the version it was compared with", T, async () => {
+  const env = profile();
+  await installRelease(K);
+  let [v] = await trackedView();
+  assert.equal(accessReviewOf(v), v.record.accessReview);
+  assert.match(accessReviewText(v.record.accessReview), /^Wants new access: .+; .+\.$/, "sites and the permission, in one sentence");
+  env.install(KEY.id, "1.5");
+  [v] = await trackedView();
+  assert.equal(accessReviewOf(v), null, "the installed version changed since: the next install compares again");
+  env.install(KEY.id, "1.0");
+  record(env).releases = [];
+  [v] = await trackedView();
+  assert.equal(accessReviewOf(v), null, "the reviewed release is gone");
+});
+
+test("the popup lists a held update for review in Extainium, not as an update to run", T, async () => {
+  profile();
+  let [v] = await trackedView();
+  assert.deepEqual(popupSummary([v]).updates.map((x) => x.key), [K]);
+  await installRelease(K);
+  [v] = await trackedView();
+  const summary = popupSummary([v]);
+  assert.deepEqual([summary.updates.length, summary.attention.map((x) => x.key), summary.state], [0, [K], "attention"]);
+});
+
+// A review of an older release (Install a specific release) does not hide the latest update from the popup.
+test("the popup still offers the latest update while an older release waits for review", T, async () => {
+  const env = profile();
+  await installRelease(K);
+  const r = record(env);
+  r.releases.push({ ...r.releases[0], tag: "v1" });
+  r.accessReview.tag = "v1";
+  const [v] = await trackedView();
+  assert.ok(accessReviewOf(v), "the card shows the review of v1");
+  assert.deepEqual(popupSummary([v]).updates.map((x) => x.key), [K]);
+});
+
+test("a popup row whose update is held says to review it in Extainium", T, async () => {
+  profile();
+  const [v] = await trackedView();
+  const updates = popupUpdates({ install: (key) => installUpdate(key), openTab: async () => {} });
+  await updates.update(v);
+  const row = updates.row(K);
+  assert.ok(row && !row.busy && !row.error && /Extainium/.test(row.text), JSON.stringify(row));
+});
+
+// ---- With held-back updates (hold.js: Pause updates, minimum release age) ----
+
+// The popup's update and Update all never start on a held record, so no review starts either.
+test("a paused or waiting update starts no access review from the popup or Update all", T, async () => {
+  for (const hold of [(env) => setPaused(K, true), (env) => setMinReleaseAge(365)]) {
+    const env = profile();
+    record(env).releases[0].publishedAt = new Date().toISOString();
+    await hold(env);
+    assert.equal(await installUpdate(K), null);
+    assert.equal(env.handedOff.length, 0);
+    assert.ok(!record(env).accessReview);
+  }
+});
+
+// One place per entry: a held update with a stored review counts as held, not as a review.
+test("a held update shows no review of its latest build and counts once, under Held back", T, async () => {
+  const env = profile();
+  await installRelease(K);
+  await setPaused(K, true);
+  const [v] = await trackedView();
+  assert.equal(v.state, "paused");
+  assert.equal(accessReviewOf(v), null);
+  const summary = popupSummary([v]);
+  assert.deepEqual([summary.updates.length, summary.attention.length], [0, 0]);
+  assert.deepEqual(listGroups([v]).map((g) => g.id), ["held"]);
+  await setPaused(K, false);
+  const [again] = await trackedView();
+  assert.ok(accessReviewOf(again), "offered again: the review shows");
+  assert.deepEqual(popupSummary([again]).attention.map((x) => x.key), [K]);
+  assert.deepEqual(listGroups([again]).map((g) => g.id), ["updates"]);
+  assert.equal(env.handedOff.length, 0);
+});
+
+// Install a specific release works while paused; a stop for access there is the user's to answer.
+test("a release installed by hand on a paused record is still checked, and its review shows", T, async () => {
+  const env = profile();
+  const r = record(env);
+  r.releases.push({ ...r.releases[0], tag: "v1", assets: [{ ...r.releases[0].assets[0], name: "x-1.zip", url: "https://github.com/o/r/releases/download/v1/x-1.zip" }] });
+  fakeGithub([{ tag: "v2", assets: [{ name: "x-2.zip", bytes: zipOf(NEW) }] }, { tag: "v1", assets: [{ name: "x-1.zip", bytes: zipOf({ ...NEW, version: "1.9" }) }] }]);
+  await setPaused(K, true);
+  const res = await installRelease(K, "v1");
+  assert.equal(res.accessReview.tag, "v1");
+  assert.equal(env.handedOff.length, 0);
+  const [v] = await trackedView();
+  assert.equal(v.state, "paused");
+  assert.deepEqual(accessReviewOf(v), res.accessReview);
+  assert.equal(popupSummary([v]).attention.length, 0, "the popup leaves a held record alone");
+});
+
 // Backups keep lastAccess (stored data); a backup without it still imports.
+test("a backup keeps lastAccess and paused together, without the review", T, async () => {
+  const env = profile();
+  record(env).lastAccess = { extensionId: KEY.id, version: "1.0", permissions: ["storage"], hosts: ["https://example.com/*"] };
+  await installRelease(K);
+  await setPaused(K, true);
+  const backup = await exportBackup();
+  const fresh = fakeChrome();
+  fresh.store.schema = 2;
+  fakeGithub([]);
+  await importBackup(backup);
+  const r = fresh.store["repo:" + K];
+  assert.deepEqual([r.paused, r.lastAccess, r.accessReview], [true, record(env).lastAccess, undefined]);
+});
+
 test("lastAccess round-trips through a backup; a malformed one is refused", T, async () => {
   const env = profile(NEW, null);
   await installRelease(K);
@@ -163,6 +275,7 @@ test("lastAccess round-trips through a backup; a malformed one is refused", T, a
   fakeGithub([]);
   await importBackup(backup);
   assert.deepEqual(fresh.store["repo:" + K].lastAccess, saved);
+  assert.equal(fresh.store["repo:" + K].accessReview, undefined, "a review is not in backups");
   const parsed = JSON.parse(backup);
   delete parsed.repos[0].lastAccess;
   fakeChrome().store.schema = 2;

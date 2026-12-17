@@ -17,6 +17,8 @@ import { PAGE_BUTTON_PERMISSIONS, pageButtonGranted } from "./page-button.js";
 import { addListEntry, previewList, saveList } from "./lib/manager.js";
 import { entryLabel, entrySourceLabel } from "./lib/sharelist.js";
 import { listImportCounts, listImportOrigins } from "./ui-logic.js";
+import { dismissAccessReview } from "./lib/manager.js";
+import { accessReviewOf, accessReviewText } from "./ui-logic.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -389,6 +391,34 @@ function identityNotice(key, change, title) {
       h("button", { "data-ctl": "identity", "aria-label": `Use the new ID for ${title}`, onclick: () => cardAct(key, async () => { await confirmIdentityChange(key); }) }, "Use the new ID")));
 }
 
+// The update of v asks for more access than the installed extension holds
+// (review: ui-logic accessReviewOf): what is new, and Install anyway (hands off
+// that build, agreeing to exactly this access; more asks again) or Not now.
+// After Add at the browser's prompt, which lists all the access the version
+// asks for, Chromium grants it and the extension stays on (crx_installer.cc
+// grants it before the update is registered, so no permissions-increase
+// disable follows; see DESIGN.md).
+function accessNotice(v, review, title, needs) {
+  const { key } = v;
+  return h("div", { className: "notice" },
+    h("p", {}, h("strong", {}, `${title} ${review.version} asks for more access than ${review.fromVersion}.`), " ", accessReviewText(review)),
+    h("p", { className: "hint" }, "Install anyway shows the browser's Add extension prompt, which lists all the access this version asks for. Once you add it, the extension has this access without asking again."),
+    h("div", { className: "card-actions" },
+      h("button", {
+        "data-ctl": "access-install", "aria-label": `Install ${title} ${review.version} anyway`,
+        onclick: () => {
+          const asked = requestOrigins(needs, false);
+          cardAct(key, async (progress) => {
+            await asked;
+            const res = await installRelease(key, v.source === "github" ? review.tag : undefined, progress, { acceptAccess: review });
+            if (res && res.accessReview) announce(accessReviewText(res.accessReview));
+            return null;
+          }, "Install anyway");
+        },
+      }, "Install anyway"),
+      h("button", { "data-ctl": "access-dismiss", "aria-label": `Not now for ${title}`, onclick: (e) => act(e.currentTarget, () => dismissAccessReview(key), { card: key }) }, "Not now")));
+}
+
 // Install handed to the browser and not confirmed yet: still downloading, or
 // after its prompt not applied yet (the lib cannot tell an accepted prompt
 // whose update Chromium delays from a cancelled one); the entry stays until
@@ -456,6 +486,9 @@ function card(v) {
   const identity = state === "identity-change";
   // The lib's canInstall: a downloadable build (a self-hosted "noupdate" has none).
   const canInstall = offersInstall(v);
+  // An update held for more access: its notice holds the install actions.
+  // Also on a held-back card for a release picked under More (accessReviewOf decides).
+  const review = v.canInstall && !identity ? accessReviewOf(v) : null;
   // A migration that could not convert the pattern asks for the asset again: a
   // to-do on the "No asset" card, not a failed check. Once a template is set it is stale.
   const converted = isConversionError(record.error);
@@ -585,10 +618,11 @@ function card(v) {
     status.text ? h("p", { className: "card-status" }, status.busy ? h("span", { className: "spinner", "aria-hidden": "true" }) : null, status.text) : null,
     !status.busy && !status.text && pendingInstall ? pendingLine(pendingInstall, title) : null,
     status.error ? errorLine("card-error", status.error) : null,
-    (github && !record.template) || canInstall
+    review && !status.busy ? accessNotice(v, review, title, needs) : null,
+    (github && !record.template) || (canInstall && !review)
       ? h("div", { className: "card-actions" },
           github && !record.template ? h("button", { className: "primary", "data-ctl": "choose-main", "aria-label": `Choose asset for ${title}`, onclick: () => openPicker(key) }, "Choose asset") : null,
-          canInstall
+          canInstall && !review
             ? h("button", {
                 className: state === "update" || state === "not-installed" ? "primary" : "",
                 "data-ctl": "install", "aria-label": `${installLabel} ${title}`,
@@ -597,7 +631,8 @@ function card(v) {
                   const asked = requestOrigins(needs, false);
                   cardAct(key, async (progress) => {
                     await asked;
-                    await installRelease(key, undefined, progress);
+                    const res = await installRelease(key, undefined, progress);
+                    if (res && res.accessReview) announce(accessReviewText(res.accessReview));
                     return null;
                   }, installLabel);
                 },
@@ -1661,11 +1696,13 @@ async function runUpdateAll() {
   }
   show(`Updating ${plural(keys.length, "extension", "extensions")} one at a time. Each card shows its progress.`);
   let skipped = 0;
+  let held = 0;
   for (const key of keys) {
     await cardAct(key, (progress) => installUpdate(key, progress).then((done) => {
       if (!done) skipped++;
+      else if (done.accessReview) held++;
       return null;
     }), "Update");
   }
-  show(`Updates finished${skipped ? `; ${plural(skipped, "extension had", "extensions had")} nothing to update any more` : ""}. A card that failed says why.`, close);
+  show(`Updates finished${skipped ? `; ${plural(skipped, "extension had", "extensions had")} nothing to update any more` : ""}${held ? `; ${plural(held, "update wants", "updates want")} new access and waits on its card` : ""}. A card that failed says why.`, close);
 }

@@ -27,6 +27,13 @@ All notable changes to Extainium are listed here. Versions match the
   checked, but no update is offered until you turn it off. Paused and waiting
   updates are listed under **Held back**. **Install a specific release**
   still installs any release. Backups keep both settings.
+- Added a check before every update: when the new version asks for more
+  access than the installed one (new permissions, more sites, content scripts
+  on more sites), Extainium does not hand it to the browser silently. The
+  card says what is new in plain words ("Wants new access: read and change
+  data on all websites; manage your downloads") with **Install anyway** and
+  **Not now**; updates from the popup and from **Update all** stop there too.
+  A first install is not checked: the browser's prompt lists everything.
 - Added update buttons to the toolbar popup: each listed update has an
   **Update** button, and with two or more updates **Update all** opens
   Extainium in a new tab and installs them there one at a time, so the list

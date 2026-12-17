@@ -4,6 +4,7 @@ import { cardId, checkLine, plural, popupSummary, popupUpdates, updateQueue, upd
 import { startTheme } from "./theme.js";
 import { githubListing, pageListing } from "./lib/pages.js";
 import { pageOptionsUrl } from "./page-button.js";
+import { accessReviewOf, accessReviewText } from "./ui-logic.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -100,10 +101,13 @@ function row(v, action = null) {
     action);
 }
 
-// Needs a look in Extainium: a release that would install as another extension, or a
-// store or self-hosted record whose server offers no build to this browser.
+// Needs a look in Extainium: a release that would install as another extension, a
+// store or self-hosted record whose server offers no build to this browser, or an
+// update held because it asks for more access (its card asks).
 function attentionRow(v) {
-  const why = v.state === "identity-change"
+  const review = accessReviewOf(v);
+  const why = review ? `${review.tag || review.version}: ${accessReviewText(review)} Review in Extainium.`
+    : v.state === "identity-change"
     ? `${v.record.identityChange.tag || v.record.identityChange.asset} installs as a new extension. Review in Extainium.`
     : `${v.source === "cws" ? "The Chrome Web Store" : v.sourceLabel || "Its update server"} offers no build to this browser. Review in Extainium.`;
   return h("li", { "data-key": v.key },
