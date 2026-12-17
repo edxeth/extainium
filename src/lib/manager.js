@@ -183,11 +183,13 @@ export async function trackedView() {
     const pendingInstall = pending
       ? { version: pending.version, tag: pending.installed && pending.installed.tag, promptAt: pending.downloadDone ? promptTime(pending) : null }
       : null;
-    if ((state === "update" || state === "not-installed") && open.some((i) => i.downloadDone && isLatestBuild(i.installed, latest, github))) state = "not-applied";
+    // The hold comes first: a pending hand-off of an update that is held now
+    // (paused, or too young since) is not offered again; pendingInstall still explains it.
     const hold = state === "update"
       ? updateHold({ paused: !!record.paused, since: holdSince(record, latest, github), minAgeDays: minReleaseAgeDays, now })
       : null;
     if (hold) state = hold.kind;
+    if ((state === "update" || state === "not-installed") && open.some((i) => i.downloadDone && isLatestBuild(i.installed, latest, github))) state = "not-applied";
     return {
       key, record, latest, ext, state, hold,
       notes: github && latest && record.latestNotes && record.latestNotes.tag === latest.tag ? record.latestNotes.text : null,
@@ -209,11 +211,25 @@ export async function trackedView() {
 
 // When the minimum release age of latest starts (ms), or null when not known:
 // a GitHub release's publish date; for the other sources when a check first
-// found that version (record.latestSeen).
+// found that version (record.latestSeen). A record from before latestSeen
+// (or whose latestSeen names another version) counts from its last check,
+// which is never earlier than the first sighting, so the wait is never short.
 function holdSince(record, latest, github) {
   if (github) return Date.parse(latest.release.publishedAt);
   const seen = record.latestSeen;
-  return seen && sameVersion(seen.version, latest.version) ? seen.at : null;
+  if (seen && sameVersion(seen.version, latest.version)) return seen.at;
+  return Number.isFinite(record.checkedAt) ? record.checkedAt : null;
+}
+
+// Throws when an install of record key's newest build (no release chosen)
+// would hand off an update that is held back (trackedView's hold), decided
+// inside the operation so a pause or setting queued before it counts.
+async function refuseHeld(key) {
+  const v = (await trackedView()).find((x) => x.key === key);
+  if (!v || !v.hold) return;
+  const version = v.latest && (v.latest.tag || v.latest.version);
+  if (v.hold.kind === "paused") throw new Error(`install ${key}: updates are paused`);
+  throw new Error(`install ${key}: ${version} is held back until ${new Date(v.hold.until).toISOString()} (minimum release age)`);
 }
 
 // ---- Browser environment ----
@@ -360,7 +376,17 @@ export const BADGE_COLOR = "#055bcc";
 // so the badge counts that update then (background.js calls refreshBadge).
 export const HOLD_ALARM = "hold-ends";
 
+// Refreshes run one at a time across contexts (Web Lock BADGE_LOCK, never
+// held while taking another lock: ready() runs first), so a refresh that read
+// an older view cannot overwrite the badge or alarm of a newer one.
+const BADGE_LOCK = "extainium-badge";
+
 export async function refreshBadge() {
+  await ready();
+  return navigator.locks.request(BADGE_LOCK, refreshBadgeLocked);
+}
+
+async function refreshBadgeLocked() {
   const view = await trackedView();
   const n = view.filter((v) => v.state === "update").length;
   await chrome.action.setBadgeBackgroundColor({ color: BADGE_COLOR });
@@ -428,6 +454,8 @@ function feedCovers(record, feed, now) {
   if (!(now - record.fullCheckAt < FULL_CHECK_MAX_AGE_MS)) return false;
   const latest = latestFor(record);
   if (!latest) return false;
+  // Notes of the selected release missing (an older record): the API reads them.
+  if (!(record.latestNotes && record.latestNotes.tag === latest.tag)) return false;
   const entry = feed.find((e) => feedTag(e.id) === latest.tag);
   const updated = Date.parse(latest.release.updatedAt);
   if (!entry || Number.isNaN(updated) || Date.parse(entry.updated) !== updated) return false;
@@ -479,11 +507,15 @@ async function checkRepoNow(key) {
 // of the release latestFor selects, from a freshly read page (whose releases
 // carry notes); a release from a page reused on 304 keeps the stored notes
 // when they are of that release. null when nothing is selected or known.
+// Before a file is chosen (no template) nothing is selected: the notes of the
+// release the Add preview offers files of (previewReleaseOf) are kept, the
+// one a chosen file usually selects; relink reads them again otherwise.
 function notesOf(record, releases) {
   const latest = latestFor({ ...record, releases });
-  if (!latest) return null;
-  if (Object.hasOwn(latest.release, "notes")) return { tag: latest.tag, text: latest.release.notes };
-  return record.latestNotes && record.latestNotes.tag === latest.tag ? record.latestNotes : null;
+  const release = latest ? latest.release : !record.template ? previewReleaseOf(releases) : null;
+  if (!release) return null;
+  if (Object.hasOwn(release, "notes")) return { tag: release.tag, text: release.notes };
+  return record.latestNotes && record.latestNotes.tag === release.tag ? record.latestNotes : null;
 }
 
 // Checks every repo; one failure does not stop the others. Returns { updates,
@@ -532,21 +564,32 @@ async function checkSourcesNow(records) {
   // Each result is stored as it arrives, so a slow server holds back no other record's.
   await querySources(records, async (key, answer) => {
     if (answer.found) {
+      // Seen when this answer arrived, not when the check started (a slow server would shorten the wait).
+      const seenAt = Date.now();
       await updateRepo(key, (r) => ({
-        ...r, ...answer.found, latestSeen: seenOf(r, answer.found.latest, checkedAt), error: null, checkedAt, redirectOrigins: [],
+        ...r, ...answer.found, latestSeen: seenOf(r, answer.found.latest, seenAt), error: null, checkedAt, redirectOrigins: [],
       }));
       results.set(key, null);
       return;
     }
     const error = `check ${key}: ${answer.error.message}`;
     results.set(key, error);
-    await patchRepo(key, { error, checkedAt });
+    // An older record's stored version keeps its last successful sighting
+    // bound (holdSince), which this failed check must not move.
+    await updateRepo(key, (r) => ({ ...r, latestSeen: legacySeen(r, Date.now()), error, checkedAt }));
     // The origins a fetch failure names (error.neededOrigins), or none after
     // an answer, replace the remembered ones; a failure before any fetch leaves them.
     const origins = answer.error.neededOrigins || (answer.fetched ? [] : null);
     if (origins) await rememberOrigins(key, origins);
   });
   return results;
+}
+
+// latestSeen of record r that a failed check stores: unchanged, except that
+// an older record without one gets its stored latest as seen at its last check.
+function legacySeen(r, now) {
+  if (r.latestSeen || !r.latest) return r.latestSeen ?? null;
+  return { version: r.latest.version, at: Number.isFinite(r.checkedAt) ? r.checkedAt : now };
 }
 
 // The latestSeen of record r after a check found latest at time now: kept
@@ -958,7 +1001,25 @@ async function relink(key) {
   const r = await getRepo(key);
   const truncated = r.pages && r.pages.length && r.pages.length < MAX_RELEASE_PAGES && r.pages.at(-1).next;
   if (r.releases && truncated && !hasEligible(r, r.releases)) await checkRepoNow(key);
+  await readSelectedNotes(key);
   return link(key);
+}
+
+// After a selection change: when the notes of the release now selected are
+// not stored, a check reads the releases again (cachedPages reuses no cache
+// then). The notes are optional: when that check fails, the selection stands
+// and the record keeps the error and check time it had (the change cleared a
+// stale error, which must not come back as a failed check); the next check
+// reads them (feedCovers sends it to the API while they are missing).
+async function readSelectedNotes(key) {
+  const r = await getRepo(key);
+  const latest = latestFor(r);
+  if (!latest || (r.latestNotes && r.latestNotes.tag === latest.tag)) return;
+  try {
+    await checkRepoNow(key);
+  } catch {
+    await updateRepo(key, (now) => ({ ...now, error: r.error, checkedAt: r.checkedAt }));
+  }
 }
 
 export const chooseAsset = operation((key, assetName, tag) => setTemplateNow(key, deriveTemplate(assetName, tag)));
@@ -1703,6 +1764,7 @@ async function installReleaseNow(key, tag, onProgress = () => {}, { acceptAccess
   } else {
     const latest = latestFor(record);
     if (!latest) throw new Error(`install ${key}: no release has an asset matching ${record.template}`);
+    await refuseHeld(key);
     release = latest.release;
   }
   const assets = matchAssets(release, record.template);
@@ -1803,6 +1865,7 @@ async function installSourceNow(key, onProgress, acceptAccess = null) {
   }
   const latest = record.latest;
   if (!latest.codebase) throw new Error(`${what}: the update server offers nothing newer than the installed version ${latest.version}`);
+  await refuseHeld(key);
   const missing = await missingOriginsOf([originOf(latest.codebase)]);
   if (missing.length) throw new Error(`${what}: no host permission for ${missing.join(", ")}`);
   onProgress(`Downloading ${record.name || record.id} ${latest.version}…`);
@@ -2201,6 +2264,17 @@ async function saveText(filename, text, what) {
   }
 }
 
+// The latestSeen a tracked source record keeps on import of a backup record
+// whose latestSeen is backup: the earlier sighting when both name the version
+// the record knows (its latestSeen's, else its latest's); the record's own
+// otherwise. An earlier sighting of the same version is still a sighting.
+function restoredSeen(current, backup) {
+  const own = current.latestSeen || null;
+  const version = own ? own.version : current.latest && current.latest.version;
+  if (!backup || !version || !sameVersion(backup.version, version)) return own;
+  return own && own.at <= backup.at ? own : { version, at: backup.at };
+}
+
 // Imports a backup (validated as a whole first). A stored signing key is never
 // replaced: a backup key that differs is reported in conflicts and the current
 // key, ID and installation stay. Tracked repos take the backup's template,
@@ -2235,11 +2309,9 @@ export const importBackup = operation(async (text) => {
       const current = existing.get(k) || null;
       let next;
       if (sourceOf(rec) !== "github") {
-        if (current) {
-          count++; // a tracked one keeps its state
-          continue;
-        }
-        next = rec;
+        // A tracked one keeps its state, except the backup's Pause updates
+        // and an earlier sighting of the version it knows (restoredSeen).
+        next = current ? { ...current, paused: !!rec.paused, latestSeen: restoredSeen(current, rec.latestSeen) } : rec;
       } else {
         const kept = keptIds.get(k);
         const base = current || { ...rec, extensionId: null, installed: null };
@@ -2248,6 +2320,8 @@ export const importBackup = operation(async (text) => {
           template: rec.template,
           includePrereleases: rec.includePrereleases,
           paused: !!rec.paused,
+          // Notes a tracked repo fetched are newer than the backup's.
+          latestNotes: base.latestNotes ?? rec.latestNotes ?? null,
           extensionId: base.extensionId ?? (kept ? kept.keptId : rec.extensionId),
           installed: base.installed ?? (kept ? null : rec.installed),
         };

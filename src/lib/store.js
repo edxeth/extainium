@@ -27,7 +27,7 @@
 // whole inside withOpLock, a second Web Lock, so operations never interleave.
 
 import { base64Decode, extensionIdFromSpki, importSigningKey } from "./crx.js";
-import { deriveTemplate, parseRepo, validateTemplate, VERSION_TOKEN } from "./releases.js";
+import { NOTES_MAX_LENGTH, deriveTemplate, parseRepo, validateTemplate, VERSION_TOKEN } from "./releases.js";
 import { checkMinReleaseAge } from "./hold.js";
 
 export const REPO_PREFIX = "repo:";
@@ -408,8 +408,9 @@ export function migrateStorage() {
 // Repos and sources carry lastAccess (manager.js, the access of the package
 // last handed off) when the record has one; older backups lack it.
 // Optional in version 4 (older versions ignore them): paused: true on a
-// paused record (repos and sources), latestSeen { version, at } on a source
-// record, and settings { minReleaseAgeDays } when settings is given.
+// paused record (repos and sources), latestNotes { tag, text } on a GitHub
+// record, latestSeen { version, at } on a source record, and settings
+// { minReleaseAgeDays } when settings is given.
 export function makeBackup(records, keys, now = new Date(), fileKeys = {}, settings = null) {
   const paused = (r) => (r.paused ? { paused: true } : {});
   return {
@@ -425,6 +426,7 @@ export function makeBackup(records, keys, now = new Date(), fileKeys = {}, setti
       installed: r.installed,
       addedAt: r.addedAt,
       ...paused(r),
+      ...(r.latestNotes ? { latestNotes: { tag: r.latestNotes.tag, text: r.latestNotes.text } } : {}),
       ...lastAccessOf(r),
     })),
     sources: records.filter((r) => sourceOf(r) !== "github").map((r) => ({
@@ -499,6 +501,17 @@ function checkLastAccess(where, a) {
     && (a.scripts === undefined || texts(a.scripts));
   if (!ok) throw new Error(`${where}: lastAccess is not null or { extensionId, version, permissions, hosts, scripts }: ${show(a)}`);
   return { lastAccess: { extensionId: a.extensionId, version: a.version, permissions: [...a.permissions], hosts: [...a.hosts], ...(a.scripts ? { scripts: [...a.scripts] } : {}) } };
+}
+
+// latestNotes of a backup GitHub record: absent, or { tag, text (null or at
+// most NOTES_MAX_LENGTH characters) }. Throws naming where.
+function checkLatestNotes(where, notes) {
+  if (notes === undefined) return {};
+  const ok = notes && typeof notes === "object" && !Array.isArray(notes)
+    && typeof notes.tag === "string" && notes.tag.length <= 256
+    && (notes.text === null || (typeof notes.text === "string" && notes.text.length <= NOTES_MAX_LENGTH));
+  if (!ok) throw new Error(`${where}: latestNotes is not { tag, text }: ${show(notes)}`);
+  return { latestNotes: { tag: notes.tag, text: notes.text } };
 }
 
 // The CWS and update-URL records of a version 4 backup, as records.
@@ -599,6 +612,7 @@ export async function parseBackup(text) {
     }
     const installed = checkInstalled(where, r.installed);
     const paused = checkPaused(where, r.paused);
+    const latestNotes = checkLatestNotes(where, r.latestNotes);
     if (r.addedAt !== undefined && !Number.isFinite(r.addedAt)) throw new Error(`${where}: addedAt is not a number: ${show(r.addedAt)}`);
     let template;
     if (data.version >= 2) {
@@ -628,6 +642,7 @@ export async function parseBackup(text) {
       installed,
       addedAt: r.addedAt ?? Date.now(),
       ...paused,
+      ...latestNotes,
       ...checkLastAccess(where, r.lastAccess),
     });
   }

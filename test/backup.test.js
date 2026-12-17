@@ -159,6 +159,8 @@ const record = fc.record({
   installed,
   addedAt: fc.integer({ min: 0, max: 2 ** 45 }),
   paused: fc.boolean(),
+  // Optional in version 4: the notes kept of the selected release (review F6).
+  latestNotes: fc.option(fc.record({ tag: fc.string({ maxLength: 256 }), text: fc.option(fc.string({ maxLength: 2000 }), { nil: null }) }), { nil: undefined }),
 });
 const lowerKey = (r) => `${r.owner}/${r.repo}`.toLowerCase();
 const records = fc.uniqueArray(record, { maxLength: 5, selector: lowerKey });

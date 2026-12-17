@@ -144,6 +144,10 @@ const RULES = [
     "This file is not an Extainium backup, or it is damaged. Choose a file made with Export."],
   // hold.js checkMinReleaseAge (Files & settings > Updates)
   [/^set minimum release age: not a whole number of days from 0 to (\d+)/, (m) => `Enter a whole number of days from 0 to ${m[1]}; 0 offers updates at once.`],
+  // manager.js refuseHeld: the card's Update after a pause or a longer wait took effect
+  [/^install (\S+): updates are paused/, (m) => `Updates of ${m[1]} are paused, so nothing was installed. Turn off Pause updates under More to update.`],
+  [/^install \S+: (\S+) is held back until (\S+) \(minimum release age\)/, (m) =>
+    `${m[1]} is not offered before ${new Date(m[2]).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}, so nothing was installed. Files & settings sets how long new versions wait.`],
   // manager.js setPaused
   [/^pause updates of \S+: not true or false/, () => "Pause updates could not be changed. Reload the page and try again."],
   // releases.js asset template

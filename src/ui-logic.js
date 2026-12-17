@@ -147,6 +147,13 @@ export function popupSummary(view) {
   return { state, updates, attention, notApplied, headline };
 }
 
+// The soonest end of a minimum-release-age wait in view (ms), or null: the
+// Extensions page and the popup render again then, so that entry turns into an update.
+export function nextHoldEnd(view) {
+  const ends = view.filter((v) => v.state === "waiting" && v.hold).map((v) => v.hold.until);
+  return ends.length ? Math.min(...ends) : null;
+}
+
 // The release notes the card of trackedView entry v shows under "What's
 // new": v.notes (a GitHub record's latest release) while that release is an
 // update, held or not, or a hand-off not applied yet; else null.
