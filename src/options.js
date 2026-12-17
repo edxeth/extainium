@@ -10,7 +10,7 @@ import { isReleaseSource } from "./lib/forges.js";
 import { friendly } from "./friendly.js";
 import {
   addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, isFileInstallEvent, listGroups, lookupGate, notAppliedText,
-  offersInstall, plural, popupUpdateOrigins, noPromptText, updateTabToken, notesOf, noteSegments, nextHoldEnd,
+  offersInstall, plural, popupUpdateOrigins, noPromptText, updateTabToken, notesOf, noteSegments, nextHoldEnd, previewAfterLookup,
 } from "./ui-logic.js";
 import { setTheme, startTheme } from "./theme.js";
 import { pageListing } from "./lib/pages.js";
@@ -1183,7 +1183,7 @@ function renderPreview() {
     ? h("button", {
         className: "primary", "data-ctl": "preview-grant",
         // The permission prompt needs this click: ask before anything awaits.
-        onclick: (e) => runPreview(e.currentTarget, state.input, requestOrigins(needs, false)),
+        onclick: (e) => runPreview(e.currentTarget, state.input, requestOrigins(needs, false), { assetName: state.assetName, needs }),
       }, "Allow access")
     : h("button", { className: "primary", "data-ctl": "preview-add", onclick: confirmPreview }, "Add to Extainium");
   box.replaceChildren(...[
@@ -1208,12 +1208,14 @@ function renderPreview() {
   if (hadFocus) primary.focus({ preventScroll: true });
 }
 
-// Looks input up; asked: the promise of the permission request made in the click.
-async function runPreview(button, input, asked) {
+// Looks input up; asked: the promise of the permission request made in the
+// click; kept: { assetName, needs } of the preview whose Allow access asked
+// (previewAfterLookup), else null.
+async function runPreview(button, input, asked, kept = null) {
   const run = lookups.start(input);
   let existing = null;
   await act(button, async () => {
-    await asked; // declined: the preview names the hosts it still needs
+    const granted = await asked; // declined: the preview names the hosts it still needs
     let data;
     try {
       data = await previewAdd(input);
@@ -1228,9 +1230,9 @@ async function runPreview(button, input, asked) {
       setPreview(null);
       return null;
     }
-    const first = (data.kind === "github" || data.kind === "forge") && data.release && data.release.assets.find((a) => a.package);
-    setPreview({ input, token: run, data, assetName: first ? first.name : null });
-    announce(data.needsOrigins && data.needsOrigins.length ? "Allow access to look this up." : "Check what was found, then add it to Extainium.");
+    const next = previewAfterLookup(data, kept, granted);
+    setPreview({ input, token: run, data: next.data, assetName: next.assetName });
+    announce(next.data.needsOrigins && next.data.needsOrigins.length ? "Allow access to look this up." : "Check what was found, then add it to Extainium.");
     return null;
   }, "addStatus");
   if (existing && lookups.isCurrent(run)) {
@@ -1258,8 +1260,9 @@ function confirmPreview(e) {
         $("addInput").value = "";
       } else if (err.neededOrigins && err.neededOrigins.length && preview && preview.data === data) {
         // A host became necessary since the lookup (a forge's file on another host, or a
-        // redirect): the preview asks for it, and its Allow access looks the input up again.
-        setPreview({ ...preview, data: { ...data, needsOrigins: err.neededOrigins, ...(data.kind === "forge" || data.kind === "github" ? { release: null } : {}) } });
+        // redirect): the preview asks for it, keeping the release and the chosen file, and
+        // its Allow access looks the input up again.
+        setPreview({ ...preview, data: { ...data, needsOrigins: err.neededOrigins } });
       }
       throw err;
     }

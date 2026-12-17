@@ -41,6 +41,21 @@ export function askOrigins(request, origins, { required }) {
   });
 }
 
+// The Add preview after a lookup (options.js runPreview): data: previewAdd's
+// answer; kept: { assetName, needs } of the preview whose Allow access started
+// the lookup, else null; granted: whether the browser granted kept.needs.
+// Returns { data, assetName }. The release file chosen before stays chosen
+// while the release still offers it (else the first package file); hosts the
+// user declined stay asked for, also one the lookup itself does not reach (a
+// release file's redirect destination, which only Add meets).
+export function previewAfterLookup(data, kept, granted) {
+  const files = (data.kind === "github" || data.kind === "forge") && data.release ? data.release.assets.filter((a) => a.package) : [];
+  const keptFile = kept && kept.assetName && files.some((a) => a.name === kept.assetName) ? kept.assetName : null;
+  const assetName = keptFile || (files.length ? files[0].name : null);
+  if (!kept || granted || !kept.needs.length) return { data, assetName };
+  return { data: { ...data, needsOrigins: [...new Set([...(data.needsOrigins || []), ...kept.needs])] }, assetName };
+}
+
 // The DOM id of record key's card. Injective: every character other than a-z,
 // 0-9 becomes _<hex code>_ ("_" included), so "a/b-c" and "a-b/c" differ.
 export const cardId = (key) => `card-${key.replace(/[^a-z0-9]/gi, (c) => `_${c.codePointAt(0).toString(16)}_`)}`;
