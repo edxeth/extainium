@@ -20,7 +20,7 @@ import {
 
 const {
   addRepo, checkAll, checkRepo, dismissInstallBlocked, environment, exportBackup, importBackup, installFile, installRelease,
-  installedOverview, linkInstalledToGithub, removeRepo, setTemplate, trackInstalled, trackedView,
+  installedOverview, linkInstalledToGithub, previewAdd, removeRepo, setTemplate, trackInstalled, trackedView,
 } = manager;
 
 const JB_KEY = `cws:${JUST_BLACK}`;
@@ -835,4 +835,122 @@ test("the store's 1.03 is current for the browser's 1.3 and an update over 1.2",
     const [view] = await trackedView();
     assert.deepEqual([view.latest.version, view.state], ["1.03", state], installed);
   }
+});
+
+// ---- Add preview (previewAdd: read-only, read as the first check reads the server) ----
+
+const storeSnapshot = (env) => JSON.stringify(env.store);
+
+test("previewAdd reads a store item as the first check will, writes nothing, and then finds the record", async () => {
+  const env = profile({ extensions: [cwsExt(JUST_BLACK, "2", "Just Black")] });
+  fakeGithub([]);
+  const servers = fakeUpdateServers({ cws: { [JUST_BLACK]: REAL_APPS.get(JUST_BLACK) } });
+  const before = storeSnapshot(env);
+  const p = await previewAdd(`https://chromewebstore.google.com/detail/just-black/${JUST_BLACK}`);
+  assert.deepEqual(p, {
+    kind: "source", key: JB_KEY, source: "cws", id: JUST_BLACK, sourceLabel: "Chrome Web Store",
+    installed: { name: "Just Black", version: "2", icon: null }, needsOrigins: [],
+    latest: { version: "3", size: 6593 }, unavailable: null, state: "update",
+  });
+  assert.deepEqual(servers.cwsRequests.map((r) => r.xs), [[{ id: JUST_BLACK, v: "0.0.0.0", uc: "" }]], "the check's request");
+  assert.equal(storeSnapshot(env), before, "the preview writes nothing");
+  await addRepo(JUST_BLACK);
+  assert.equal((await trackedView())[0].state, p.state, "the first check agrees with the preview");
+  assert.deepEqual(await previewAdd(JUST_BLACK), { kind: "existing", key: JB_KEY });
+});
+
+// The CWS request names v=0.0.0.0, so "noupdate" means "not offered", also for an installed item.
+test("previewAdd shows a store item the store does not offer as not offered, as the check stores it", async () => {
+  const env = profile({ extensions: [cwsExt(SUSPENDER, "7", "The Great Suspender")] });
+  fakeGithub([]);
+  fakeUpdateServers({ cws: { [SUSPENDER]: REAL_APPS.get(SUSPENDER) } });
+  const p = await previewAdd(SUSPENDER);
+  assert.deepEqual([p.latest, p.unavailable, p.state], [null, { malware: true }, "not-offered"]);
+  assert.equal(Object.keys(env.store).filter((k) => k.startsWith("repo:")).length, 0);
+  await addRepo(SUSPENDER);
+  const [view] = await trackedView();
+  assert.deepEqual([view.latest, view.record.unavailable, view.state], [null, { malware: true }, "not-offered"]);
+});
+
+test("previewAdd without the store's hosts asks the server nothing and names the hosts to request", async () => {
+  const env = profile({ grant: false });
+  fakeGithub([]);
+  const servers = fakeUpdateServers({ cws: { [JUST_BLACK]: REAL_APPS.get(JUST_BLACK) } });
+  const p = await previewAdd(JUST_BLACK);
+  assert.deepEqual([p.kind, p.needsOrigins, p.latest, p.unavailable, p.state], ["source", CWS_ORIGINS, null, null, "unknown"]);
+  assert.deepEqual(servers.requests, []);
+  for (const o of CWS_ORIGINS) env.granted.add(o);
+  assert.deepEqual((await previewAdd(JUST_BLACK)).latest, { version: "3", size: 6593 });
+});
+
+// Edge items are update-URL records: the request names the installed version, so "noupdate" means up to date.
+test("previewAdd of an Edge listing asks Microsoft's update service with the installed version", async () => {
+  const env = profile({ extensions: [{ id: RSA_ID, version: "1.0", name: "Example", enabled: true, installType: "normal", icons: [{ size: 16, url: "small.png" }, { size: 128, url: "big.png" }] }] });
+  env.granted.add("https://edge.microsoft.com/*");
+  fakeGithub([]);
+  const noupdate = updatesXml({ appid: RSA_ID, version: "1.0", codebase: "https://example.org/edge.crx" }).replace(/<updatecheck [^>]*\/>/, '<updatecheck status="noupdate"/>');
+  const servers = fakeUpdateServers({ files: { [EDGE_UPDATE_URL]: noupdate } });
+  const p = await previewAdd(`https://microsoftedge.microsoft.com/addons/detail/example/${RSA_ID}`);
+  assert.equal(Object.fromEntries(new URLSearchParams(new URL(servers.requests[0]).searchParams.get("x"))).v, "1.0");
+  assert.deepEqual([p.key, p.source, p.sourceLabel, p.installed, p.latest, p.state], [
+    `url:${RSA_ID}`, "updateUrl", "Microsoft Edge Add-ons", { name: "Example", version: "1.0", icon: "big.png" }, { version: "1.0", size: null }, "current",
+  ]);
+});
+
+// Microsoft answers error-unknownApplication for an ID it does not list (seen live 2026-12-17).
+test("previewAdd of an Edge listing Microsoft does not know fails as the check does, naming the preview", async () => {
+  const env = profile();
+  env.granted.add("https://edge.microsoft.com/*");
+  fakeGithub([]);
+  fakeUpdateServers({ files: { [EDGE_UPDATE_URL]: `<?xml version="1.0" encoding="utf-8"?><gupdate xmlns="http://www.google.com/update2/response" protocol="2.0" server="prod"><app appid="${RSA_ID}" status="error-unknownApplication" /></gupdate>` } });
+  await assert.rejects(previewAdd(`https://microsoftedge.microsoft.com/addons/detail/${RSA_ID}`), new RegExp(`^Error: preview url:${RSA_ID}: edge\\.microsoft\\.com lists no update for this extension$`));
+  assert.equal(Object.keys(env.store).filter((k) => k.startsWith("repo:")).length, 0);
+});
+
+test("previewAdd of an extension ID that a GitHub repo already follows finds that repo", async () => {
+  const env = profile();
+  env.granted.add("https://edge.microsoft.com/*");
+  fakeGithub([{ tag: "v1.0", assets: [{ name: "ext.crx", bytes: RSA_CRX }] }]);
+  await addRepo("o/r", { name: "ext.crx", tag: "v1.0" });
+  assert.deepEqual(await previewAdd(`https://microsoftedge.microsoft.com/addons/detail/${RSA_ID}`), { kind: "existing", key: "o/r" });
+});
+
+test("previewAdd lists the newest stable release's assets of a GitHub repo without tracking it", async () => {
+  const env = profile();
+  fakeGithub([
+    { tag: "v2.0-beta", prerelease: true, publishedAt: "2026-03-01T00:00:00Z", assets: [{ name: "ext-2.0-beta.crx", bytes: new Uint8Array([9]) }] },
+    { tag: "v1.2.3", publishedAt: "2026-02-01T00:00:00Z", assets: [{ name: "ext-1.2.3.crx", bytes: new Uint8Array([1, 2, 3]) }, { name: "notes.txt", bytes: new Uint8Array([4]) }] },
+    { tag: "v1.0", publishedAt: "2026-01-01T00:00:00Z", assets: [{ name: "ext-1.0.zip", bytes: new Uint8Array([5]) }] },
+  ]);
+  const before = storeSnapshot(env);
+  const p = await previewAdd("https://github.com/o/r");
+  assert.deepEqual(p, {
+    kind: "github", key: "o/r", owner: "o", repo: "r",
+    release: {
+      tag: "v1.2.3", publishedAt: "2026-02-01T00:00:00Z", htmlUrl: "https://github.com/o/r/releases/tag/v1.2.3", prerelease: false,
+      assets: [{ name: "ext-1.2.3.crx", size: 3, package: true }, { name: "notes.txt", size: 1, package: false }],
+    },
+  });
+  assert.equal(storeSnapshot(env), before, "the preview writes nothing");
+  await addRepo("o/r");
+  assert.deepEqual(await previewAdd("https://github.com/O/R/releases"), { kind: "existing", key: "o/r" });
+});
+
+test("addRepo with the preview's asset choice sets the template and links the extension in the same operation", async () => {
+  profile();
+  fakeGithub([{ tag: "v1.0", assets: [{ name: "ext-1.0.crx", bytes: RSA_CRX, digest: `sha256:${hex(RSA_CRX)}` }] }]);
+  assert.equal(await addRepo("o/r", { name: "ext-1.0.crx", tag: "v1.0" }), "o/r");
+  const [view] = await trackedView();
+  assert.deepEqual([view.record.template, view.record.extensionId, view.latest.tag, view.state], ["ext-{version}.crx", RSA_ID, "v1.0", "not-installed"]);
+});
+
+test("addRepo with an asset choice it cannot use tracks nothing", async () => {
+  const env = profile();
+  fakeGithub([{ tag: "v1.0", assets: [{ name: "ext.crx", bytes: RSA_CRX }] }]);
+  await assert.rejects(addRepo("o/r", { name: "ext.crx" }), /^Error: add repo: the asset choice for o\/r is not \{ name, tag \}/);
+  await assert.rejects(addRepo(JUST_BLACK, { name: "ext.crx", tag: "v1.0" }), /^Error: add repo: \S+ is not a GitHub repo/);
+  // The asset's head is not a CRX: linking fails after the first check, and the repo is removed again.
+  fakeGithub([{ tag: "v1.0", assets: [{ name: "ext.crx", bytes: new Uint8Array(64) }] }]);
+  await assert.rejects(addRepo("o/r", { name: "ext.crx", tag: "v1.0" }));
+  assert.equal(Object.keys(env.store).filter((k) => k.startsWith("repo:")).length, 0);
 });

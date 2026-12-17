@@ -121,6 +121,12 @@ function orderOrNull(a, b) {
 
 const SOURCE_LABELS = { github: "GitHub", cws: "Chrome Web Store" };
 const EDGE_LABEL = "Microsoft Edge Add-ons";
+// "GitHub", "Chrome Web Store", "Microsoft Edge Add-ons" or the update URL's host.
+const sourceLabelOf = (record) => {
+  const source = sourceOf(record);
+  if (source === "updateUrl" && record.updateUrl === EDGE_UPDATE_URL) return EDGE_LABEL;
+  return SOURCE_LABELS[source] || new URL(record.updateUrl).host;
+};
 
 // [{ key, record, latest, ext, state, hasKey, pendingInstall, source, title,
 //   sourceLabel, sourceUrl, needsOrigins }] for the UI and the badge.
@@ -173,7 +179,7 @@ export async function trackedView() {
       pendingInstall,
       source,
       title: github ? (ext ? ext.name : record.repo) : (ext && ext.name) || record.name || record.id,
-      sourceLabel: edge ? EDGE_LABEL : SOURCE_LABELS[source] || new URL(record.updateUrl).host,
+      sourceLabel: sourceLabelOf(record),
       sourceUrl: github ? `https://github.com/${record.owner}/${record.repo}`
         : source === "cws" ? `https://chromewebstore.google.com/detail/${record.id}`
         : edge ? `https://microsoftedge.microsoft.com/addons/detail/${record.id}` : record.updateUrl,
@@ -458,40 +464,55 @@ async function checkAllNow() {
 
 const CHECK_FETCH = { credentials: "omit", cache: "no-store" };
 
-// Stores a successful check: the newest build, or, after "noupdate", that
-// none is offered. installedVersion: the version the request named (v=), for
-// which "noupdate" means "up to date"; null when it named 0.0.0.0.
-function applyUpdatecheck(key, result, checkedAt, installedVersion) {
-  const done = { error: null, checkedAt, redirectOrigins: [] };
-  if (result.kind === "update") return patchRepo(key, { latest: result.latest, unavailable: null, ...done });
-  if (installedVersion) {
-    return patchRepo(key, { latest: { version: installedVersion, codebase: null, size: null, hash: null }, unavailable: null, ...done });
-  }
-  return patchRepo(key, { latest: null, unavailable: { malware: result.malware }, ...done });
+// What a successful check found: { latest, unavailable } as a record stores
+// them: the newest build, or, after "noupdate", that none is offered.
+// installedVersion: the version the request named (v=), for which "noupdate"
+// means "up to date"; null when it named 0.0.0.0.
+function foundOf(result, installedVersion) {
+  if (result.kind === "update") return { latest: result.latest, unavailable: null };
+  if (installedVersion) return { latest: { version: installedVersion, codebase: null, size: null, hash: null }, unavailable: null };
+  return { latest: null, unavailable: { malware: result.malware } };
 }
 
-// Checks CWS and update-URL records: all CWS records in batched requests
-// (cwsCheckBatches), each update-URL record with its own request. One
-// failure does not stop the others; each record keeps its error. Returns
-// Map(key -> error message or null).
+// Checks CWS and update-URL records (querySources) and stores each result:
+// what was found, or the error. One failure does not stop the others.
+// Returns Map(key -> error message or null).
 async function checkSourcesNow(records) {
   const results = new Map();
   const checkedAt = Date.now();
-  // e: the failure; fetched: the update server answered. The origins a
-  // fetch failure names (e.neededOrigins), or none after an answer, replace
-  // the remembered ones; a failure before any fetch leaves them.
-  const fail = async (key, e, fetched = false) => {
-    const error = `check ${key}: ${e.message}`;
+  for (const [key, answer] of await querySources(records)) {
+    if (answer.found) {
+      await patchRepo(key, { ...answer.found, error: null, checkedAt, redirectOrigins: [] });
+      results.set(key, null);
+      continue;
+    }
+    const error = `check ${key}: ${answer.error.message}`;
     results.set(key, error);
     await patchRepo(key, { error, checkedAt });
-    const origins = e.neededOrigins || (fetched ? [] : null);
+    // The origins a fetch failure names (error.neededOrigins), or none after
+    // an answer, replace the remembered ones; a failure before any fetch leaves them.
+    const origins = answer.error.neededOrigins || (answer.fetched ? [] : null);
     if (origins) await rememberOrigins(key, origins);
-  };
+  }
+  return results;
+}
+
+// Asks the update servers about CWS and update-URL sources (records, or the
+// record a preview would add: source, id, updateUrl) and writes nothing: all
+// CWS sources in batched requests (cwsCheckBatches), each update-URL source
+// with its own request, sending the installed version when there is one. One
+// failure does not stop the others. Returns Map(repoKey -> { found } (foundOf)
+// or { error, fetched }: the failure, and whether the server answered).
+// checkSourcesNow and previewAdd both read the servers through this, so a
+// preview shows what the first check will store.
+async function querySources(records) {
+  const results = new Map();
+  const fail = (key, error, fetched = false) => results.set(key, { error, fetched });
   const cws = records.filter((r) => r.source === "cws");
   if (cws.length) {
     const missing = await missingOriginsOf([CWS_ORIGINS[0]]);
     if (missing.length) {
-      for (const r of cws) await fail(repoKey(r), new Error(`no host permission for ${missing.join(", ")}`));
+      for (const r of cws) fail(repoKey(r), new Error(`no host permission for ${missing.join(", ")}`));
     } else {
       const version = await browserVersion();
       for (const batch of cwsCheckBatches(cws.map((r) => r.id), version)) {
@@ -513,10 +534,9 @@ async function checkSourcesNow(records) {
             if (batchError) throw batchError;
             const app = apps.find((a) => a.appid === id);
             if (!app) throw new Error("the update server's answer has no entry for this extension");
-            await applyUpdatecheck(key, readUpdatecheck(app, { needHashAndSize: true }), checkedAt, null);
-            results.set(key, null);
+            results.set(key, { found: foundOf(readUpdatecheck(app, { needHashAndSize: true }), null) });
           } catch (e) {
-            await fail(key, e, fetched);
+            fail(key, e, fetched);
           }
         }
       }
@@ -537,10 +557,9 @@ async function checkSourcesNow(records) {
       const app = apps.find((a) => a.appid === record.id);
       // Microsoft's update service answers error-unknownApplication for an ID it does not list.
       if (!app || app.status === "error-unknownApplication") throw new Error(`${new URL(record.updateUrl).host} lists no update for this extension`);
-      await applyUpdatecheck(key, readUpdatecheck(edgeUpdatecheck(app, record.updateUrl)), checkedAt, version);
-      results.set(key, null);
+      results.set(key, { found: foundOf(readUpdatecheck(edgeUpdatecheck(app, record.updateUrl)), version) });
     } catch (e) {
-      await fail(key, e, fetched);
+      fail(key, e, fetched);
     }
   }
   return results;
@@ -575,33 +594,123 @@ async function addSourceRecordNow(record, what) {
   return key;
 }
 
+// The record addRepo creates for a CWS or update-URL input (parseSourceInput's
+// result); ext: the installed extension with that ID, or null.
+function sourceRecordOf(parsed, ext) {
+  const name = ext ? ext.name : null;
+  return parsed.source === "cws" ? newSourceRecord("cws", parsed.id, { name })
+    : newSourceRecord("updateUrl", parsed.id, { updateUrl: parsed.updateUrl, name });
+}
+
 // input: owner/repo, a GitHub URL, a CWS or Edge Add-ons link or an extension ID (parseSourceInput).
 // A CWS item needs the CWS_ORIGINS host permissions, an Edge item its update
 // service's host (the first check fails without them).
-export const addRepo = operation(async (input) => {
+// assetChoice: { name, tag } of a release asset of a GitHub repo (the Add
+// preview's choice), or null: the template is derived from it and set in the
+// same operation, right after the first check; when that fails, the repo is
+// not tracked.
+export const addRepo = operation(async (input, assetChoice = null) => {
   const parsed = parseSourceInput(input);
   if (parsed.source === "cws" || parsed.source === "updateUrl") {
-    const ext = (await installedExtensions()).get(parsed.id);
-    const name = ext ? ext.name : null;
-    const record = parsed.source === "cws" ? newSourceRecord("cws", parsed.id, { name })
-      : newSourceRecord("updateUrl", parsed.id, { updateUrl: parsed.updateUrl, name });
-    return addSourceRecordNow(record, "add repo");
+    if (assetChoice) throw new Error(`add repo: ${input} is not a GitHub repo, so it has no release asset to choose`);
+    return addSourceRecordNow(sourceRecordOf(parsed, (await installedExtensions()).get(parsed.id) || null), "add repo");
   }
   const { owner, repo } = parsed;
   const key = repoKey({ owner, repo });
+  let template = null;
+  if (assetChoice) {
+    if (typeof assetChoice.name !== "string" || typeof assetChoice.tag !== "string") {
+      throw new Error(`add repo: the asset choice for ${key} is not { name, tag }: ${JSON.stringify(assetChoice)}`);
+    }
+    template = deriveTemplate(assetChoice.name, assetChoice.tag);
+    validateTemplate(template);
+  }
   await withStateLock(async () => {
     if (await findRepo(key)) throw new Error(`add repo: ${key} is already tracked`);
     await putRepo(newRecord(owner, repo));
   });
-  await checkNewRepo(key);
+  await checkNewRepo(key, null, template && (() => setTemplateNow(key, template)));
   return key;
 });
 
-// First check of a record just created; when it fails, the record is removed
-// again, and undo() runs in the same locked step.
-async function checkNewRepo(key, undo = null) {
+// Newest stable release with a package asset, else the newest stable release
+// with any asset, else null: the release the Add preview offers assets of
+// (as the asset picker does for a record without pre-releases).
+function previewReleaseOf(releases) {
+  const stable = releases
+    .filter((r) => !r.prerelease)
+    .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
+  return stable.find((r) => r.assets.some((a) => isPackageAsset(a.name)))
+    || stable.find((r) => r.assets.length)
+    || null;
+}
+
+// What addRepo(input) would track, looked up without writing any state (it
+// is not an operation and takes no lock). Returns one of:
+// - { kind: "existing", key }: the repo, or a record of the extension ID, is tracked already;
+// - { kind: "source", key, source: "cws" | "updateUrl", id, sourceLabel,
+//   installed: { name, version, icon } | null, needsOrigins, latest: {
+//   version, size } | null, unavailable: { malware } | null, state }: the
+//   update server's answer read as the first check reads it (querySources);
+//   state: trackedView's state for it. needsOrigins: the host permissions to
+//   request first (the update host, or a redirect's destination), [] once
+//   the server was asked; while not empty, nothing was asked, and latest and
+//   unavailable are null;
+// - { kind: "github", key, owner, repo, release: { tag, publishedAt,
+//   htmlUrl, prerelease, assets: [{ name, size, package }] } | null }
+//   (previewReleaseOf).
+// Other failures throw "preview <key>: <cause>".
+export async function previewAdd(input) {
+  await ready();
+  const parsed = parseSourceInput(input);
+  const records = await listRepos();
+  if (parsed.source === "github") {
+    const { owner, repo } = parsed;
+    const key = repoKey({ owner, repo });
+    if (records.some((r) => repoKey(r) === key)) return { kind: "existing", key };
+    const { githubToken } = await getSettings();
+    const res = await fetchReleases(owner, repo, { token: githubToken, enough: (releases) => previewReleaseOf(releases) !== null });
+    const release = previewReleaseOf(res.releases);
+    return {
+      kind: "github", key, owner, repo,
+      release: release && {
+        tag: release.tag, publishedAt: release.publishedAt, htmlUrl: release.htmlUrl, prerelease: release.prerelease,
+        assets: release.assets.map((a) => ({ name: a.name, size: a.size, package: isPackageAsset(a.name) })),
+      },
+    };
+  }
+  const ext = (await installedExtensions()).get(parsed.id) || null;
+  const record = sourceRecordOf(parsed, ext);
+  const key = repoKey(record);
+  const found = records.find((r) => repoKey(r) === key || r.extensionId === parsed.id);
+  if (found) return { kind: "existing", key: repoKey(found) };
+  const preview = {
+    kind: "source", key, source: record.source, id: record.id, sourceLabel: sourceLabelOf(record),
+    installed: ext ? { name: ext.name, version: ext.version, icon: bestIcon(ext) } : null,
+    needsOrigins: await missingOriginsOf(neededOrigins(record)),
+    latest: null, unavailable: null, state: sourceState(record, ext),
+  };
+  if (preview.needsOrigins.length) return preview;
+  const answer = (await querySources([record])).get(key);
+  if (answer.error && answer.error.neededOrigins && answer.error.neededOrigins.length) {
+    return { ...preview, needsOrigins: answer.error.neededOrigins };
+  }
+  if (answer.error) throw new Error(`preview ${key}: ${answer.error.message}`);
+  const { latest, unavailable } = answer.found;
+  return {
+    ...preview,
+    latest: latest && { version: latest.version, size: latest.size ?? null },
+    unavailable: unavailable && { malware: !!unavailable.malware },
+    state: sourceState(answer.found, ext),
+  };
+}
+
+// First check of a record just created, then after() when given; when either
+// fails, the record is removed again, and undo() runs in the same locked step.
+async function checkNewRepo(key, undo = null, after = null) {
   try {
     await checkRepoNow(key);
+    if (after) await after();
   } catch (e) {
     await withStateLock(async () => {
       await removeRepoRecord(key);

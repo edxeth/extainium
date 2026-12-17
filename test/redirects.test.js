@@ -9,7 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as manager from "../src/lib/manager.js";
 import { redirectTiming } from "../src/lib/net.js";
-import { CWS_ORIGINS } from "../src/lib/sources.js";
+import { CWS_ORIGINS, EDGE_UPDATE_URL } from "../src/lib/sources.js";
 import { updatesXml } from "../scripts/release-files.js";
 import { fakeChrome, fakeGithub } from "./helpers/fake-chrome.js";
 import { fakeUpdateServers, fixtureBytes, fixtureText } from "./helpers/fake-update.js";
@@ -124,4 +124,19 @@ test("a new redirect destination replaces the remembered one instead of adding t
   fakeUpdateServers({ redirects: { [SELF_URL]: b }, files: { [b]: feed() } });
   await assert.rejects(checkRepo(KEY), /redirects to b\.example\.net/);
   assert.deepEqual((await trackedView())[0].needsOrigins, ["https://b.example.net/*"]);
+});
+
+// The Add preview asks for a redirect's destination as the card would (needsOrigins), before anything is tracked.
+test("a preview whose update server redirects to a host without a permission names that host and tracks nothing", async () => {
+  const env = profile();
+  env.granted.add("https://edge.microsoft.com/*");
+  const mirror = "https://mirror.example.net/feed";
+  fakeUpdateServers({ redirects: { [EDGE_UPDATE_URL]: mirror }, files: { [mirror]: feed() } });
+  const listing = `https://microsoftedge.microsoft.com/addons/detail/${RSA_ID}`;
+  const p = await manager.previewAdd(listing);
+  assert.deepEqual([p.kind, p.needsOrigins, p.latest], ["source", ["https://mirror.example.net/*"], null]);
+  assert.deepEqual(records(env), []);
+  env.granted.add("https://mirror.example.net/*");
+  const again = await manager.previewAdd(listing);
+  assert.deepEqual([again.needsOrigins, again.latest && again.latest.version], [[], "1.0"]);
 });
