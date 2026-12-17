@@ -37,6 +37,7 @@ export function fakeChrome({ extensions = [], hooks = {} } = {}) {
     tabTitles: new Map(), // tabId -> tab-specific title
     tabs: new Map(), // tabId -> tab ({ id, url, index }); url absent without host access
     createdTabs: [], // chrome.tabs.create arguments, in order
+    tabMessages: [], // chrome.tabs.sendMessage deliveries: { tabId, msg, options }
     scripts: [], // chrome.scripting registered content scripts
     scriptRegistrations: 0, // calls of chrome.scripting.registerContentScripts
     alarms: new Map(), // name -> info of the last chrome.alarms.create
@@ -153,6 +154,12 @@ export function fakeChrome({ extensions = [], hooks = {} } = {}) {
         return clone(env.tabs.get(id));
       },
       create: async (props) => { env.createdTabs.push(clone(props)); return { id: 1000 + env.createdTabs.length, ...props }; },
+      // Delivered to tabs whose fake tab has contentScript: true; else Chromium's no-receiver error.
+      sendMessage: async (tabId, msg, options = {}) => {
+        const tab = env.tabs.get(tabId);
+        if (!tab || !tab.contentScript) throw new Error("Could not establish connection. Receiving end does not exist.");
+        env.tabMessages.push({ tabId, msg: clone(msg), options: clone(options) });
+      },
     },
     action: {
       setBadgeBackgroundColor: async () => {},

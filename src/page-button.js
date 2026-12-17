@@ -5,7 +5,7 @@
 // Registration and removal run in the service worker only (background.js), one at a time.
 
 import { PAGE_SCRIPT_ID, PAGE_SCRIPT_MATCHES, PAGE_STORE_ORIGINS, pageListing } from "./lib/pages.js";
-import { releaseUnusedOrigins } from "./lib/manager.js";
+import { releasePageButtonOrigins } from "./lib/manager.js";
 import { refreshStoreTab } from "./store-discovery.js";
 
 export const PAGE_SCRIPT_FILE = "page-button-content.js";
@@ -42,15 +42,34 @@ export async function syncPageButton() {
   return on;
 }
 
-// Turns the button off: removes the script, gives back "scripting", and the
-// store hosts unless a record still needs them (releaseUnusedOrigins).
+// Turns the button off: removes the script, gives back "scripting" and the
+// button's own store hosts (releasePageButtonOrigins), then tells the scripts
+// already running in open pages to ask again, which removes their buttons.
 export async function disablePageButton() {
   if (chrome.scripting) {
     const scripts = await chrome.scripting.getRegisteredContentScripts({ ids: [PAGE_SCRIPT_ID] });
     if (scripts.length) await chrome.scripting.unregisterContentScripts({ ids: [PAGE_SCRIPT_ID] });
   }
   await chrome.permissions.remove({ permissions: ["scripting"] });
-  await releaseUnusedOrigins();
+  await releasePageButtonOrigins();
+  await notifyPageButtons();
+}
+
+// The message that makes the script in a tab's top frame ask the worker again
+// (page-button-supported). It carries nothing else. Sent when the tab's URL
+// changes (also by history.pushState / replaceState, which change neither the
+// DOM nor fire popstate) and when the button may have been turned off.
+// A tab without the script (no receiver) or a closed tab is no error.
+export async function notifyPageButton(tabId) {
+  try {
+    await chrome.tabs.sendMessage(tabId, { type: "page-button-refresh" }, { frameId: 0 });
+  } catch (e) {
+    if (!/receiving end does not exist|no tab with id/i.test(e.message)) throw new Error(`notify page button in tab ${tabId}: ${e.message}`);
+  }
+}
+
+export async function notifyPageButtons() {
+  await Promise.all((await chrome.tabs.query({})).map((tab) => notifyPageButton(tab.id)));
 }
 
 // Registration and removal of the page button's script, one at a time (the
@@ -85,7 +104,7 @@ function senderPage(sender) {
 // or undefined when msg is not one of these or comes from the wrong sender.
 // The page's URL is always the one the browser reports (senderPage); nothing
 // in a content script's message is read but its type.
-//   page-button-supported (page button): { supported, url }
+//   page-button-supported (page button): { supported, off (the button is turned off), url }
 //   page-button-open (page button, user click): opens Add in a new tab next to it
 //   page-button-set { on } (options page, after its click got the permissions): { on }
 //   refresh-tab-badge { tabId } (popup, which can see the tab through activeTab)
@@ -93,7 +112,7 @@ export function handlePageMessage(msg, sender) {
   const type = msg && msg.type;
   if (type === "page-button-supported" && fromPageButton(sender)) {
     const url = senderPage(sender);
-    return Promise.resolve({ supported: !!pageListing(url), url });
+    return pageButtonGranted().then((on) => ({ supported: on && !!pageListing(url), off: !on, url }));
   }
   if (type === "page-button-open" && fromPageButton(sender)) {
     return (async () => {

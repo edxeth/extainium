@@ -10,8 +10,12 @@ import { fakeChrome } from "./helpers/fake-chrome.js";
 import { newSourceRecord, putRepo } from "../src/lib/store.js";
 import { CWS_ORIGINS } from "../src/lib/sources.js";
 import { PAGE_SCRIPT_ID, PAGE_SCRIPT_MATCHES, PAGE_STORE_ORIGINS } from "../src/lib/pages.js";
-import { releaseUnusedOrigins } from "../src/lib/manager.js";
-import { PAGE_SCRIPT_FILE, disablePageButton, handlePageMessage, pageOptionsUrl, syncPageButton } from "../src/page-button.js";
+import { addRepo, releaseUnusedOrigins, trackedView } from "../src/lib/manager.js";
+import { JUST_BLACK, REAL_APPS, fakeUpdateServers } from "./helpers/fake-update.js";
+import {
+  PAGE_BUTTON_PERMISSIONS, PAGE_SCRIPT_FILE, disablePageButton, handlePageMessage, notifyPageButton, pageButtonGranted, pageOptionsUrl,
+  syncPageButton,
+} from "../src/page-button.js";
 
 const ID = "bdiifdefkgmcblbcghdlonllpjhhjgof";
 const LISTING = `https://chromewebstore.google.com/detail/kiss-translator/${ID}?hl=en`;
@@ -78,10 +82,95 @@ test("while on, releasing hosts keeps the store hosts; turning off removes the s
   for (const o of CWS_ORIGINS) assert.ok(env.granted.has(o), `${o} stays: a record needs it`);
 });
 
+// Requirement (review F2): the button gives back only what it owns, e.g. not the store's update
+// hosts granted in an Add click for a preview that is not confirmed yet.
+test("turning off gives back only the page button's store hosts", async () => {
+  const env = profile();
+  for (const o of CWS_ORIGINS) env.granted.add(o); // asked in an Add click; no record yet
+  env.granted.add("https://*/*");
+  turnOn(env);
+  await syncPageButton();
+  await disablePageButton();
+  for (const o of PAGE_STORE_ORIGINS) assert.ok(!env.granted.has(o), `${o} is given back`);
+  for (const o of [...CWS_ORIGINS, "https://*/*"]) assert.ok(env.granted.has(o), `${o} is not the button's`);
+});
+
+// Pauses chrome.permissions.getAll the first time it is called: returns { reached, release }.
+function pauseGetAll() {
+  let reached;
+  let release;
+  const arrived = new Promise((r) => { reached = r; });
+  const gate = new Promise((r) => { release = r; });
+  const getAll = chrome.permissions.getAll;
+  let first = true;
+  chrome.permissions.getAll = async () => {
+    if (first) {
+      first = false;
+      reached();
+      await gate;
+    }
+    return getAll();
+  };
+  return { arrived, release };
+}
+
+// Regression (review F2, race.mjs): a store record added while the button is turned off keeps its hosts.
+test("a store record added while the button is being turned off keeps its update hosts", async () => {
+  const env = profile();
+  for (const o of CWS_ORIGINS) env.granted.add(o);
+  fakeUpdateServers({ cws: { [JUST_BLACK]: REAL_APPS.get(JUST_BLACK) } });
+  turnOn(env);
+  await syncPageButton();
+  const pause = pauseGetAll();
+  const disabling = disablePageButton();
+  await pause.arrived;
+  const adding = addRepo(JUST_BLACK);
+  // the add may finish now, or wait for the cleanup's lock
+  await Promise.race([adding, new Promise((r) => setTimeout(r, 200))]);
+  pause.release();
+  await Promise.all([disabling, adding]);
+  const [view] = await trackedView();
+  assert.equal(view.key, `cws:${JUST_BLACK}`);
+  assert.deepEqual(view.needsOrigins, []);
+  for (const o of CWS_ORIGINS) assert.ok(env.granted.has(o));
+});
+
+// Regression (review F2): the general cleanup reads the records and removes in one state lock,
+// so it never leaves a record that was added meanwhile without its hosts (the add fails instead).
+test("a host cleanup racing a store add never leaves a tracked record without its hosts", async () => {
+  const env = profile();
+  for (const o of CWS_ORIGINS) env.granted.add(o);
+  fakeUpdateServers({ cws: { [JUST_BLACK]: REAL_APPS.get(JUST_BLACK) } });
+  const pause = pauseGetAll();
+  const releasing = releaseUnusedOrigins();
+  await pause.arrived;
+  const adding = addRepo(JUST_BLACK).then(() => "added", (e) => e.message);
+  await Promise.race([adding, new Promise((r) => setTimeout(r, 200))]);
+  pause.release();
+  await releasing;
+  const outcome = await adding;
+  for (const v of await trackedView()) assert.deepEqual(v.needsOrigins, [], `${v.key} after "${outcome}"`);
+});
+
+// Regression (review F2, enable-race.mjs): a cleanup that started before the button was turned on
+// does not take the button's hosts.
+test("a host cleanup running while the button is turned on leaves the button on", async () => {
+  const env = profile();
+  const pause = pauseGetAll();
+  const releasing = releaseUnusedOrigins();
+  await pause.arrived;
+  await chrome.permissions.request(PAGE_BUTTON_PERMISSIONS);
+  pause.release();
+  await releasing;
+  assert.equal(await pageButtonGranted(), true);
+  assert.equal(await syncPageButton(), true);
+  assert.equal(env.scripts.length, 1);
+});
+
 test("page button messages: the worker judges the browser-reported URL and ignores any URL in the message", async () => {
   const env = profile();
   turnOn(env);
-  assert.deepEqual(await handlePageMessage({ type: "page-button-supported" }, pageSender(env, LISTING)), { supported: true, url: LISTING });
+  assert.deepEqual(await handlePageMessage({ type: "page-button-supported" }, pageSender(env, LISTING)), { supported: true, off: false, url: LISTING });
   const issues = "https://github.com/o/r/issues";
   assert.equal((await handlePageMessage({ type: "page-button-supported", url: LISTING }, pageSender(env, issues))).supported, false);
   // open: a URL in the message is never used
@@ -132,11 +221,30 @@ test("the options page turns the button on and off through the worker; the popup
   assert.equal(env.tabBadges.get(5), "+");
 });
 
+// Requirement (review F4/F5): the worker tells open pages' scripts to ask again; while off it answers off.
+test("turning off tells every open page's script to ask again, and the answer is off", async () => {
+  const env = profile();
+  turnOn(env);
+  await syncPageButton();
+  env.tabs.set(5, { id: 5, url: LISTING, contentScript: true });
+  env.tabs.set(6, { id: 6, url: "https://example.test/" }); // no script there
+  assert.deepEqual(await handlePageMessage({ type: "page-button-set", on: false }, ownSender(env, "options.html")), { on: false });
+  assert.deepEqual(env.tabMessages, [{ tabId: 5, msg: { type: "page-button-refresh" }, options: { frameId: 0 } }]);
+  assert.deepEqual(await handlePageMessage({ type: "page-button-supported" }, pageSender(env, LISTING)), { supported: false, off: true, url: LISTING });
+  env.tabMessages.length = 0;
+  await notifyPageButton(5);
+  await notifyPageButton(6); // no receiver: no error
+  await notifyPageButton(99); // closed tab: no error
+  assert.deepEqual(env.tabMessages.map((m) => m.tabId), [5]);
+});
+
 // A small DOM for the injected script: one button in a shadow root.
+// notify(): the worker's page-button-refresh message (tabs.sendMessage); senderId: who sent it.
 function loadContentScript(href, answer) {
   const sent = [];
-  let observer;
   const listeners = {};
+  const messageListeners = [];
+  const windowListeners = new Map();
   const button = {
     attrs: {}, style: {}, textContent: "",
     addEventListener: (type, fn) => { listeners[type] = fn; },
@@ -156,15 +264,31 @@ function loadContentScript(href, answer) {
       createElement: (tag) => (tag === "button" ? button : host),
       documentElement: { append: () => { host.isConnected = true; } },
     },
-    MutationObserver: class { constructor(fn) { observer = fn; } observe() {} },
-    window: { addEventListener() {} },
-    chrome: { runtime: { sendMessage: async (msg) => { sent.push(msg); return answer(msg, location.href); } } },
+    window: {
+      addEventListener: (type, fn) => windowListeners.set(type, fn),
+      removeEventListener: (type, fn) => { if (windowListeners.get(type) === fn) windowListeners.delete(type); },
+    },
+    chrome: { runtime: {
+      id: "ext",
+      sendMessage: async (msg) => { sent.push(msg); return answer(msg, location.href); },
+      onMessage: {
+        addListener: (fn) => messageListeners.push(fn),
+        removeListener: (fn) => messageListeners.splice(messageListeners.indexOf(fn) >>> 0, 1),
+      },
+    } },
   });
   const settle = () => new Promise((r) => setTimeout(r, 0));
-  return { sent, host, button, location, click: (e) => listeners.click(e), mutate: () => observer(), settle };
+  const notify = (senderId = "ext") => { for (const l of [...messageListeners]) l({ type: "page-button-refresh" }, { id: senderId }); };
+  return {
+    sent, host, button, location, settle, notify, messageListeners, windowListeners,
+    click: (e) => listeners.click(e),
+    popstate: () => windowListeners.get("popstate")?.(),
+  };
 }
 
-test("the injected button shows where the worker says so, follows navigation, and sends no URL", async () => {
+// Requirement (review F5): pushState/replaceState change the URL without popstate or a DOM change;
+// the worker sees the tab's URL change and tells the script to ask again.
+test("the injected button follows URL-only history changes when the worker says the tab's URL changed", async () => {
   const supported = new Set([LISTING, "https://github.com/o/r"]);
   const page = loadContentScript(LISTING, (msg, href) => (msg.type === "page-button-supported" ? { supported: supported.has(href), url: href } : { ok: true }));
   await page.settle();
@@ -172,15 +296,51 @@ test("the injected button shows where the worker says so, follows navigation, an
   await page.click({ isTrusted: true });
   assert.equal(page.button.textContent, "Opened in Extainium");
   page.location.href = "https://github.com/o/r/issues";
-  page.mutate();
+  page.notify();
   await page.settle();
   assert.equal(page.host.isConnected, false);
   page.location.href = "https://github.com/o/r";
-  page.mutate();
+  page.notify();
   await page.settle();
   assert.equal(page.host.isConnected, true);
   assert.equal(page.button.textContent, "Add to Extainium");
+  page.location.href = "https://github.com/o/r/pulls";
+  page.popstate();
+  await page.settle();
+  assert.equal(page.host.isConnected, false);
   for (const msg of page.sent) assert.deepEqual(Object.keys(msg), ["type"]);
+});
+
+// Requirement (review F4): turning the button off removes the buttons already on open pages for good.
+test("when the worker answers that the button is off, the injected button goes away and stops asking", async () => {
+  let off = false;
+  const page = loadContentScript(LISTING, (msg, href) => ({ supported: !off, off, url: href }));
+  await page.settle();
+  assert.equal(page.host.isConnected, true);
+  off = true;
+  page.notify();
+  await page.settle();
+  assert.equal(page.host.isConnected, false);
+  assert.equal(page.messageListeners.length, 0, "the script stops listening");
+  assert.equal(page.windowListeners.size, 0);
+  const asked = page.sent.length;
+  off = false;
+  page.notify();
+  page.popstate();
+  await page.settle();
+  assert.equal(page.sent.length, asked);
+  assert.equal(page.host.isConnected, false);
+});
+
+// Requirement: the page cannot make the script do anything; only Extainium's own messages count.
+test("a refresh message from another sender is ignored", async () => {
+  const page = loadContentScript(LISTING, (msg, href) => ({ supported: true, url: href }));
+  await page.settle();
+  const asked = page.sent.length;
+  page.location.href = "https://github.com/o/r/issues";
+  page.notify("other-extension");
+  await page.settle();
+  assert.equal(page.sent.length, asked);
 });
 
 // Requirement: the page cannot trigger the button; button.click() from page script is an untrusted event.

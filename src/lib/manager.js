@@ -1840,15 +1840,31 @@ function patternCovers(p, o) {
 // Gives back the optional host permissions no remaining record needs (after a
 // removal), so Extainium does not keep access it no longer uses. Required hosts
 // (manifest host_permissions) stay; a granted pattern stays while it covers an
-// origin some record needs. While the page button is on (optional "scripting"
-// granted, src/page-button.js) its store hosts (PAGE_STORE_ORIGINS) stay too.
+// origin some record needs. The page button's store hosts (PAGE_STORE_ORIGINS)
+// are its own: they are granted in its switch's click, outside any lock, so
+// only the button gives them back (releasePageButtonOrigins).
+// The records are read and the permissions removed in one withStateLock, so a
+// record created meanwhile (its hosts granted before) is seen; not inside withStateLock.
 export async function releaseUnusedOrigins() {
   const required = new Set(chrome.runtime.getManifest().host_permissions || []);
-  const needed = (await listRepos()).flatMap(neededOrigins);
-  if (await chrome.permissions.contains({ permissions: ["scripting"] })) needed.push(...PAGE_STORE_ORIGINS);
-  const { origins = [] } = await chrome.permissions.getAll();
-  const unused = origins.filter((p) => !required.has(p) && !needed.some((o) => patternCovers(p, o)));
-  if (unused.length) await chrome.permissions.remove({ origins: unused });
+  const owned = new Set(PAGE_STORE_ORIGINS);
+  await withStateLock(async () => {
+    const needed = (await listRepos()).flatMap(neededOrigins);
+    const { origins = [] } = await chrome.permissions.getAll();
+    const unused = origins.filter((p) => !required.has(p) && !owned.has(p) && !needed.some((o) => patternCovers(p, o)));
+    if (unused.length) await chrome.permissions.remove({ origins: unused });
+  });
+}
+
+// Gives back the page button's store hosts (PAGE_STORE_ORIGINS) when it is
+// turned off, except one a record needs; no other host. Not inside withStateLock.
+export async function releasePageButtonOrigins() {
+  await withStateLock(async () => {
+    const needed = (await listRepos()).flatMap(neededOrigins);
+    const { origins = [] } = await chrome.permissions.getAll();
+    const mine = PAGE_STORE_ORIGINS.filter((p) => origins.includes(p) && !needed.some((o) => patternCovers(p, o)));
+    if (mine.length) await chrome.permissions.remove({ origins: mine });
+  });
 }
 
 // Repos and keys are read in one locked snapshot (event handlers may delete a

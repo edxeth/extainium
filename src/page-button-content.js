@@ -2,8 +2,10 @@
 // Add-ons and github.com pages (lib/pages.js PAGE_SCRIPT_MATCHES). Which pages count is decided
 // in one place, lib/pages.js: this script asks the service worker, which
 // judges the URL the browser reports for this frame, never one from here.
-// The stores and GitHub navigate without reloading, so the URL is looked at
-// again whenever the DOM changes or history moves.
+// The stores and GitHub navigate without reloading: the worker sees the tab's
+// URL change (tabs.onUpdated, also for pushState / replaceState) and sends
+// page-button-refresh, as it does when the button is turned off; popstate is
+// caught here too. Answered "off", the button goes away and the script stops.
 (() => {
   const host = document.createElement("div");
   // A closed shadow root: the page's styles and scripts do not reach the button.
@@ -38,27 +40,41 @@
 
   let seen = null; // the URL last asked about
   let asked = 0; // the latest question; an older answer is dropped
+  let stopped = false;
   const show = (on) => {
     if (on && !host.isConnected) document.documentElement.append(host);
     else if (!on && host.isConnected) host.remove();
   };
   // The answer names the URL the browser reported; right after a history change
   // it can still be the previous one, so ask again a few times.
-  const refresh = (retries = 5) => {
-    if (location.href === seen && retries === 5) return;
+  // force: ask even when the URL is the one asked about (the worker's refresh).
+  const refresh = (retries = 5, force = false) => {
+    if (stopped || (location.href === seen && retries === 5 && !force)) return;
     seen = location.href;
     button.textContent = LABEL;
     button.removeAttribute("title");
     const question = ++asked;
     chrome.runtime.sendMessage({ type: "page-button-supported" }).then(
       (answer) => {
-        if (question !== asked) return;
+        if (question !== asked || stopped) return;
+        if (answer && answer.off) return stop();
         if (answer && answer.url !== location.href && retries > 0) setTimeout(() => refresh(retries - 1), 200);
         else show(!!(answer && answer.supported));
       },
       () => { if (question === asked) show(false); }); // Extainium was updated or removed: this script is orphaned
   };
-  new MutationObserver(() => refresh()).observe(document.documentElement, { childList: true, subtree: true });
-  window.addEventListener("popstate", () => refresh());
+  const onPopstate = () => refresh();
+  // Only Extainium's worker can send this (tabs.sendMessage); the page cannot.
+  const onMessage = (msg, sender) => {
+    if (sender.id === chrome.runtime.id && msg && msg.type === "page-button-refresh") refresh(5, true);
+  };
+  function stop() {
+    stopped = true;
+    show(false);
+    window.removeEventListener("popstate", onPopstate);
+    chrome.runtime.onMessage.removeListener(onMessage);
+  }
+  window.addEventListener("popstate", onPopstate);
+  chrome.runtime.onMessage.addListener(onMessage);
   refresh();
 })();

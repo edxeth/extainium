@@ -1,5 +1,7 @@
 import { refreshStoreTab, refreshStoreTabs } from "./store-discovery.js";
-import { fromOwnPage, handlePageMessage, queueButton, syncPageButton } from "./page-button.js";
+import {
+  fromOwnPage, handlePageMessage, notifyPageButton, notifyPageButtons, queueButton, syncPageButton,
+} from "./page-button.js";
 import {
   SWEEP_ALARM, checkAll, confirmOwnInstall, handleExtensionInstalled, reconcileInstalls, refreshBadge, releaseUnusedOrigins,
   sweepDownloads, trackSelf,
@@ -74,12 +76,16 @@ chrome.runtime.onInstalled.addListener(syncButton);
 chrome.runtime.onStartup.addListener(syncButton);
 chrome.permissions.onAdded.addListener(syncButton);
 chrome.permissions.onRemoved.addListener(syncButton);
+// Access taken back (also in the browser's settings): buttons on open pages ask again and go away.
+chrome.permissions.onRemoved.addListener(step("refresh page buttons", notifyPageButtons));
 
 // The badge follows each tab's URL: a change of URL (also without a reload) or a
 // load (Chromium drops tab-specific badge values when a new document commits).
 const refreshTab = (tabId) => refreshStoreTab(tabId).catch((e) => console.error("[Extainium]", e.message));
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (change.url !== undefined || change.status) refreshTab(tabId);
+  // The page button's script sees no pushState / replaceState itself.
+  if (change.url !== undefined) notifyPageButton(tabId).catch((e) => console.error("[Extainium]", e.message));
 });
 const discovery = step("refresh tab badges", refreshStoreTabs);
 chrome.runtime.onInstalled.addListener(discovery);
