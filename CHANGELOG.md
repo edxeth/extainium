@@ -7,32 +7,47 @@ All notable changes to Extainium are listed here. Versions match the
 
 ### Added
 
-- On desktop, a card or an Install from file line that says Chromium has not
-  applied an update yet now adds how to apply it at once: restart the browser
-  with `chrome://restart`, which reopens your tabs. The Developer-mode
-  **Update** button in `chrome://extensions` does not apply waiting updates
-  in ungoogled-chromium 158, so the tip does not suggest it. Not shown on
-  Android.
-
-### Fixed
-
-- An update started from the toolbar popup (or from any Extainium page that
-  closed before the download finished) no longer shows "Waiting for the
-  browser to confirm…" and counts in the toolbar badge for minutes after you
-  answered the browser's prompt. The service worker now records the end of
-  the download as soon as the browser reports it, instead of waiting for the
-  next periodic sweep.
-
-- Added a shareable list under **Files & settings** > **Share list**:
-  **Export list** saves the tracked extensions (sources, file name
-  templates, pre-release settings, names) without signing keys, token or
-  install state. **Import list** reads such a file, and the paste field takes
-  one GitHub or store link, `owner/repo` or extension ID per line. Extainium
-  first shows which entries are new, already tracked, listed twice or not
-  valid, adds the new ones as Add does (asking once for the sites they need),
-  and says per entry what happened. An extension whose update address holds
-  a password, the GitHub token or a key is left out of the list and named.
-  The full backup is unchanged.
+- Added Microsoft Edge Add-ons: paste an Edge Add-ons listing link into the
+  Add field to install and update that extension from Microsoft's update
+  service. A bare extension ID still means the Chrome Web Store.
+- Added GitLab and Codeberg release sources: paste a gitlab.com project link
+  (nested groups included) or a codeberg.org repository link into the Add
+  field to follow its releases like a GitHub repo (preview, file choice, file
+  name template, pre-releases, a specific release, updates). A self-hosted
+  GitLab or Forgejo works with `gitlab:` or `forgejo:` before its https
+  link. The browser asks once for access to the instance (and to a host a
+  release file is served from). Their APIs are used without an account; a
+  used-up request limit says until when. Pause updates, the minimum release
+  age (counted from the release date), What's new (the release description)
+  and the access review work for them as for GitHub repos. A backup that
+  holds GitLab or Codeberg projects (or their signing keys) uses format 5,
+  which older Extainium versions do not import; any other backup stays
+  format 4. The popup's Add this page, the **+** badge and the page button
+  also work on gitlab.com project and codeberg.org repository pages (the
+  badge and the button once Extainium has access to that site).
+- Added a preview to Add: Extainium first shows what it found (the latest
+  GitHub release with a choice of its .crx/.zip files, or a store
+  extension's installed and latest version) and tracks it only after **Add to
+  Extainium**. Adding something already tracked shows its card instead.
+- Added sections to the Extensions list (Updates, New, Needs attention, Up to
+  date) with counts, and chips that show one section at a time.
+- Added update buttons to the toolbar popup: each listed update has an
+  **Update** button, and with two or more updates **Update all** opens
+  Extainium in a new tab and installs them there one at a time, so the list
+  keeps going when a browser prompt closes the popup. An update that needs
+  access to a site continues in that tab, which asks for it first. A failed
+  update says why on its row or card.
+- Added adding from the page you are on: on a Chrome Web Store or Edge
+  Add-ons listing or a GitHub repository or releases page, the toolbar icon
+  shows **+** and the popup offers **Add this extension to Extainium** (or
+  **Add this repository**), which opens Extainium with the link filled in and
+  the preview running. This uses the `activeTab` permission, which shows no
+  warning and does not disable Extainium on update.
+- Added an optional page button (**Files & settings** > **Page button**): an
+  **Add to Extainium** button on Edge Add-ons listings and GitHub repository
+  pages. Turning it on asks for the optional `scripting` permission and
+  access to the two store sites; turning it off gives them back. Chrome Web
+  Store pages cannot show it, since Chromium lets no extension change them.
 - Added release notes to GitHub cards: when a release is offered, **What's
   new in <tag>** opens its notes (plain text, links clickable) before you
   update. Long notes are cut; the notes link on the card has the full text.
@@ -55,47 +70,32 @@ All notable changes to Extainium are listed here. Versions match the
   data on all websites; manage your downloads") with **Install anyway** and
   **Not now**; updates from the popup and from **Update all** stop there too.
   A first install is not checked: the browser's prompt lists everything.
-- Added update buttons to the toolbar popup: each listed update has an
-  **Update** button, and with two or more updates **Update all** opens
-  Extainium in a new tab and installs them there one at a time, so the list
-  keeps going when a browser prompt closes the popup. An update that needs
-  access to a site continues in that tab, which asks for it first. A failed
-  update says why on its row or card.
-- Added Microsoft Edge Add-ons: paste an Edge Add-ons listing link into the
-  Add field to install and update that extension from Microsoft's update
-  service. A bare extension ID still means the Chrome Web Store.
-- Added a preview to Add: Extainium first shows what it found (the latest
-  GitHub release with a choice of its .crx/.zip files, or a store
-  extension's installed and latest version) and tracks it only after **Add to
-  Extainium**. Adding something already tracked shows its card instead.
-- Added sections to the Extensions list (Updates, New, Needs attention, Up to
-  date) with counts, and chips that show one section at a time.
-- Added adding from the page you are on: on a Chrome Web Store or Edge
-  Add-ons listing or a GitHub repository or releases page, the toolbar icon
-  shows **+** and the popup offers **Add this extension to Extainium** (or
-  **Add this repository**), which opens Extainium with the link filled in and
-  the preview running. This uses the `activeTab` permission, which shows no
-  warning and does not disable Extainium on update.
-- Added an optional page button (**Files & settings** > **Page button**): an
-  **Add to Extainium** button on Edge Add-ons listings and GitHub repository
-  pages. Turning it on asks for the optional `scripting` permission and
-  access to the two store sites; turning it off gives them back. Chrome Web
-  Store pages cannot show it, since Chromium lets no extension change them.
-- Added GitLab and Codeberg release sources: paste a gitlab.com project link
-  (nested groups included) or a codeberg.org repository link into the Add
-  field to follow its releases like a GitHub repo (preview, file choice, file
-  name template, pre-releases, a specific release, updates). A self-hosted
-  GitLab or Forgejo works with `gitlab:` or `forgejo:` before its https
-  link. The browser asks once for access to the instance (and to a host a
-  release file is served from). Their APIs are used without an account; a
-  used-up request limit says until when. Pause updates, the minimum release
-  age (counted from the release date), What's new (the release description)
-  and the access review work for them as for GitHub repos. A backup that
-  holds GitLab or Codeberg projects (or their signing keys) uses format 5,
-  which older Extainium versions do not import; any other backup stays
-  format 4. The popup's Add this page, the **+** badge and the page button
-  also work on gitlab.com project and codeberg.org repository pages (the
-  badge and the button once Extainium has access to that site).
+- Added a shareable list under **Files & settings** > **Share list**:
+  **Export list** saves the tracked extensions (sources, file name
+  templates, pre-release settings, names) without signing keys, token or
+  install state. **Import list** reads such a file, and the paste field takes
+  one GitHub or store link, `owner/repo` or extension ID per line. Extainium
+  first shows which entries are new, already tracked, listed twice or not
+  valid, adds the new ones as Add does (asking once for the sites they need),
+  and says per entry what happened. An extension whose update address holds
+  a password, the GitHub token or a key is left out of the list and named.
+  The full backup is unchanged.
+- Added a tip on desktop where a card or the Install from file line says
+  Chromium has not applied an update yet: apply it at once by restarting
+  the browser with `chrome://restart`, which reopens your tabs. The Developer-mode
+  **Update** button in `chrome://extensions` does not apply waiting updates
+  in ungoogled-chromium 158, so the tip does not suggest it. Not shown on
+  Android.
+
+### Changed
+
+- Changed how Extainium follows redirects of update checks and downloads,
+  including GitHub's: it now follows them one step at a time and only to
+  https sites it may reach. A redirect to a new site fails and the card or
+  the Add preview offers **Allow access** for that site, instead of the
+  browser following it on its own. The GitHub token is sent only to
+  api.github.com. If the browser does not report where a redirect leads,
+  Extainium does not follow it and says so.
 
 ### Fixed
 
@@ -103,6 +103,24 @@ All notable changes to Extainium are listed here. Versions match the
   which the Chrome Web Store serves for some older extensions) failing every
   check. The browser shows such a version as `1.3`; Extainium now treats both
   spellings as the same version.
+- Fixed extension versions with parts above 65535 being refused; Extainium
+  now accepts every version Chromium installs.
+- Fixed an update started from the toolbar popup (or from any Extainium
+  page that closed before the download finished) showing "Waiting for the
+  browser to confirm…" and counting in the toolbar badge for minutes after
+  you answered the browser's prompt. The service worker now records the end of
+  the download as soon as the browser reports it, instead of waiting for the
+  next periodic sweep.
+- Fixed a card that kept "Chromium has not applied <version> yet" after the
+  browser installed that version, for example after a cancelled prompt and a
+  second install of the same file. A card now counts as installed only when
+  the browser runs exactly that file.
+- Fixed the wording when no "Add extension" prompt appeared on desktop:
+  the card and the notice now say the browser saved or refused the file and
+  name the setting to change (`chrome://flags/#extension-mime-request-handling`,
+  **Always prompt for install**), instead of "If you clicked Add".
+- Fixed turning on **Include pre-releases** showing `[object Object]` as a
+  message.
 
 ## [0.1.21] - 2026-11-24
 
