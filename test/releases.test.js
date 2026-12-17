@@ -185,11 +185,18 @@ const chromiumEqual = (a, b) => {
   return true;
 };
 // Part values around the boundaries, written with 0-3 leading zeros after the first part.
-const partValue = fc.oneof(fc.integer({ min: 0, max: 3 }), fc.constantFrom(65535, 65536, 4294967295, 4294967296, 99999999999));
+// Part values: small ones (so versions often share parts), the boundaries, and the whole
+// range up to past 2^32 (every decimal digit).
+const partValue = fc.oneof(
+  fc.integer({ min: 0, max: 3 }),
+  fc.constantFrom(65535, 65536, 4294967295, 4294967296, 99999999999),
+  fc.bigInt({ min: 0n, max: 4294967295n }),
+  fc.bigInt({ min: 4294967296n, max: 1n << 40n }),
+);
 const versionText = fc.array(fc.tuple(partValue, fc.integer({ min: 0, max: 3 })), { minLength: 1, maxLength: 5 })
   .map((parts) => parts.map(([n, zeros], i) => (i === 0 && zeros === 3 ? "0" : i === 0 ? "" : "0".repeat(zeros)) + n).join("."));
 // Arbitrary short strings over the characters that matter to the grammar.
-const noise = fc.string({ unit: fc.constantFrom("0", "1", "9", ".", "+", "-", " ", "a"), maxLength: 8 });
+const noise = fc.string({ unit: fc.constantFrom(..."0123456789", ".", "+", "-", " ", "a"), maxLength: 8 });
 const anyVersion = fc.oneof(versionText, noise);
 
 test("property: isExtensionVersion accepts exactly Chromium's extension versions", () => {
