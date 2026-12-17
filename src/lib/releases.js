@@ -118,13 +118,24 @@ export function compareVersions(a, b) {
   return compareDotted(x.pre.nums, y.pre.nums);
 }
 
-// True when a and b name the same extension version as Chromium's
-// base::Version compares them: dotted numbers by value ("1.03" and "1.3": the
-// browser reports a manifest's "1.03" as "1.3"; missing parts count as 0);
-// any other strings only when equal.
+const UINT32_MAX = 4294967295;
+
+// True for a version Chromium installs as an extension's (base::Version's
+// ParseVersionNumbers and Extension::LoadVersion): 1-4 dot-separated parts of
+// ASCII digits, each 0 to 2^32-1; only the first may not have a leading zero.
+// The Chrome Web Store serves such spellings ("1.03"); Chromium runs and
+// reports that version as "1.3".
+export function isExtensionVersion(v) {
+  if (typeof v !== "string") return false;
+  const parts = v.split(".");
+  return parts.length <= 4 && parts.every((p, i) => /^\d+$/.test(p) && Number(p) <= UINT32_MAX && (i > 0 || p === "0" || p[0] !== "0"));
+}
+
+// True when a and b name the same extension version as Chromium compares two
+// valid ones: by value ("1.03" and "1.3"; missing parts count as 0). A string
+// that is no valid extension version (isExtensionVersion) equals only itself.
 export function sameVersion(a, b) {
-  const dotted = /^\d+(?:\.\d+)*$/;
-  if (typeof a !== "string" || typeof b !== "string" || !dotted.test(a) || !dotted.test(b)) return a === b;
+  if (!isExtensionVersion(a) || !isExtensionVersion(b)) return a === b;
   return compareDotted(a.split(".").map(Number), b.split(".").map(Number)) === 0;
 }
 

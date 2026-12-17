@@ -623,3 +623,21 @@ test("a CRX spelling the announced 1.03 as 1.3 installs and waits as not applied
   await sweepDownloads();
   assert.equal((await trackedView())[0].state, "not-applied");
 });
+
+// Chromium refuses a manifest version with a leading zero in its first part, so such a CRX is not handed off.
+test("a CRX whose manifest version is invalid (01.3) is refused although the server announced 1.3", async () => {
+  const key = await crxKey();
+  const updateUrl = "https://example.org/ext/update.xml";
+  const codebase = "https://example.org/ext/x.crx";
+  const crx = await packCrx3(await versionZip("01.3"), key.pkcs8);
+  const env = fakeChrome({ extensions: [{ id: key.id, version: "1.2", name: "Example", enabled: true, installType: "normal", updateUrl }] });
+  env.store.schema = 2;
+  env.setPlatform("android");
+  env.granted.add("https://example.org/*");
+  fakeGithub([]);
+  fakeUpdateServers({ files: { [updateUrl]: updatesXml({ appid: key.id, version: "1.3", codebase }), [codebase]: crx } });
+  const ukey = await manager.trackInstalled(key.id);
+  await assert.rejects(installRelease(ukey), /the CRX holds version "01\.3", the update server announced 1\.3$/);
+  assert.deepEqual(env.handedOff, []);
+  assert.deepEqual(entries(env), []);
+});

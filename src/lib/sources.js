@@ -9,7 +9,7 @@
 //   cwsCheckBatches / updateUrlCheckUrl: the update-check request URLs
 //   originOf: the host permission a URL needs
 
-import { parseRepo } from "./releases.js";
+import { isExtensionVersion, parseRepo } from "./releases.js";
 import { readEntry } from "./zip.js";
 
 export const CWS_UPDATE_URL = "https://clients2.google.com/service/update2/crx";
@@ -289,12 +289,8 @@ export function parseUpdateManifest(text) {
   return { apps };
 }
 
-const VERSION_RE = /^(0|[1-9]\d{0,4})(\.\d+){0,3}$/;
-// True for a Chromium extension version: 1-4 dot-separated integers 0-65535.
-// As in Chromium's base::Version, only the first may not have a leading zero:
-// the Chrome Web Store serves "1.03" (Chromium runs it as "1.3"). The spelling
-// is kept, for the CRX's manifest must match it; versions compare by number.
-export const isExtensionVersion = (v) => typeof v === "string" && VERSION_RE.test(v) && v.split(".").every((p) => Number(p) <= 65535);
+// The announced version keeps its spelling; it is compared by value (sameVersion).
+export { isExtensionVersion };
 
 // The outcome of one app of an update manifest:
 // { kind: "update", latest: { version, codebase, size, hash } } (size and

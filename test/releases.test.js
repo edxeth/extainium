@@ -5,6 +5,7 @@ import {
   compareVersions, deriveTemplate, latestFor, matchAssets, parseRepo,
   sameVersion, selectRelease, simplifyReleases, updateState, versionFromTag,
 } from "../src/lib/releases.js";
+import { isExtensionVersion } from "../src/lib/sources.js";
 
 test("parseRepo accepts owner/repo and github.com URLs of the repo or a release", () => {
   const want = { owner: "gorhill", repo: "uBlock" };
@@ -158,6 +159,59 @@ test("updateState never offers an older release as an update", () => {
   assert.equal(updateState({ latest: older, installed: { tag: "2.0-rc.2.10", digest: "sha256:newer", version: "2.0" } }, { id: "x", version: "2.0" }), "current");
   const rebuild = { tag: "v2.0.0-beta1", asset: { ...asset("ext.crx"), digest: "sha256:rebuilt" } };
   assert.equal(updateState({ latest: rebuild, installed: { tag: "v2.0.0-beta1", digest: "sha256:beta", version: "2.0.0" } }, ext), "update");
+});
+
+// Chromium's extension version, modelled from base/version.cc ParseVersionNumbers
+// and Extension::LoadVersion with BigInt: 1-4 parts split at ".", each only
+// ASCII digits (StringToUint; "+" refused) up to 2^32-1, and the first part
+// in canonical form (no leading zero). Equal when the parts are equal by value,
+// missing parts counting as 0 (Version::CompareTo).
+function chromiumParts(v) {
+  if (typeof v !== "string") return null;
+  const parts = v.split(".");
+  if (parts.length > 4) return null;
+  const values = [];
+  for (const [i, p] of parts.entries()) {
+    if (!/^[0-9]+$/.test(p)) return null;
+    const n = BigInt(p);
+    if (n > 4294967295n) return null;
+    if (i === 0 && n.toString() !== p) return null;
+    values.push(n);
+  }
+  return values;
+}
+const chromiumEqual = (a, b) => {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] ?? 0n) !== (b[i] ?? 0n)) return false;
+  return true;
+};
+// Part values around the boundaries, written with 0-3 leading zeros after the first part.
+const partValue = fc.oneof(fc.integer({ min: 0, max: 3 }), fc.constantFrom(65535, 65536, 4294967295, 4294967296, 99999999999));
+const versionText = fc.array(fc.tuple(partValue, fc.integer({ min: 0, max: 3 })), { minLength: 1, maxLength: 5 })
+  .map((parts) => parts.map(([n, zeros], i) => (i === 0 && zeros === 3 ? "0" : i === 0 ? "" : "0".repeat(zeros)) + n).join("."));
+// Arbitrary short strings over the characters that matter to the grammar.
+const noise = fc.string({ unit: fc.constantFrom("0", "1", "9", ".", "+", "-", " ", "a"), maxLength: 8 });
+const anyVersion = fc.oneof(versionText, noise);
+
+test("property: isExtensionVersion accepts exactly Chromium's extension versions", () => {
+  fc.assert(fc.property(anyVersion, (v) => {
+    assert.equal(isExtensionVersion(v), chromiumParts(v) !== null, JSON.stringify(v));
+  }), { numRuns: 3000 });
+});
+
+test("property: sameVersion is Chromium's equality for valid versions and exact equality otherwise", () => {
+  fc.assert(fc.property(anyVersion, anyVersion, (a, b) => {
+    const pa = chromiumParts(a);
+    const pb = chromiumParts(b);
+    const want = pa && pb ? chromiumEqual(pa, pb) : a === b;
+    assert.equal(sameVersion(a, b), want, `${JSON.stringify(a)} vs ${JSON.stringify(b)}`);
+    assert.equal(sameVersion(b, a), want, "symmetric");
+  }), { numRuns: 3000 });
+  // a padded spelling of a valid version is the same version
+  fc.assert(fc.property(versionText, fc.integer({ min: 1, max: 3 }), (v, zeros) => {
+    fc.pre(chromiumParts(v) !== null && v.includes("."));
+    const padded = v.split(".").map((p, i) => (i ? "0".repeat(zeros) + p : p)).join(".");
+    assert.equal(sameVersion(v, padded), true, `${v} = ${padded}`);
+  }), { numRuns: 1000 });
 });
 
 // F15: version ordering against an independent reference. Versions are

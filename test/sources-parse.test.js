@@ -155,7 +155,7 @@ test("documents outside the strict gupdate form are refused", () => {
 test("an updatecheck with an out-of-shape value is refused naming the value", () => {
   const app = (attrs) => ({ appid: "x", status: "ok", updatecheck: { status: "ok", codebase: "https://h/x.crx", version: "1.0", size: "5", hash: "a".repeat(64), malware: false, ...attrs } });
   assert.throws(() => readUpdatecheck(app({ version: "1.0-beta" })), /not an extension version: "1.0-beta"/);
-  assert.throws(() => readUpdatecheck(app({ version: "1.65536" })), /not an extension version/);
+  assert.throws(() => readUpdatecheck(app({ version: "1.4294967296" })), /not an extension version/); // parts are uint32 in Chromium
   assert.throws(() => readUpdatecheck(app({ codebase: "http://h/x.crx" })), /codebase is not an https URL: "http:\/\/h\/x.crx"/);
   assert.throws(() => readUpdatecheck(app({ size: "-1" })), /size is not a number of bytes: "-1"/);
   assert.throws(() => readUpdatecheck(app({ hash: "xyz" })), /hash_sha256 is not 64 hex digits: "xyz"/);
@@ -460,10 +460,13 @@ test("Kill the Referrer's real store answer is read with its version spelled 1.0
 });
 
 // Chromium's base::Version: a leading zero only after the first part; 1-4 parts of 0-65535.
+// Parts are unsigned 32-bit (ParseVersionNumbers, Extension::LoadVersion adds only the 4-part limit).
 test("the announced version allows leading zeros after the first part only", () => {
   const app = (version) => ({ appid: "x", status: "ok", updatecheck: { status: "ok", codebase: "https://h/x.crx", version, size: null, hash: null, malware: false } });
-  for (const v of ["1.03", "0.0.01", "1.00", "1.065535", "1.000000", "1.2.3.04"]) assert.equal(readUpdatecheck(app(v)).latest.version, v, v);
-  for (const v of ["01.3", "00", "1.65536", "1.0065536", "1.2.3.4.5", "1..3", ".1", "1.", "+1.3"]) {
+  for (const v of ["1.03", "0.0.01", "1.00", "1.065535", "1.000000", "1.2.3.04", "1.65536", "1.0065536", "100000.03", "4294967295.04294967295"]) {
+    assert.equal(readUpdatecheck(app(v)).latest.version, v, v);
+  }
+  for (const v of ["01.3", "00", "1.4294967296", "4294967296", "1.2.3.4.5", "1..3", ".1", "1.", "+1.3", "1.+3", " 1.3", "1.3 ", "-1", "1.-3", "1.3a", "0x1"]) {
     assert.throws(() => readUpdatecheck(app(v)), /not an extension version/, v);
   }
 });
