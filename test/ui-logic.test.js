@@ -218,6 +218,36 @@ test("a popup row shows its step, its wait, a skipped update and its error", asy
   assert.equal(u.allBlocked(), false);
 });
 
+// Review #9 F3: a popup Update whose install-time re-check leaves the record
+// current and then throws keeps its named error in a result row while the
+// popup is open: no Update action, not counted in the headline, listed once.
+test("a popup Update that fails after its re-check found the record current keeps its error in a result row", async () => {
+  profile([{ id: RSA_ID, version: "0.9", name: "Example", enabled: true, installType: "normal", updateUrl: SELF_URL }]);
+  fakeUpdateServers({ files: { [SELF_URL]: updatesXml({ appid: RSA_ID, version: "1.0", codebase: "https://example.org/ext/x.crx" }) } });
+  await trackInstalled(RSA_ID);
+  const key = `url:${RSA_ID}`;
+  assert.deepEqual(popupSummary(await trackedView()).updates.map((v) => v.key), [key]);
+  const noupdate = `<?xml version="1.0"?><gupdate xmlns="http://www.google.com/update2/response" protocol="2.0"><app appid="${RSA_ID}"><updatecheck status="noupdate"/></app></gupdate>`;
+  fakeUpdateServers({ files: { [SELF_URL]: noupdate } });
+  const u = popupUpdates({ install: (k, onStep) => manager.installUpdate(k, onStep), openTab: async () => {} });
+  const [v] = await trackedView();
+  await u.update(v);
+  assert.match(u.row(key).error.message, /offers nothing newer/);
+  const view = await trackedView();
+  const summary = popupSummary(view, (k) => !!u.row(k));
+  assert.equal(view[0].state, "current");
+  assert.deepEqual([summary.state, summary.headline, summary.updates, summary.attention, summary.notApplied],
+    ["current", "All up to date", [], [], []]);
+  assert.deepEqual(summary.results.map((x) => x.key), [key]);
+  // An entry already listed (update, attention, not applied yet) is not listed again as a result;
+  // without a row result nothing is.
+  const s = (key, state) => ({ key, state });
+  const mixed = popupSummary([s("a", "update"), s("b", "not-offered"), s("c", "not-applied"), s("d", "current"), s("e", "paused"), s("f", "current")],
+    (k) => k !== "f");
+  assert.deepEqual(mixed.results.map((x) => x.key), ["d", "e"]);
+  assert.deepEqual(popupSummary([s("d", "current")]).results, []);
+});
+
 // Requirement: Update all installs Extainium itself last: once its update applies,
 // the page running the queue is gone.
 test("the Update all queue keeps the popup's order and puts Extainium itself last", () => {

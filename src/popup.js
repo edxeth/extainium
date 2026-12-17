@@ -118,6 +118,17 @@ function attentionRow(v) {
       rowNote(v.key)));
 }
 
+// An entry no other row lists (current or held now) that its row's Update
+// left a note or an error on: that result, named, without an action.
+function resultRow(v) {
+  return h("li", { "data-key": v.key },
+    avatar(v),
+    h("div", { className: "row-text" },
+      h("strong", {}, titleOf(v)),
+      v.ext ? h("span", { className: "versions-line" }, h("span", { className: "visually-hidden" }, "Installed "), v.ext.version) : null,
+      rowNote(v.key)));
+}
+
 // The updates listed now, for Update all.
 let currentUpdates = [];
 
@@ -137,7 +148,7 @@ async function renderNow() {
   clearTimeout(holdTimer);
   const holdEnd = nextHoldEnd(view);
   if (holdEnd !== null) holdTimer = setTimeout(render, Math.min(Math.max(holdEnd - Date.now() + 1000, 0), 2 ** 31 - 1));
-  const { state, updates: listed, attention, notApplied, headline: summary, heldLine } = popupSummary(view);
+  const { state, updates: listed, attention, notApplied, results, headline: summary, heldLine } = popupSummary(view, (key) => !!updates.row(key));
   currentUpdates = listed;
   document.body.dataset.state = state;
   // A live region: write only a changed headline, so a check with the same result is not read twice.
@@ -149,7 +160,7 @@ async function renderNow() {
   // Rows are rebuilt: focus goes back to the same control of the same row.
   const active = document.activeElement;
   const focusKey = active && active.dataset && active.dataset.ctl && active.closest("[data-key]")?.dataset.key;
-  $("updates").replaceChildren(...listed.map((v) => row(v, updateButton(v))), ...attention.map(attentionRow), ...notApplied.map((v) => row(v)));
+  $("updates").replaceChildren(...listed.map((v) => row(v, updateButton(v))), ...attention.map(attentionRow), ...notApplied.map((v) => row(v)), ...results.map(resultRow));
   if (focusKey && !active.isConnected) {
     $("updates").querySelector(`[data-key="${CSS.escape(focusKey)}"] [data-ctl="${CSS.escape(active.dataset.ctl)}"]`)?.focus({ preventScroll: true });
   }

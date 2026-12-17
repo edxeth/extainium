@@ -148,13 +148,18 @@ export function listGroups(view) {
 // review on its card), notApplied (handed off, not applied by the browser
 // yet: trackedView's "not-applied"), held (updates held back: trackedView's
 // "paused" and "waiting"; the headline does not count them), headline,
-// heldLine ("<n> updates held back", "" when none) }.
-export function popupSummary(view) {
+// heldLine ("<n> updates held back", "" when none), results (the other
+// entries, such as current or held ones, for which hasResult(key) is true:
+// the popup's row Update left a note or an error there; listed with that
+// note only, without an action, and not counted) }.
+export function popupSummary(view, hasResult = () => false) {
   const reviewing = (v) => v.state === "update" && heldLatest(v);
   const updates = view.filter((v) => v.state === "update" && !reviewing(v));
   const attention = view.filter((v) => v.state === "identity-change" || v.state === "not-offered" || reviewing(v));
   const notApplied = view.filter((v) => v.state === "not-applied");
   const held = view.filter((v) => v.state === "paused" || v.state === "waiting");
+  const listed = new Set([...updates, ...attention, ...notApplied]);
+  const results = view.filter((v) => !listed.has(v) && hasResult(v.key));
   const state = !view.length ? "empty" : updates.length ? "update" : attention.length ? "attention" : notApplied.length ? "not-applied" : "current";
   const headline = state === "empty"
     ? "No tracked extensions"
@@ -166,7 +171,7 @@ export function popupSummary(view) {
           ? `${plural(notApplied.length, "update", "updates")} not applied yet`
           : "All up to date";
   const heldLine = held.length ? `${plural(held.length, "update", "updates")} held back` : "";
-  return { state, updates, attention, notApplied, held, headline, heldLine };
+  return { state, updates, attention, notApplied, held, results, headline, heldLine };
 }
 
 // The soonest end of a minimum-release-age wait in view (ms), or null: the
