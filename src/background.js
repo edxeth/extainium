@@ -1,3 +1,5 @@
+import { refreshStoreTab, refreshStoreTabs } from "./store-discovery.js";
+import { fromOwnPage, handlePageMessage, queueButton, syncPageButton } from "./page-button.js";
 import {
   SWEEP_ALARM, checkAll, confirmOwnInstall, handleExtensionInstalled, reconcileInstalls, refreshBadge, releaseUnusedOrigins,
   sweepDownloads, trackSelf,
@@ -45,8 +47,8 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 
 // The popup closes while a check runs, so it asks the service worker.
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (msg && msg.type === "check") {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg && msg.type === "check" && fromOwnPage(sender)) {
     checkAll().then(sendResponse, (e) => sendResponse({ error: e.message }));
     return true;
   }
@@ -57,3 +59,30 @@ chrome.management.onInstalled.addListener((info) => {
   handleExtensionInstalled(info).catch((e) => console.error("[Extainium] confirm install:", e));
 });
 chrome.management.onUninstalled.addListener(() => refreshBadge());
+
+// ---- page handoff: discovery badge and page button ----
+
+// Answers the page button's and the pages' handoff messages (page-button.js).
+chrome.runtime.onMessage.addListener((msg, sender, respond) => {
+  const reply = handlePageMessage(msg, sender);
+  if (!reply) return undefined;
+  reply.then(respond, (e) => respond({ error: e.message }));
+  return true;
+});
+const syncButton = () => queueButton(syncPageButton).catch((e) => console.error("[Extainium] register page button:", e));
+chrome.runtime.onInstalled.addListener(syncButton);
+chrome.runtime.onStartup.addListener(syncButton);
+chrome.permissions.onAdded.addListener(syncButton);
+chrome.permissions.onRemoved.addListener(syncButton);
+
+// The badge follows each tab's URL: a change of URL (also without a reload) or a
+// load (Chromium drops tab-specific badge values when a new document commits).
+const refreshTab = (tabId) => refreshStoreTab(tabId).catch((e) => console.error("[Extainium]", e.message));
+chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (change.url !== undefined || change.status) refreshTab(tabId);
+});
+const discovery = step("refresh tab badges", refreshStoreTabs);
+chrome.runtime.onInstalled.addListener(discovery);
+chrome.runtime.onStartup.addListener(discovery);
+chrome.permissions.onAdded.addListener(discovery);
+chrome.permissions.onRemoved.addListener(discovery);

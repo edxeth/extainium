@@ -32,6 +32,12 @@ export function fakeChrome({ extensions = [], hooks = {} } = {}) {
     cancelled: [],
     uninstalled: [],
     badge: "",
+    tabBadges: new Map(), // tabId -> tab-specific badge text (chrome.action, text null clears it)
+    tabTitles: new Map(), // tabId -> tab-specific title
+    tabs: new Map(), // tabId -> tab ({ id, url, index }); url absent without host access
+    createdTabs: [], // chrome.tabs.create arguments, in order
+    scripts: [], // chrome.scripting registered content scripts
+    scriptRegistrations: 0, // calls of chrome.scripting.registerContentScripts
     alarms: new Map(), // name -> info of the last chrome.alarms.create
     hooks,
     nextDownloadId: 1,
@@ -53,6 +59,7 @@ export function fakeChrome({ extensions = [], hooks = {} } = {}) {
       env.extensions.push({ enabled: true, ...old, id, version, name });
     },
     granted: new Set(REQUIRED_HOSTS), // origin patterns held (chrome.permissions)
+    grantedApis: new Set(), // optional API permissions held ("scripting"); chrome.scripting exists while "scripting" is held
     runtimeId: "jojihfmjoonfhnjlioapjefjmdcddgol", // chrome.runtime.id
     manifestVersion: "0.1.18", // chrome.runtime.getManifest().version
     platformOs: "android", // chrome.runtime.getPlatformInfo().os
@@ -97,21 +104,25 @@ export function fakeChrome({ extensions = [], hooks = {} } = {}) {
       },
     },
     permissions: {
-      getAll: async () => ({ permissions: [], origins: [...env.granted] }),
-      contains: async ({ origins = [] }) => origins.every((o) => [...env.granted].some((p) => grants(p, o))),
-      request: async ({ origins = [] }) => {
+      getAll: async () => ({ permissions: [...env.grantedApis], origins: [...env.granted] }),
+      contains: async ({ origins = [], permissions = [] }) =>
+        permissions.every((p) => env.grantedApis.has(p)) && origins.every((o) => [...env.granted].some((p) => grants(p, o))),
+      request: async ({ origins = [], permissions = [] }) => {
         for (const o of origins) env.granted.add(o);
+        for (const p of permissions) env.grantedApis.add(p);
         return true;
       },
-      remove: async ({ origins = [] }) => {
+      remove: async ({ origins = [], permissions = [] }) => {
         // Chromium refuses to remove a required host permission.
         if (origins.some((o) => REQUIRED_HOSTS.includes(o))) throw new Error("You cannot remove required permissions.");
         for (const o of origins) env.granted.delete(o);
+        for (const p of permissions) env.grantedApis.delete(p);
         return true;
       },
     },
     runtime: {
       get id() { return env.runtimeId; },
+      getURL: (path) => `chrome-extension://${env.runtimeId}/${path}`,
       getManifest: () => ({ manifest_version: 3, name: "Extainium", version: env.manifestVersion, host_permissions: [...REQUIRED_HOSTS] }),
       getPlatformInfo: async () => ({ os: env.platformOs, arch: "arm64" }),
     },
@@ -124,9 +135,29 @@ export function fakeChrome({ extensions = [], hooks = {} } = {}) {
         dispatch: (details) => { for (const l of [...env.redirectListeners]) l(details); },
       },
     },
+    tabs: {
+      query: async () => [...env.tabs.values()].map(clone),
+      // Chromium's error for a closed tab.
+      get: async (id) => {
+        if (!env.tabs.has(id)) throw new Error(`No tab with id: ${id}.`);
+        return clone(env.tabs.get(id));
+      },
+      create: async (props) => { env.createdTabs.push(clone(props)); return { id: 1000 + env.createdTabs.length, ...props }; },
+    },
     action: {
       setBadgeBackgroundColor: async () => {},
-      setBadgeText: async ({ text }) => { env.badge = text; },
+      // Without tabId the global text; with tabId the tab's own text, which null
+      // clears so that the tab shows the global text again (Chromium's rule).
+      setBadgeText: async ({ tabId, text }) => {
+        if (tabId === undefined) env.badge = text;
+        else if (!env.tabs.has(tabId)) throw new Error(`No tab with id: ${tabId}.`);
+        else if (text === null) env.tabBadges.delete(tabId);
+        else env.tabBadges.set(tabId, text);
+      },
+      setTitle: async ({ tabId, title }) => {
+        if (!env.tabs.has(tabId)) throw new Error(`No tab with id: ${tabId}.`);
+        env.tabTitles.set(tabId, title);
+      },
     },
     alarms: {
       create: async (name, info) => { env.alarms.set(name, info); },
@@ -168,6 +199,26 @@ export function fakeChrome({ extensions = [], hooks = {} } = {}) {
       },
     },
   };
+  // Present only while the optional "scripting" permission is held, as in Chromium.
+  const scripting = {
+    // Chromium 153 reports matches sorted, not in the registered order.
+    getRegisteredContentScripts: async ({ ids } = {}) => env.scripts.filter((s) => !ids || ids.includes(s.id))
+      .map((s) => ({ ...clone(s), matches: [...s.matches].sort() })),
+    registerContentScripts: async (list) => {
+      env.scriptRegistrations++;
+      for (const s of list) {
+        if (env.scripts.some((x) => x.id === s.id)) throw new Error(`Duplicate script ID '${s.id}'`);
+      }
+      env.scripts.push(...list.map(clone));
+    },
+    unregisterContentScripts: async ({ ids }) => {
+      for (const id of ids) {
+        if (!env.scripts.some((x) => x.id === id)) throw new Error(`Nonexistent script ID '${id}'`);
+      }
+      env.scripts = env.scripts.filter((s) => !ids.includes(s.id));
+    },
+  };
+  Object.defineProperty(globalThis.chrome, "scripting", { get: () => (env.grantedApis.has("scripting") ? scripting : undefined), configurable: true });
   return env;
 }
 

@@ -12,6 +12,8 @@ import {
   offersInstall, plural, popupUpdateOrigins, updateAllKeys,
 } from "./ui-logic.js";
 import { setTheme, startTheme } from "./theme.js";
+import { pageListing } from "./lib/pages.js";
+import { PAGE_BUTTON_PERMISSIONS, pageButtonGranted } from "./page-button.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -1374,6 +1376,52 @@ Promise.resolve(environment()).then((e) => {
   render();
 });
 runUpdateAll();
+openAddFromPage();
+
+// The popup's Add this page and the page button open this page at
+// ?add=<canonical link> (page-button.js pageOptionsUrl): the link goes into the
+// Add field and the preview runs as after pressing Add; host access it needs
+// is offered there (Allow access). Only a supported page's link is taken. The
+// query is dropped first, so a reload does not look it up again.
+function openAddFromPage() {
+  const params = new URLSearchParams(location.search);
+  if (!params.has("add")) return;
+  history.replaceState(null, "", location.pathname + location.hash);
+  const input = pageListing(params.get("add"));
+  if (!input) return say("addStatus", "That page is not a store listing or GitHub repository.", true);
+  selectTab($("tabList"));
+  $("addInput").value = input;
+  runPreview(null, input, Promise.resolve(true));
+}
+
+// ---- page button (Files & settings) ----
+// The switch asks for "scripting" and the store hosts in its click; the worker
+// registers or removes the content script (page-button.js), one at a time.
+async function showPageButton() {
+  $("pageButton").checked = await pageButtonGranted();
+}
+$("pageButton").addEventListener("change", (e) => {
+  const box = e.currentTarget;
+  const on = box.checked;
+  // chrome.permissions.request needs this click: ask before anything awaits.
+  const asked = on ? chrome.permissions.request(PAGE_BUTTON_PERMISSIONS) : Promise.resolve(true);
+  box.disabled = true;
+  act(null, async () => {
+    try {
+      if (!(await asked)) return "Not turned on: the access was not granted.";
+      const res = await chrome.runtime.sendMessage({ type: "page-button-set", on });
+      if (res.error) throw new Error(`page button: ${res.error}`);
+      return res.on ? "On. Reload open Edge Add-ons and GitHub pages to see the button." : "Off. Store site access was given back.";
+    } finally {
+      box.disabled = false;
+      await showPageButton();
+    }
+  }, "pageButtonStatus");
+});
+// The access can also be taken back in the browser's settings.
+chrome.permissions.onAdded.addListener(() => showPageButton());
+chrome.permissions.onRemoved.addListener(() => showPageButton());
+showPageButton().catch((e) => say("pageButtonStatus", e.message, true));
 
 // The popup's Update all (and a row's Update that needs host access) opens
 // this page at #update=<keys> (popup.js): the popup dies at a permission or

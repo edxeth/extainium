@@ -2,6 +2,8 @@ import { installRelease, trackedView, whenQueued } from "./lib/manager.js";
 import { friendly } from "./friendly.js";
 import { cardId, checkLine, plural, popupSummary, updateAllHash, updateQueue, waitingForBrowser } from "./ui-logic.js";
 import { startTheme } from "./theme.js";
+import { githubListing, pageListing } from "./lib/pages.js";
+import { pageOptionsUrl } from "./page-button.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -167,7 +169,9 @@ async function renderNow() {
   // row's update runs here it waits: opening the tab closes this popup.
   $("updateAll").hidden = updates.length < 2;
   $("updateAll").setAttribute("aria-disabled", String(anyBusy()));
-  $("open").className = updates.length ? "" : "primary";
+  // One filled action: Update all with updates listed, else Add this page, else Open Extainium.
+  $("addPage").className = updates.length ? "" : "primary";
+  $("open").className = updates.length || !$("addPage").hidden ? "" : "primary";
   const { lastCheck } = await chrome.storage.local.get("lastCheck");
   const tracked = state === "current" ? `${plural(view.length, "extension", "extensions")} tracked · ` : "";
   $("lastCheck").textContent = state === "empty" ? "" : tracked + checkLine(lastCheck, view, when);
@@ -229,5 +233,26 @@ chrome.storage.onChanged.addListener((_changes, area) => {
   if (area === "local") render();
 });
 
+// Add this page: on a store listing or GitHub repository page, open Extainium's
+// Add with the page's canonical link filled in and the preview running
+// (options.js, ?add=). activeTab makes the tab's URL visible once the user
+// opened this popup. Host access the preview needs is asked for in that tab
+// (Allow access), not here: a permission prompt closes the popup.
+async function offerPage() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab) return;
+  // The worker writes the tab's badge; through activeTab it now sees the URL too.
+  chrome.runtime.sendMessage({ type: "refresh-tab-badge", tabId: tab.id }).catch((e) => console.error(e));
+  if (!pageListing(tab.url)) return;
+  const button = $("addPage");
+  button.textContent = githubListing(tab.url) ? "Add this repository to Extainium" : "Add this extension to Extainium";
+  button.hidden = false;
+  if (!currentUpdates.length) $("open").className = "";
+  button.addEventListener("click", () => {
+    chrome.tabs.create({ url: pageOptionsUrl(tab.url) }).then(() => window.close(), (e) => showErrors([e.message], "Could not open Extainium"));
+  });
+}
+
 startTheme({ observe: false });
 render();
+offerPage().catch((e) => console.error("[Extainium] add this page:", e));

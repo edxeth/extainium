@@ -31,6 +31,7 @@ import {
   parseSourceInput, parseUpdateManifest, readUpdatecheck, updateUrlCheckUrl,
 } from "./sources.js";
 import { installCrx } from "./install.js";
+import { PAGE_STORE_ORIGINS } from "./pages.js";
 import { fetchFrom, missingOriginsOf } from "./net.js";
 
 // Migrates stored state once per context before the first operation.
@@ -1766,10 +1767,12 @@ function patternCovers(p, o) {
 // Gives back the optional host permissions no remaining record needs (after a
 // removal), so Extainium does not keep access it no longer uses. Required hosts
 // (manifest host_permissions) stay; a granted pattern stays while it covers an
-// origin some record needs.
+// origin some record needs. While the page button is on (optional "scripting"
+// granted, src/page-button.js) its store hosts (PAGE_STORE_ORIGINS) stay too.
 export async function releaseUnusedOrigins() {
   const required = new Set(chrome.runtime.getManifest().host_permissions || []);
   const needed = (await listRepos()).flatMap(neededOrigins);
+  if (await chrome.permissions.contains({ permissions: ["scripting"] })) needed.push(...PAGE_STORE_ORIGINS);
   const { origins = [] } = await chrome.permissions.getAll();
   const unused = origins.filter((p) => !required.has(p) && !needed.some((o) => patternCovers(p, o)));
   if (unused.length) await chrome.permissions.remove({ origins: unused });

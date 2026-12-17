@@ -8,7 +8,11 @@
     "storage",
     "alarms",
     "management",
-    "webRequest"
+    "webRequest",
+    "activeTab"
+  ],
+  "optional_permissions": [
+    "scripting"
   ],
   "host_permissions": [
     "https://api.github.com/*",
