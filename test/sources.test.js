@@ -980,6 +980,21 @@ test("adding a GitHub repo whose chosen CRX installs as an already tracked exten
   assert.equal(env.store["repo:o/r"].extensionId, null);
 });
 
+// A pre-release switch that the one-record-per-ID rule refuses leaves the setting as it was.
+test("turning on pre-releases is undone when the pre-release installs as an extension another record follows", async () => {
+  const env = profile();
+  env.store[`repo:cws:${RSA_ID}`] = newSourceRecord("cws", RSA_ID);
+  fakeGithub([
+    { tag: "v1.0", publishedAt: "2026-01-01T00:00:00Z", assets: [{ name: "ext.crx", bytes: ECDSA_CRX }] },
+    { tag: "v2.0b1", prerelease: true, publishedAt: "2026-02-01T00:00:00Z", assets: [{ name: "ext.crx", bytes: RSA_CRX }] },
+  ]);
+  await addRepo("o/r", { name: "ext.crx", tag: "v1.0" });
+  assert.equal(env.store["repo:o/r"].extensionId, ECDSA_ID);
+  await assert.rejects(manager.setPrereleases("o/r", true), new RegExp(`already tracked as cws:${RSA_ID}$`));
+  assert.equal(env.store["repo:o/r"].includePrereleases, false);
+  assert.equal(env.store["repo:o/r"].extensionId, ECDSA_ID);
+});
+
 test("an asset choice that no longer names one file of the release is refused and tracks nothing", async () => {
   const env = profile();
   // The file was replaced after the preview.

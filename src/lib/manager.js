@@ -836,8 +836,15 @@ export const chooseAsset = operation((key, assetName, tag) => setTemplateNow(key
 export const setPrereleases = operation(async (key, includePrereleases) => {
   if (typeof includePrereleases !== "boolean") throw new Error(`set pre-releases of ${key}: not true/false: ${includePrereleases}`);
   await requireGithub(key, `set pre-releases of ${key}`);
+  const before = (await getRepo(key)).includePrereleases;
   await patchRepo(key, { includePrereleases });
-  return relink(key);
+  try {
+    return await relink(key);
+  } catch (e) {
+    // as in setTemplateNow: e.g. the release now selected installs as an extension another record follows
+    await patchRepo(key, { includePrereleases: before });
+    throw e;
+  }
 });
 
 // ---- Hand-off to the browser and download cleanup ----
