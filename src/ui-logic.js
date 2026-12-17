@@ -2,6 +2,7 @@
 // the node tests cover them (test/ui-logic.test.js). Imports only from lib/.
 
 import { CWS_ORIGINS, originOf, parseSourceInput } from "./lib/sources.js";
+import { sameVersion } from "./lib/releases.js";
 
 // "https://host/*" -> "host".
 export const hostOf = (origin) => origin.replace(/^[a-z]+:\/\//, "").replace(/\/\*?$/, "");
@@ -130,10 +131,24 @@ export const notAppliedText = (name, version) =>
 // and ran another at the hand-off; a same-version rebuild is added only by its
 // install event, which the page hears itself); "ended" when it ended without
 // that evidence; "pending" (notAppliedText) otherwise.
+// Versions compare by value (sameVersion): the browser reports a manifest's
+// "1.03" as "1.3".
 export function fileInstallStatus(state, watch, extVersion) {
   const what = `${watch.name} ${watch.version}`;
   if (state === "confirmed") return { kind: "added", text: `${what} added.` };
   if (state !== null) return { kind: "pending", text: notAppliedText(watch.name, watch.version) };
-  if (extVersion === watch.version && watch.fromVersion !== watch.version) return { kind: "added", text: `${what} added.` };
+  if (sameVersion(extVersion, watch.version) && !sameVersion(watch.fromVersion, watch.version)) return { kind: "added", text: `${what} added.` };
   return { kind: "ended", text: `The browser has not reported ${what} as applied, and Extainium no longer follows it. If you still want it, install again.` };
+}
+
+// True when management.onInstalled's info is the install of the file
+// followed by watch ({ id, version }, or null).
+export const isFileInstallEvent = (info, watch) => !!watch && info.id === watch.id && sameVersion(info.version, watch.version);
+
+// True when trackedView entry v's pending hand-off (pendingInstall) is its
+// latest build: the same tag, or the same version by value (the CRX may spell
+// "1.3" what the update server announced as "1.03").
+export function waitingForBrowser(v) {
+  const latest = v.latest.tag || v.latest.version;
+  return !!v.pendingInstall && (v.pendingInstall.tag === latest || sameVersion(v.pendingInstall.version, latest));
 }

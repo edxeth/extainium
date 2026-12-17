@@ -1,6 +1,6 @@
 import { trackedView } from "./lib/manager.js";
 import { friendly } from "./friendly.js";
-import { checkLine, plural, popupSummary } from "./ui-logic.js";
+import { checkLine, plural, popupSummary, waitingForBrowser } from "./ui-logic.js";
 import { startTheme } from "./theme.js";
 
 const $ = (id) => document.getElementById(id);
@@ -46,7 +46,7 @@ const titleOf = (v) => (v.ext ? v.ext.name : v.title || v.key);
 function row(v) {
   // github: the release tag; cws, updateUrl: the CRX version.
   const latest = v.latest.tag || v.latest.version;
-  const pending = v.pendingInstall && (v.pendingInstall.tag === latest || v.pendingInstall.version === latest);
+  const pending = waitingForBrowser(v);
   return h("li", {},
     avatar(v),
     h("div", { className: "row-text" },

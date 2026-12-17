@@ -8,8 +8,8 @@ import { getRepo, getSettings } from "./lib/store.js";
 import { isPackageAsset, matchAssets } from "./lib/releases.js";
 import { friendly } from "./friendly.js";
 import {
-  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, listGroups, notAppliedText, offersInstall,
-  plural,
+  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, isFileInstallEvent, listGroups, notAppliedText,
+  offersInstall, plural,
 } from "./ui-logic.js";
 import { setTheme, startTheme } from "./theme.js";
 
@@ -1178,7 +1178,7 @@ async function followFileInstall() {
   watchFileInstall(null);
 }
 function fileInstallAdded(info) {
-  if (!fileWatch || info.id !== fileWatch.id || info.version !== fileWatch.version) return;
+  if (!isFileInstallEvent(info, fileWatch)) return;
   say("fileStatus", fileInstallStatus("confirmed", fileWatch, info.version).text);
   watchFileInstall(null);
 }

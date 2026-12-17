@@ -9,7 +9,9 @@ import * as manager from "../src/lib/manager.js";
 import { newRecord, newSourceRecord } from "../src/lib/store.js";
 import { CWS_ORIGINS } from "../src/lib/sources.js";
 import { updatesXml } from "../scripts/release-files.js";
-import { addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, listGroups, offersInstall, popupSummary } from "../src/ui-logic.js";
+import {
+  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, isFileInstallEvent, listGroups, offersInstall, popupSummary, waitingForBrowser,
+} from "../src/ui-logic.js";
 import { fakeChrome, fakeGithub } from "./helpers/fake-chrome.js";
 import { JUST_BLACK, REAL_APPS, fakeUpdateServers, fixtureText } from "./helpers/fake-update.js";
 
@@ -123,6 +125,27 @@ test("the file install status says added only on the browser's evidence and repl
   assert.equal(fileInstallStatus(null, watch("0.9"), "0.9").kind, "ended", "not applied: the earlier text is replaced");
   assert.equal(fileInstallStatus(null, watch("0.9"), null).kind, "ended", "uninstalled meanwhile");
   for (const state of [null, "pending", "confirmed"]) assert.ok(fileInstallStatus(state, watch("1.0"), "1.0").text, String(state));
+});
+
+// The browser reports a file's manifest version "1.03" as "1.3" (Chromium's base::Version).
+test("the install from a file reads the browser's 1.3 as the file's 1.03", () => {
+  const watch = { id: ID, version: "1.03", name: "Example", fromVersion: "1.2" };
+  assert.equal(isFileInstallEvent({ id: ID, version: "1.3" }, watch), true);
+  assert.equal(isFileInstallEvent({ id: ID, version: "1.4" }, watch), false);
+  assert.equal(isFileInstallEvent({ id: "b".repeat(32), version: "1.3" }, watch), false);
+  assert.equal(isFileInstallEvent({ id: ID, version: "1.3" }, null), false);
+  assert.equal(fileInstallStatus(null, watch, "1.3").kind, "added", "ended while the browser runs 1.3, after 1.2");
+  assert.equal(fileInstallStatus(null, { ...watch, fromVersion: "1.3" }, "1.3").kind, "ended", "a same-version rebuild: only its event tells");
+});
+
+// The popup says "waiting for the browser" when the pending hand-off is the latest build.
+test("the popup's pending hand-off matches the latest build by tag, or by version value", () => {
+  const v = (latest, pendingInstall) => ({ latest, pendingInstall });
+  assert.equal(waitingForBrowser(v({ version: "1.03" }, { version: "1.3", tag: null })), true);
+  assert.equal(waitingForBrowser(v({ version: "1.03" }, { version: "1.2", tag: null })), false);
+  assert.equal(waitingForBrowser(v({ tag: "v2", version: undefined }, { version: "2.0", tag: "v2" })), true);
+  assert.equal(waitingForBrowser(v({ tag: "v2" }, { version: "2.0", tag: "v1" })), false);
+  assert.equal(waitingForBrowser(v({ version: "1.0" }, null)), false);
 });
 
 // ---- F14: the error count follows the records' current errors ----
