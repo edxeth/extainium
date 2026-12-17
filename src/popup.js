@@ -1,6 +1,6 @@
 import { installRelease, trackedView, whenQueued } from "./lib/manager.js";
 import { friendly } from "./friendly.js";
-import { askOrigins, cardId, checkLine, plural, popupSummary, popupUpdateOrigins, updateAllHash, updateQueue, waitingForBrowser } from "./ui-logic.js";
+import { cardId, checkLine, plural, popupSummary, updateAllHash, updateQueue, waitingForBrowser } from "./ui-logic.js";
 import { startTheme } from "./theme.js";
 
 const $ = (id) => document.getElementById(id);
@@ -64,15 +64,13 @@ function rowNote(key) {
 // the browser's prompt or a tap elsewhere): the browser keeps the download and
 // the lib's sweep and install events resolve its entry; an update cut before
 // its hand-off installs nothing, and the row offers it again.
-// asked: askOrigins' promise, started in the click.
-async function updateOne(key, asked) {
+async function updateOne(key) {
   const set = (s) => {
     rowStatus.set(key, s);
     render();
   };
   set({ busy: true, text: "" });
   try {
-    await asked;
     const wait = () => {
       set({ busy: true, text: WAITING });
       return () => set({ busy: true, text: "" });
@@ -88,16 +86,21 @@ async function updateOne(key, asked) {
 
 function updateButton(v) {
   const busy = !!(rowStatus.get(v.key) || {}).busy;
+  const inTab = (v.needsOrigins || []).length > 0;
+  // Opening the tab closes this popup: it waits while an update runs here.
+  const blocked = busy || (inTab && anyBusy());
   return h("button", {
     className: "row-action primary", "data-ctl": "update", "aria-label": `Update ${titleOf(v)}`,
     // The focused button reads its row's step or error.
     ...(rowNote(v.key) ? { "aria-describedby": `note-${cardId(v.key)}` } : {}),
     // aria-disabled, not disabled, so the button keeps focus while it runs.
-    "aria-disabled": String(busy), "aria-busy": String(busy),
+    "aria-disabled": String(blocked), "aria-busy": String(busy),
     onclick: () => {
-      if ((rowStatus.get(v.key) || {}).busy) return;
-      // chrome.permissions.request needs the click's gesture: ask before any await.
-      updateOne(v.key, askOrigins((req) => chrome.permissions.request(req), popupUpdateOrigins([v]), { required: false }));
+      if ((rowStatus.get(v.key) || {}).busy || (inTab && anyBusy())) return;
+      // A permission prompt closes the popup (desktop: crbug 41452827), so a row that
+      // needs host access updates in a tab, which asks in its own click.
+      if (inTab) openUpdateTab([v]);
+      else updateOne(v.key);
     },
   }, busy ? "Updating…" : "Update");
 }
@@ -205,17 +208,20 @@ $("check").addEventListener("click", async () => {
 
 $("open").addEventListener("click", () => chrome.runtime.openOptionsPage());
 
-// Update all runs in a new Extainium tab, not here: the popup closes at the
-// browser's first install prompt or a tap elsewhere, and its script with it,
-// which would stop the queue after the first update. The tab (options.js,
-// #update=) installs the listed keys one at a time, each card showing its
-// progress and error. The hosts are asked for in this click (its gesture).
+// Update all runs in a new Extainium tab, not here: the popup closes at a
+// permission prompt (desktop: crbug 41452827), at an install prompt or a tap
+// elsewhere (Android), and its script with it, which would stop the queue
+// after the first update. The tab (options.js, #update=) asks for missing
+// hosts in its own click, then installs the keys one at a time, each card
+// showing its progress and error. Opened at once in the click, before any await.
+function openUpdateTab(entries) {
+  const url = chrome.runtime.getURL("options.html") + updateAllHash(updateQueue(entries, chrome.runtime.id));
+  chrome.tabs.create({ url }).then(() => window.close(), (e) => showErrors([e.message], "Update failed"));
+}
+
 $("updateAll").addEventListener("click", () => {
   if ($("updateAll").getAttribute("aria-disabled") === "true" || !currentUpdates.length) return;
-  const entries = currentUpdates;
-  const asked = askOrigins((req) => chrome.permissions.request(req), popupUpdateOrigins(entries), { required: false });
-  const url = chrome.runtime.getURL("options.html") + updateAllHash(updateQueue(entries, chrome.runtime.id));
-  asked.then(() => chrome.tabs.create({ url })).then(() => window.close(), (e) => showErrors([e.message], "Update all failed"));
+  openUpdateTab(currentUpdates);
 });
 
 // Background changes (a check, an install the browser confirmed) show at once.

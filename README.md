@@ -63,9 +63,11 @@ stays dismissed across updates.
   toolbar badge counts available updates. Tap **Update** on a card, or on a
   row of the toolbar popup; Titanium asks once to add each extension. With two
   or more updates the popup offers **Update all**, which opens Extainium in a
-  new tab and installs them there one at a time (the popup closes at the
-  browser's Add prompt, so it cannot run the whole list itself); a failed
-  update says why on its card.
+  new tab and installs them there one at a time: the popup closes at a
+  browser prompt, so it cannot run the whole list itself. A popup update that
+  needs access to a site also continues in that tab, which asks for the
+  access first (**Allow and update**). A failed update says why on its row or
+  card.
 - **Pre-releases:** off by default; turn on **Include pre-releases** per repo under
   **More**. **Install a specific release** there installs any listed release.
 - **Chrome Web Store and self-hosted extensions:** paste a Chrome Web Store link

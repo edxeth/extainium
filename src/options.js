@@ -12,7 +12,7 @@ import {
   offersInstall, plural,
 } from "./ui-logic.js";
 import { setTheme, startTheme } from "./theme.js";
-import { updateAllKeys } from "./ui-logic.js";
+import { popupUpdateOrigins, updateAllKeys } from "./ui-logic.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -1355,12 +1355,14 @@ Promise.resolve(environment()).then((e) => {
 });
 runUpdateAll();
 
-// The popup's Update all opens this page at #update=<keys> (popup.js): the
-// popup dies at the first install prompt, this tab does not. Installs the
-// listed records one at a time like each card's Update, progress and errors
-// on the card; a record no longer offering an update (installed meanwhile,
-// identity change, removed) is skipped. The fragment is dropped first, so a
-// reload does not start the queue again.
+// The popup's Update all (and a row's Update that needs host access) opens
+// this page at #update=<keys> (popup.js): the popup dies at a permission or
+// install prompt, this tab does not. Hosts the records still need are asked
+// for in a click here (Allow and update in the status strip; Dismiss cancels).
+// Installs the listed records one at a time like each card's Update,
+// progress and errors on the card; a record no longer offering an update
+// (installed meanwhile, identity change, removed) is skipped. The fragment is
+// dropped first, so a reload does not start the queue again.
 async function runUpdateAll() {
   let keys;
   try {
@@ -1372,11 +1374,24 @@ async function runUpdateAll() {
     if (location.hash.startsWith("#update=")) history.replaceState(null, "", location.pathname + location.search);
   }
   if (!keys) return;
+  const missing = popupUpdateOrigins((await trackedView()).filter((v) => keys.includes(v.key)));
+  if (missing.length) {
+    // chrome.permissions.request needs a gesture: the popup's click is gone with the popup.
+    // Declined, the updates still run; a record that needs the host fails on its card.
+    await new Promise((resolve) => {
+      const allow = h("button", {
+        className: "primary", "data-ctl": "allow-update-all",
+        onclick: (e) => setBusy(e.currentTarget, true) || askOrigins((req) => chrome.permissions.request(req), missing, { required: false }).catch(console.error).then(resolve),
+      }, "Allow and update");
+      showMessage(h("span", {},
+        `To update, Extainium needs access to ${missing.map(hostOf).join(", ")}. `, allow));
+    });
+  }
   showMessage(`Updating ${plural(keys.length, "extension", "extensions")} one at a time. Each card shows its progress.`);
   for (const key of keys) {
     const v = (await trackedView()).find((x) => x.key === key);
     if (!v || v.state !== "update" || !offersInstall(v)) continue;
     await cardAct(key, (progress) => installRelease(key, undefined, progress).then(() => null), "Update");
   }
-  showMessage("Update all finished. A card that failed says why.");
+  showMessage("Updates finished. A card that failed says why.");
 }

@@ -114,7 +114,7 @@ test("the popup summary lists updates not applied yet apart from updates", () =>
   assert.deepEqual([mixed.state, mixed.updates.map((x) => x.key), mixed.notApplied.map((x) => x.key)], ["update", ["c"], ["a"]]);
 });
 
-// Requirement: the popup's Update and Update all ask, in their click, once for every host the entries need.
+// Requirement: the tab running the popup's Update all asks, in one click, once for every host the entries need.
 test("the popup asks once for every host its update actions need", () => {
   const entry = (key, needsOrigins) => ({ key, needsOrigins });
   assert.deepEqual(popupUpdateOrigins([

@@ -118,8 +118,9 @@ export function popupSummary(view) {
   return { state, updates, attention, notApplied, headline };
 }
 
-// The host permissions (origin patterns) the popup's Update and Update all
-// request in their click: the union of needsOrigins over the entries.
+// The host permissions (origin patterns) the Extensions tab that runs the
+// popup's Update all asks for in its Allow and update click: the union of
+// needsOrigins over the entries.
 export const popupUpdateOrigins = (entries) => [...new Set(entries.flatMap((v) => v.needsOrigins || []))];
 
 // The Extensions page URL fragment that has the page install the updates of
