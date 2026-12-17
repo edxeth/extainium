@@ -48,17 +48,25 @@ stays dismissed across updates.
 
 ## Use
 
-- **Track a repo:** type `owner/repo` or paste any github.com link of it, then
-  pick the release file (`.crx` or `.zip`). Extainium remembers a file
+- **Track a repo:** type `owner/repo` or paste any github.com link of it and
+  tap **Add**. Extainium shows a preview first (the latest release and its
+  `.crx`/`.zip` files) and tracks nothing until you tap **Add to
+  Extainium**; pick the release file there. Extainium remembers a file
   name template such as `uBlock0_{version}.chromium.crx` (`{version}` for the
-  version, `*` for any text) to find the same file in later releases.
+  version, `*` for any text) to find the same file in later releases. Adding
+  something already tracked shows its card instead.
+- **Finding things in the list:** the Extensions list has sections in this
+  order: Updates, New (not installed yet), Needs attention (errors, items the
+  store does not offer, a new extension ID) and Up to date. The chips above
+  it show one section at a time.
 - **Updates:** a check runs every 6 hours and on demand (**Check all**); the
   toolbar badge counts available updates. Tap **Update** on a card; Titanium
   asks once to add the extension.
 - **Pre-releases:** off by default; turn on **Include pre-releases** per repo under
   **More**. **Install a specific release** there installs any listed release.
 - **Chrome Web Store and self-hosted extensions:** paste a Chrome Web Store link
-  (or a 32-letter extension ID) into the same field, or track an installed
+  (or a 32-letter extension ID) into the same field (the preview shows the
+  installed and the latest version before anything is tracked), or track an installed
   extension from the **Installed** list: store extensions update from the
   store, extensions with their own update address (uBlock Origin's CRX,
   Extainium itself) from that address. Microsoft Edge Add-ons listing links

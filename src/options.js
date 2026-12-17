@@ -1,6 +1,6 @@
 import {
   addRepo, checkAll, checkRepo, chooseAsset, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
-  handOffState, importBackup, installFile, installRelease, installedOverview, linkInstalledToGithub, refreshBadge,
+  handOffState, importBackup, installFile, installRelease, installedOverview, linkInstalledToGithub, previewAdd, refreshBadge,
   removeRepo, saveBackup, setGithubToken, setPrereleases, setTemplate, trackInstalled, trackInstalledFile, trackedView,
   whenQueued,
 } from "./lib/manager.js";
@@ -8,7 +8,8 @@ import { getRepo, getSettings } from "./lib/store.js";
 import { isPackageAsset, matchAssets } from "./lib/releases.js";
 import { friendly } from "./friendly.js";
 import {
-  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, notAppliedText, offersInstall, plural,
+  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, listGroups, notAppliedText, offersInstall,
+  plural,
 } from "./ui-logic.js";
 import { setTheme, startTheme } from "./theme.js";
 
@@ -336,6 +337,9 @@ $("pickerSection").addEventListener("click", (e) => {
 // ---- tracked list ----
 
 const openDetails = new Set();
+// The list section shown ("all" or a listGroups id); kept across renders, back
+// to "all" when its section empties or showCard needs a card of another section.
+let listFilter = "all";
 
 const extIcon = (ext) => (ext && ext.icons && ext.icons.length ? [...ext.icons].sort((a, b) => b.size - a.size)[0].url : null);
 
@@ -682,8 +686,12 @@ function installedSource(x, tracked) {
   return BROWSER_SOURCE[x.installType] || "Part of the browser";
 }
 
-function showCard(key) {
+async function showCard(key) {
   selectTab($("tabList"));
+  if (listFilter !== "all") {
+    listFilter = "all";
+    await render();
+  }
   const el = document.getElementById(cardId(key));
   if (el) {
     el.scrollIntoView({ block: "start" });
@@ -894,12 +902,43 @@ function renderKeyChoice(view, fileKeys) {
   select.value = [...select.options].some((o) => o.value === chosen) ? chosen : "";
 }
 
+// Filter chips: All and each non-empty section, with counts. A chip rebuilt
+// by its own click keeps the focus.
+function renderFilters(view, groups) {
+  const bar = $("listFilters");
+  bar.hidden = !view.length;
+  const chips = view.length ? [{ id: "all", label: "All", items: view }, ...groups] : [];
+  bar.replaceChildren(...chips.map((g) => h("button", {
+    type: "button", className: "filter", "data-filter": g.id, "aria-pressed": String(listFilter === g.id),
+    onclick: async () => {
+      listFilter = g.id;
+      await render();
+      const again = bar.querySelector(`[data-filter="${CSS.escape(g.id)}"]`);
+      if (again) again.focus({ preventScroll: true });
+    },
+  }, g.label, h("span", { className: "filter-count" }, String(g.items.length)))));
+}
+
+// The cards in sections (listGroups), each with a heading and a muted count.
+function renderList(view) {
+  const groups = listGroups(view);
+  if (!groups.some((g) => g.id === listFilter)) listFilter = "all";
+  renderFilters(view, groups);
+  const shown = listFilter === "all" ? groups : groups.filter((g) => g.id === listFilter);
+  $("list").replaceChildren(...shown.map((g) => {
+    const headingId = `list-group-${g.id}`;
+    return h("section", { className: "card-group", "aria-labelledby": headingId },
+      h("h2", { id: headingId }, g.label, h("span", { className: "group-count" }, String(g.items.length))),
+      h("div", { className: "card-grid" }, g.items.map(card)));
+  }));
+}
+
 async function renderNow() {
   const view = await trackedView();
   // Cards are rebuilt; focus goes back to the same control of the same card.
   const active = document.activeElement;
   const memo = ctlOf(active) || (!active || active === document.body ? focusMemo : null);
-  $("list").replaceChildren(...view.map(card));
+  renderList(view);
   renderBanner(view);
   // Busy cards keep their buttons focusable; the click guard ignores them.
   for (const b of $("list").querySelectorAll(".card.busy button")) setBusy(b, true);
@@ -950,19 +989,168 @@ $("checkAll").addEventListener("click", (e) =>
   })
 );
 
+// ---- Add preview ----
+// Add looks the input up (the lib's previewAdd) without tracking anything; the
+// preview's Add to Extainium tracks it (addRepo, with the chosen release asset).
+// preview: { input, data: previewAdd's result, assetName } while one shows.
+let preview = null;
+let previewRun = 0; // the latest lookup; an older one's result is dropped
+
+function setPreview(next) {
+  preview = next;
+  renderPreview();
+}
+
+function cancelPreview() {
+  setPreview(null);
+  $("addInput").value = "";
+  say("addStatus", "");
+  $("addInput").focus();
+}
+
+// The preview's Installed / Latest tiles, as on a card.
+function previewVersions(d) {
+  if (d.kind === "github") {
+    const r = d.release;
+    return h("dl", { className: "versions" },
+      h("div", { className: "latest" }, h("dt", {}, "Latest release"), r
+        ? h("dd", {}, r.tag, h("span", { className: "sub" }, formatDate(r.publishedAt), r.prerelease ? " · pre-release" : "", " · ",
+            h("a", { className: "notes", href: r.htmlUrl, target: "_blank", rel: "noopener", "aria-label": `notes for ${r.tag}` }, "notes")))
+        : h("dd", {}, "—", h("span", { className: "sub" }, "No release with files found"))));
+  }
+  const latest = d.needsOrigins.length ? h("dd", {}, "—", h("span", { className: "sub" }, "Not checked yet"))
+    : d.latest ? h("dd", {}, d.latest.version, d.latest.size ? h("span", { className: "sub" }, formatSize(d.latest.size)) : null)
+    : h("dd", {}, "—", h("span", { className: "sub" }, d.unavailable
+        ? d.unavailable.malware ? "Not offered: the store flags it as malware" : "Not offered to this browser"
+        : "No version found"));
+  return h("dl", { className: "versions" },
+    h("div", { className: "installed" }, h("dt", {}, "Installed"), h("dd", {}, d.installed ? d.installed.version : "Not installed")),
+    h("div", { className: "latest" }, h("dt", {}, "Latest"), latest));
+}
+
+// The release asset to follow: the package files of the previewed release.
+function previewAssets(state) {
+  const files = state.data.release ? state.data.release.assets.filter((a) => a.package) : [];
+  if (!files.length) {
+    return state.data.release ? h("p", { className: "hint" }, "No .crx or .zip file in this release. After adding, choose a file under Choose asset.") : null;
+  }
+  const select = h("select", { id: "previewAsset", onchange: () => { state.assetName = select.value; } },
+    files.map((a) => h("option", { value: a.name }, `${a.name} · ${formatSize(a.size)}`)));
+  select.value = state.assetName;
+  return h("div", {},
+    h("label", { className: "label", htmlFor: "previewAsset" }, "Release file to follow"),
+    select,
+    h("p", { className: "hint field-hint" }, "Later releases use the same file name template."));
+}
+
+function renderPreview() {
+  const box = $("addPreview");
+  const hadFocus = box.contains(document.activeElement);
+  const state = preview;
+  box.hidden = !state;
+  if (!state) {
+    box.replaceChildren();
+    if (hadFocus) $("addInput").focus();
+    return;
+  }
+  const d = state.data;
+  const github = d.kind === "github";
+  const title = github ? `${d.owner}/${d.repo}` : (d.installed && d.installed.name) || d.id;
+  const icon = github ? `https://github.com/${encodeURIComponent(d.owner)}.png?size=96` : d.installed && d.installed.icon;
+  const initial = h("span", { className: "fallback", hidden: !!icon, "aria-hidden": "true" }, (github ? d.owner : title).slice(0, 1));
+  const img = icon ? h("img", { className: "owner", alt: "", width: 48, height: 48, decoding: "async", src: icon, onerror: () => { img.hidden = true; initial.hidden = false; } }) : null;
+  const needs = github ? [] : d.needsOrigins;
+  const primary = needs.length
+    ? h("button", {
+        className: "primary", "data-ctl": "preview-grant",
+        // The permission prompt needs this click: ask before anything awaits.
+        onclick: (e) => runPreview(e.currentTarget, state.input, requestOrigins(needs, false)),
+      }, "Allow access")
+    : h("button", { className: "primary", "data-ctl": "preview-add", onclick: confirmPreview }, "Add to Extainium");
+  box.replaceChildren(...[
+    h("div", { className: "card-head" },
+      h("div", { className: "avatar" }, img, initial),
+      h("div", { className: "title" },
+        h("h2", { id: "previewTitle" }, title),
+        h("p", { className: "source-line" },
+          h("span", { className: "source" }, github ? "GitHub" : d.sourceLabel),
+          github
+            ? h("a", { href: `https://github.com/${d.owner}/${d.repo}`, target: "_blank", rel: "noopener" }, title)
+            : title !== d.id ? h("span", { className: "preview-id" }, d.id) : null),
+        !github && !needs.length ? h("span", { className: `state ${d.state}` }, STATE_LABEL[d.state]) : null)),
+    previewVersions(d),
+    needs.length ? h("p", { className: "notice" }, `Extainium needs access to ${needs.map(hostOf).join(", ")} to look this extension up.`) : null,
+    github ? previewAssets(state) : null,
+    h("div", { className: "card-actions" },
+      primary,
+      h("button", { "data-ctl": "preview-cancel", onclick: cancelPreview }, "Cancel")),
+  ].filter(Boolean));
+  if (hadFocus) primary.focus({ preventScroll: true });
+}
+
+// Looks input up; asked: the promise of the permission request made in the click.
+async function runPreview(button, input, asked) {
+  const run = ++previewRun;
+  let existing = null;
+  await act(button, async () => {
+    await asked; // declined: the preview names the hosts it still needs
+    let data;
+    try {
+      data = await previewAdd(input);
+    } catch (e) {
+      if (run !== previewRun) return null; // the text changed meanwhile
+      setPreview(null);
+      throw e;
+    }
+    if (run !== previewRun) return null;
+    if (data.kind === "existing") {
+      existing = data.key;
+      setPreview(null);
+      return null;
+    }
+    const first = data.kind === "github" && data.release && data.release.assets.find((a) => a.package);
+    setPreview({ input, data, assetName: first ? first.name : null });
+    announce(data.kind === "source" && data.needsOrigins.length ? "Allow access to look this extension up." : "Check what was found, then add it to Extainium.");
+    return null;
+  }, "addStatus");
+  if (existing && run === previewRun) {
+    $("addInput").value = "";
+    await showCard(existing);
+    say("addStatus", "This is tracked already. Its card is shown below.");
+  }
+}
+
+function confirmPreview(e) {
+  const { input, data, assetName } = preview;
+  const asset = data.kind === "github" && assetName ? { name: assetName, tag: data.release.tag } : null;
+  let added = null;
+  act(e.currentTarget, async () => {
+    added = await addRepo(input, asset);
+    previewRun++;
+    setPreview(null);
+    $("addInput").value = "";
+    // Without a package file in the release, the asset is chosen next, as before the preview.
+    if (data.kind === "github" && !asset) {
+      queuePicker(added, $("addInput"));
+      added = null;
+    }
+    return `Added ${data.kind === "github" ? `${data.owner}/${data.repo}` : (data.installed && data.installed.name) || data.sourceLabel}.`;
+  }, "addStatus").then(() => added && showCard(added));
+}
+
 $("addForm").addEventListener("submit", (e) => {
   e.preventDefault();
-  const input = $("addInput").value;
-  // A store item is checked right away, so the CWS hosts are asked for in this submit
-  // gesture, before anything awaits. Input that does not parse fails inside addRepo.
-  const asked = requestOrigins(addOrigins(input), true);
-  act(e.submitter, async () => {
-    await asked; // declined: nothing is added
-    const key = await addRepo(input);
-    $("addInput").value = "";
-    // A GitHub repo next asks for its release asset; store records (cws:<id>) have none.
-    if (!/^(?:cws|url):/.test(key)) queuePicker(key, $("addInput"));
-  }, "addStatus");
+  const input = $("addInput").value.trim();
+  // A store item is looked up right away, so its hosts are asked for in this submit
+  // gesture, before anything awaits. Input that does not parse fails inside previewAdd.
+  runPreview(e.submitter, input, requestOrigins(addOrigins(input), false));
+});
+// A preview belongs to the text it was made for.
+$("addInput").addEventListener("input", () => {
+  if (preview && $("addInput").value.trim() !== preview.input) {
+    previewRun++;
+    setPreview(null);
+  }
 });
 
 // The install from a file handed to the browser: { id, version, name, token,

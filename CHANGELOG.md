@@ -10,6 +10,12 @@ All notable changes to Extainium are listed here. Versions match the
 - Added Microsoft Edge Add-ons: paste an Edge Add-ons listing link into the
   Add field to install and update that extension from Microsoft's update
   service. A bare extension ID still means the Chrome Web Store.
+- Added a preview to Add: Extainium first shows what it found (the latest
+  GitHub release with a choice of its .crx/.zip files, or a store
+  extension's installed and latest version) and tracks it only after **Add to
+  Extainium**. Adding something already tracked shows its card instead.
+- Added sections to the Extensions list (Updates, New, Needs attention, Up to
+  date) with counts, and chips that show one section at a time.
 
 ### Fixed
 

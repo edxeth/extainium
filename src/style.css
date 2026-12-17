@@ -223,8 +223,27 @@ body.checking .appbar::after { opacity: 1; animation: indeterminate 1.4s linear 
 }
 .empty-title { color: var(--fg); font-weight: 600; font-size: var(--fs-lg); margin-block-end: 4px; }
 
+/* ---- Add preview: a card of what Add found, before anything is tracked ---- */
+.preview { margin-block: 12px; }
+.preview-id { font-size: var(--fs-sm); color: var(--muted); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.preview select { inline-size: 100%; }
+
+/* ---- list filters and sections ---- */
+.filters { display: flex; flex-wrap: wrap; gap: 8px; margin-block-end: 16px; }
+.filter {
+  min-block-size: var(--tap); padding: 8px 16px; border-radius: var(--r-full);
+  background: var(--surface); border: 1px solid var(--line); color: var(--fg);
+  font-size: var(--fs-sm); font-weight: 600;
+}
+.filter[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.filter[aria-pressed="true"]:not(:disabled):active { background: color-mix(in oklab, var(--accent), var(--fg) 18%); }
+.filter-count { font-weight: 400; font-variant-numeric: tabular-nums; }
+#list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; }
+.card-group { display: grid; gap: 8px; min-inline-size: 0; }
+.card-group h2 { display: flex; align-items: baseline; gap: 8px; }
+.card-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+
 /* ---- repo card ---- */
-#list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .card {
   position: relative;
   background: var(--surface);
@@ -256,7 +275,7 @@ body.checking .appbar::after { opacity: 1; animation: indeterminate 1.4s linear 
   background: var(--surface); padding: 2px; box-shadow: 0 0 0 1px var(--line);
 }
 .card .title { flex: 1; min-inline-size: 0; display: grid; gap: 2px; }
-.card .title h3 { margin: 0; font-size: var(--fs-lg); font-weight: 600; line-height: 1.3; overflow-wrap: break-word; text-wrap: balance; }
+.card .title h3, .card .title h2 { margin: 0; font-size: var(--fs-lg); font-weight: 600; line-height: 1.3; overflow-wrap: break-word; text-wrap: balance; }
 /* 44px tap target; the negative margin keeps the title block compact. */
 .card .title a {
   display: inline-flex; align-items: center; min-block-size: var(--tap); margin-block: -8px;
@@ -487,10 +506,10 @@ html:has(.sheet[open]) { overflow: hidden; }
   .options main, .appbar-row, .tabs, .status-inner { max-inline-size: 1200px; }
   .tabs { gap: 8px; }
   .tab { flex: 0 0 auto; padding-inline: 16px; }
-  .add, .banner { max-inline-size: 720px; }
+  .add, .banner, .preview { max-inline-size: 720px; }
   /* Columns, not grid rows: a tall card does not leave a gap under its short neighbour. */
-  #list { display: block; columns: 2; column-gap: 12px; }
-  #list > .card { break-inside: avoid; margin-block-end: 12px; }
+  .card-grid { display: block; columns: 2; column-gap: 12px; }
+  .card-grid > .card { break-inside: avoid; margin-block-end: 12px; }
   #installedList { display: block; columns: 2; column-gap: 24px; }
   #installedList > .ext-group { break-inside: avoid; margin-block-end: 24px; }
   #panelTools { max-inline-size: 720px; }
