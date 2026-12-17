@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fc from "fast-check";
-import { addListEntry, exportList, previewList, saveList, trackedView } from "../src/lib/manager.js";
+import { addListEntry, exportList, importBackup, previewList, saveList, trackedView } from "../src/lib/manager.js";
 import { newRecord, newSourceRecord } from "../src/lib/store.js";
 import { CWS_ORIGINS, EDGE_UPDATE_URL } from "../src/lib/sources.js";
 import { updatesXml } from "../scripts/release-files.js";
@@ -37,8 +37,9 @@ const keyArb = fc.base64String({ minLength: 48, maxLength: 96 }).filter((s) => s
 test("exportList never contains the profile's signing keys, file keys, token or install entries", async () => {
   const recordArb = fc.oneof(
     fc.record({ owner: nameArb, repo: nameArb, template: fc.option(fc.constant("ext-{version}.zip"), { nil: null }), extensionId: fc.option(idArb, { nil: null }) })
-      .map(({ owner, repo, ...rest }) => ({ ...newRecord(owner, repo), ...rest, installed: rest.extensionId ? { tag: "v1", digest: null, version: "1" } : null })),
-    fc.record({ id: idArb, name: fc.option(nameArb, { nil: null }) }).map(({ id, name }) => newSourceRecord("cws", id, { name })),
+      .map(({ owner, repo, ...rest }) => ({ ...newRecord(owner, repo), ...rest, installed: rest.extensionId ? { tag: "v1", digest: null, version: "1" } : null,
+        paused: true, latestNotes: { tag: "v1", text: "notes" } })),
+    fc.record({ id: idArb, name: fc.option(nameArb, { nil: null }) }).map(({ id, name }) => ({ ...newSourceRecord("cws", id, { name }), paused: true, latestSeen: { version: "1", at: 1 } })),
     fc.record({ id: idArb, host: nameArb }).map(({ id, host }) => newSourceRecord("updateUrl", id, { updateUrl: `https://${host}.example/u.xml` })),
   );
   const profileArb = fc.record({
@@ -61,11 +62,11 @@ test("exportList never contains the profile's signing keys, file keys, token or 
     });
     for (const [k, v] of Object.entries(p.retained)) env.store[`key:${k}`] = v;
     for (const [id, v] of Object.entries(p.fileKeys)) env.store[`filekey:${id}`] = v;
-    env.store.settings = { githubToken: p.token };
+    env.store.settings = { githubToken: p.token, minReleaseAgeDays: 3 };
     env.store["install:t1"] = { token: "t1", signedWith: p.token };
     const text = await exportList();
     for (const s of secrets) assert.ok(!text.includes(s), "a key or the token is in the list");
-    assert.ok(!/key:|filekey:|keyPkcs8|"keys"|fileKeys|githubToken|"installed"/.test(text), text);
+    assert.ok(!/key:|filekey:|keyPkcs8|"keys"|fileKeys|githubToken|"installed"|paused|latestSeen|latestNotes|minReleaseAgeDays/.test(text), text);
     assert.equal(JSON.parse(text).entries.length, p.records.length);
   }));
 });
@@ -184,4 +185,93 @@ test("the list import asks once for each host its new entries need, and counts e
   assert.deepEqual(listImportCounts(items), { add: 4, tracked: 1, duplicate: 1, invalid: 1 });
   env.granted.add(CWS_ORIGINS[0]);
   assert.deepEqual(listImportOrigins(await previewList("a".repeat(32))), [CWS_ORIGINS[1]], "only the hosts still missing");
+});
+
+// Review F1 (P0): a v4 backup may bring update URLs that hold the token (userinfo, query) or a
+// key; Export list leaves those records out and names them by key, never by the secret.
+test("records restored from a backup whose update URL holds the token or a key are left out of the list", async () => {
+  const env = profile();
+  fakeGithub([]);
+  const token = "github_pat_SYNTHETIC0123456789abcdef";
+  env.store.settings = { githubToken: token };
+  const fileKey = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC+synthetic/key==";
+  env.store[`filekey:${"e".repeat(32)}`] = fileKey;
+  const ids = ["a", "b", "c", "d", "f"].map((c) => c.repeat(32));
+  const urls = [
+    `https://user:${token}@example.org/u.xml`,
+    `https://example.org/u.xml?access_token=${token}`,
+    `https://example.org/u.xml?k=${encodeURIComponent(fileKey)}`,
+    "https://someone@example.org/u.xml",
+    "https://example.org/u.xml",
+  ];
+  const backup = JSON.stringify({ format: "extainium-backup", version: 4, repos: [], keys: {}, fileKeys: {},
+    sources: ids.map((id, i) => ({ source: "updateUrl", id, updateUrl: urls[i], name: null, installed: null })) });
+  await importBackup(backup);
+  assert.equal(repoKeys(env).length, 5, "the backup import keeps them");
+  const text = await exportList();
+  assert.ok(!text.includes(token), "the token is not in the list");
+  assert.ok(!text.includes(fileKey) && !text.includes(encodeURIComponent(fileKey)), "the key is not in the list");
+  assert.ok(!text.includes("someone@"));
+  assert.deepEqual(JSON.parse(text).entries.map((e) => e.id), [ids[4]]);
+  env.newDownloadState = "complete";
+  const saved = await saveList("l.json");
+  assert.deepEqual(saved.omitted, [
+    { key: `url:${ids[0]}`, reason: "secret" }, { key: `url:${ids[1]}`, reason: "secret" },
+    { key: `url:${ids[2]}`, reason: "secret" }, { key: `url:${ids[3]}`, reason: "credentials" },
+  ]);
+  assert.ok(!new TextDecoder().decode(env.files.get(1).bytes).includes(token));
+});
+
+// Review F2: export and check read no add in progress: they wait for it, so they see its
+// committed result (the template set after the first check; nothing after a rollback).
+test("exportList and previewList wait for a running add and see only its committed result", async () => {
+  const env = profile();
+  fakeGithub([{ tag: "v1.0", assets: [] }]);
+  const gate = (status = null) => {
+    let reached;
+    let release;
+    const started = new Promise((r) => { reached = r; });
+    const go = new Promise((r) => { release = r; });
+    const prev = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      if (String(input).startsWith("https://api.github.com/")) {
+        reached();
+        await go;
+        if (status) return new Response("{}", { status });
+      }
+      return prev(input, init);
+    };
+    return { started, release };
+  };
+  let g = gate();
+  const adding = addListEntry({ source: "github", owner: "o", repo: "r", template: "selected-{version}.crx", includePrereleases: false });
+  await g.started;
+  const exporting = exportList();
+  const checking = previewList("o/r");
+  await new Promise((r) => setTimeout(r, 20));
+  g.release();
+  await adding;
+  assert.equal(JSON.parse(await exporting).entries.find((e) => e.owner === "o").template, "selected-{version}.crx");
+  assert.equal((await checking)[0].status, "tracked");
+  g = gate(500);
+  const failing = addListEntry({ source: "github", owner: "pending", repo: "repo", template: null, includePrereleases: false }).then(() => false, () => true);
+  await g.started;
+  const checkingFailed = previewList("pending/repo");
+  const exportingFailed = exportList();
+  await new Promise((r) => setTimeout(r, 20));
+  g.release();
+  assert.equal(await failing, true);
+  assert.equal((await checkingFailed)[0].status, "add", "the rolled-back record is not tracked");
+  assert.ok(!(await exportingFailed).includes("pending"));
+  assert.ok(!repoKeys(env).includes("repo:pending/repo"));
+});
+
+// Review F6: an add that waited for the lock while its import was closed adds nothing.
+test("addListEntry adds nothing when the import no longer wants it once the lock is granted", async () => {
+  const env = profile();
+  fakeGithub([{ tag: "v1.0", assets: [] }]);
+  let asked = 0;
+  assert.equal(await addListEntry({ source: "github", owner: "o", repo: "r", template: null, includePrereleases: false }, () => (asked++, false)), null);
+  assert.equal(asked, 1);
+  assert.deepEqual(repoKeys(env), []);
 });

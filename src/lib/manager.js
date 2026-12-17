@@ -865,19 +865,35 @@ async function checkNewRepo(key, undo = null, after = null) {
 
 // ---- Shareable list (sharelist.js) ----
 
-// The list file of the tracked records (makeShareList): sources, templates,
-// pre-release settings and names; no keys, token, installed state or caches.
-// Read-only; the name is the installed extension's, else the record's.
-export async function exportList() {
-  await ready();
+// The list of the tracked records (makeShareList): { text, omitted }.
+// Sources, templates, pre-release settings and names; no keys, token,
+// installed state or caches. An operation that writes nothing: it waits for a
+// running add, whose record may still be provisional (rolled back on
+// failure, its template set after the first check), and reads records, keys
+// and token in one locked snapshot. The token and every signing and file key
+// are secrets no entry may carry (makeShareList omits such an entry, naming
+// only its key). The name is the installed extension's, else the record's.
+const listExport = operation(async () => {
   const exts = await installedExtensions();
   const nameOf = (r) => (r.extensionId && exts.has(r.extensionId) ? exts.get(r.extensionId).name : r.name) || null;
-  return JSON.stringify(makeShareList(await listRepos(), nameOf), null, 2);
+  const { records, secrets } = await withStateLock(async () => ({
+    records: await listRepos(),
+    secrets: [(await getSettings()).githubToken, ...Object.values(await listSigningKeys()), ...Object.values(await listFileKeys())],
+  }));
+  const { list, omitted } = makeShareList(records, { nameOf, secrets });
+  return { text: JSON.stringify(list, null, 2), omitted };
+});
+
+// The list file's text (listExport).
+export async function exportList() {
+  return (await listExport()).text;
 }
 
-// Saves exportList() to Downloads as filename; result as saveBackup's.
+// Saves the list to Downloads as filename: saveBackup's result and omitted
+// (listExport: the keys of the records left out, and why).
 export async function saveList(filename) {
-  return saveText(filename, await exportList(), "list");
+  const { text, omitted } = await listExport();
+  return { ...(await saveText(filename, text, "list")), omitted };
 }
 
 // The record a CWS or update-URL list entry becomes; ext: the installed
@@ -892,15 +908,15 @@ function listRecordOf(entry, ext) {
 // What importing list text (parseShareList) would do here, without writing
 // anything: planShareList's items, each with needsOrigins: the host
 // permissions an entry to add needs and lacks (request them before
-// addListEntry), [] for the others and for GitHub entries.
-export async function previewList(text) {
-  await ready();
+// addListEntry), [] for the others and for GitHub entries. An operation that
+// writes nothing, so a running add's provisional record is not read as tracked.
+export const previewList = operation(async (text) => {
   const items = planShareList(parseShareList(text), await listRepos());
   return Promise.all(items.map(async (item) => ({
     ...item,
     needsOrigins: item.status === "add" && item.entry.source !== "github" ? await missingOriginsOf(neededOrigins(listRecordOf(item.entry, null))) : [],
   })));
-}
+});
 
 // Adds one list entry (previewList's entry) as addRepo adds its input: one
 // record per extension ID, a first check, and nothing tracked when that
@@ -908,7 +924,10 @@ export async function previewList(text) {
 // takes the list's pre-release setting and file name template (set after the
 // first check, as a chosen asset; a template that selects no file now stays,
 // and the card says so). Returns the record key.
-export const addListEntry = operation(async (input) => {
+// wanted(): asked once the operation holds the lock; false (the import was
+// closed while this add waited) adds nothing and returns null.
+export const addListEntry = operation(async (input, wanted = () => true) => {
+  if (!wanted()) return null;
   let entry;
   try {
     entry = checkListEntry(input);

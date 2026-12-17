@@ -16,8 +16,18 @@ export const LIST_FORMAT = "extainium-list";
 export const LIST_VERSION = 1;
 // More lines than anyone tracks; each entry costs a check when added.
 export const LIST_MAX_ENTRIES = 500;
+// Size limits of the input (both forms): the whole text, in UTF-16 code units
+// (file.text()'s string; a file over LIST_MAX_BYTES is not read at all), and
+// one plain-text line. 500 entries with an update URL of 2048 characters fit.
+export const LIST_MAX_CHARS = 2 * 1024 * 1024;
+export const LIST_MAX_BYTES = 4 * LIST_MAX_CHARS; // UTF-8 can take 4 bytes per code unit read
+export const LIST_MAX_LINE = 2100;
+// GitHub's own limits: an account name has at most 39 characters, a repository name 100.
+export const GITHUB_OWNER_MAX = 39;
+export const GITHUB_REPO_MAX = 100;
 const ID_RE = /^[a-p]{32}$/;
 const NAME_MAX = 200;
+const URL_MAX = 2048;
 const show = (v) => (JSON.stringify(v) ?? String(v)).slice(0, 80);
 
 // The list entry of a record. Built field by field from what tracking needs,
@@ -32,18 +42,67 @@ function entryOf(record, name) {
   return { source, id: record.id, updateUrl: record.updateUrl, name };
 }
 
-// The list file of records (store records of any source); nameOf(record): the
-// name shown for it (a string) or null. now: the export time.
-export function makeShareList(records, nameOf = () => null, now = new Date()) {
-  return {
-    format: LIST_FORMAT,
-    version: LIST_VERSION,
-    exportedAt: now.toISOString(),
-    entries: records.map((r) => {
-      const name = nameOf(r);
-      return entryOf(r, typeof name === "string" && name ? name.slice(0, NAME_MAX) : null);
-    }),
-  };
+// True when the entry would carry one of secrets (non-empty texts: the
+// GitHub token, signing keys), as written or percent-decoded in its update URL.
+function carries(entry, secrets) {
+  const texts = Object.values(entry).filter((v) => typeof v === "string");
+  if (entry.updateUrl) {
+    try {
+      texts.push(decodeURIComponent(entry.updateUrl));
+    } catch {
+      // not decodable: the text as written is checked
+    }
+  }
+  return secrets.some((s) => texts.some((t) => t.includes(s)));
+}
+
+// The list of records (store records of any source): { list, omitted }.
+// nameOf(record): the name shown for it (a string) or null; secrets: texts
+// that must never be in a list (the token, the signing keys); now: the export
+// time. An entry that carries a secret, or credentials in its update URL (a
+// record restored from a backup can have them), or that the import would
+// refuse (checkListEntry), is left out: omitted lists [{ key, reason:
+// "secret" | "credentials" | "invalid" }], never the value itself.
+export function makeShareList(records, { nameOf = () => null, secrets = [], now = new Date() } = {}) {
+  const hidden = secrets.filter((x) => typeof x === "string" && x.length);
+  const entries = [];
+  const omitted = [];
+  for (const r of records) {
+    const name = nameOf(r);
+    const entry = entryOf(r, typeof name === "string" && name ? name.slice(0, NAME_MAX) : null);
+    const key = repoKey(r);
+    if (carries(entry, hidden)) {
+      omitted.push({ key, reason: "secret" });
+      continue;
+    }
+    if (entry.updateUrl && hasCredentials(entry.updateUrl)) {
+      omitted.push({ key, reason: "credentials" });
+      continue;
+    }
+    try {
+      checkListEntry(entry);
+    } catch {
+      omitted.push({ key, reason: "invalid" });
+      continue;
+    }
+    entries.push(entry);
+  }
+  return { list: { format: LIST_FORMAT, version: LIST_VERSION, exportedAt: now.toISOString(), entries }, omitted };
+}
+
+// True when url has a user name or password (or does not parse).
+function hasCredentials(url) {
+  try {
+    const u = new URL(url);
+    return !!(u.username || u.password);
+  } catch {
+    return true;
+  }
+}
+
+// Throws "import list: ..." when a file of size bytes is too big to read.
+export function checkListFileSize(size) {
+  if (size > LIST_MAX_BYTES) throw new Error(`import list: the file has ${size} bytes, more than ${LIST_MAX_BYTES}`);
 }
 
 // One entry of a list file, checked: the entry as entryOf makes it (unknown
@@ -55,8 +114,9 @@ export function checkListEntry(e) {
   }
   const name = e.name || null;
   if (e.source === "github") {
-    for (const f of ["owner", "repo"]) {
+    for (const [f, max] of [["owner", GITHUB_OWNER_MAX], ["repo", GITHUB_REPO_MAX]]) {
       if (typeof e[f] !== "string" || !/^[A-Za-z0-9_.-]+$/.test(e[f])) throw new Error(`${f} is not a GitHub name: ${show(e[f])}`);
+      if (e[f].length > max) throw new Error(`${f} is longer than ${max} characters: ${show(e[f])}`);
     }
     const { owner, repo } = parseRepo(`${e.owner}/${e.repo}`);
     if (owner !== e.owner || repo !== e.repo) throw new Error(`not a GitHub repository: ${show(`${e.owner}/${e.repo}`)}`);
@@ -69,7 +129,8 @@ export function checkListEntry(e) {
         throw new Error(`template: ${err.message}`);
       }
     }
-    const includePrereleases = e.includePrereleases ?? false;
+    // Omitted: off. Given: true or false, nothing else.
+    const includePrereleases = e.includePrereleases === undefined ? false : e.includePrereleases;
     if (typeof includePrereleases !== "boolean") throw new Error(`includePrereleases is not true/false: ${show(includePrereleases)}`);
     return { source: "github", owner, repo, template, includePrereleases, name };
   }
@@ -78,7 +139,7 @@ export function checkListEntry(e) {
   if (e.source === "cws") return { source: "cws", id: e.id, name };
   let u = null;
   try {
-    u = typeof e.updateUrl === "string" && e.updateUrl.length <= 2048 ? new URL(e.updateUrl) : null;
+    u = typeof e.updateUrl === "string" && e.updateUrl.length <= URL_MAX ? new URL(e.updateUrl) : null;
   } catch {
     u = null;
   }
@@ -86,12 +147,25 @@ export function checkListEntry(e) {
   return { source: "updateUrl", id: e.id, updateUrl: e.updateUrl, name };
 }
 
-// The entry of one line of a plain list (parseSourceInput's forms).
+// The entry of one line of a plain list (parseSourceInput's forms), checked
+// as a file's entry is (checkListEntry: the same limits).
 function lineEntry(line) {
+  if (line.length > LIST_MAX_LINE) throw new Error(`longer than ${LIST_MAX_LINE} characters`);
   const parsed = parseSourceInput(line);
-  if (parsed.source === "github") return { source: "github", owner: parsed.owner, repo: parsed.repo, template: null, includePrereleases: false, name: null };
-  if (parsed.source === "cws") return { source: "cws", id: parsed.id, name: null };
-  return { source: "updateUrl", id: parsed.id, updateUrl: parsed.updateUrl, name: null };
+  if (parsed.source === "github") return checkListEntry({ source: "github", owner: parsed.owner, repo: parsed.repo, template: null, includePrereleases: false, name: null });
+  if (parsed.source === "cws") return checkListEntry({ source: "cws", id: parsed.id, name: null });
+  return checkListEntry({ source: "updateUrl", id: parsed.id, updateUrl: parsed.updateUrl, name: null });
+}
+
+// What a list file's entry is shown as: owner/repo or the ID when they are
+// texts, else the entry number. Never throws, whatever JSON the entry is.
+function fileLabel(e, n) {
+  const text = (v) => (typeof v === "string" ? v : "?");
+  if (e && typeof e === "object" && !Array.isArray(e)) {
+    if (e.source === "github" && (typeof e.owner === "string" || typeof e.repo === "string")) return `${text(e.owner)}/${text(e.repo)}`.slice(0, 80);
+    if (typeof e.id === "string") return e.id.slice(0, 80);
+  }
+  return `Entry #${n}`;
 }
 
 // text: a list file (makeShareList, version 1) or plain text with one
@@ -103,9 +177,11 @@ function lineEntry(line) {
 // entry the checked entry (as makeShareList writes it) or null, error why
 // it is not valid, or null. A problem of the whole text throws "import
 // list: ...": not a list file, a backup, a newer version, more than
-// LIST_MAX_ENTRIES entries, or nothing in it.
+// LIST_MAX_CHARS characters or LIST_MAX_ENTRIES entries, or nothing in it.
+// A line over LIST_MAX_LINE characters is an invalid entry.
 export function parseShareList(text) {
   const raw = String(text);
+  if (raw.length > LIST_MAX_CHARS) throw new Error(`import list: more than ${LIST_MAX_CHARS} characters (${raw.length})`);
   let items;
   if (raw.trimStart().startsWith("{")) {
     let data;
@@ -120,9 +196,7 @@ export function parseShareList(text) {
     if (!Array.isArray(data.entries)) throw new Error("import list: entries is not a list");
     if (data.entries.length > LIST_MAX_ENTRIES) throw new Error(`import list: more than ${LIST_MAX_ENTRIES} entries (${data.entries.length})`);
     items = data.entries.map((e, i) => {
-      const label = e && typeof e === "object"
-        ? (e.source === "github" ? `${e.owner}/${e.repo}` : String(e.id)).slice(0, 80)
-        : show(e);
+      const label = fileLabel(e, i + 1);
       try {
         return { n: i + 1, where: `entry #${i + 1}`, text: label, entry: checkListEntry(e), error: null };
       } catch (err) {
@@ -172,10 +246,11 @@ export function planShareList(items, records) {
   });
 }
 
-// The words for an entry: its name or owner/repo, the ID when it has a name.
+// The words for an entry: its name (as the list gives it), with owner/repo
+// or the ID after it, else owner/repo or the ID alone.
 export function entryLabel(entry) {
-  if (entry.source === "github") return `${entry.owner}/${entry.repo}`;
-  return entry.name ? `${entry.name} (${entry.id})` : entry.id;
+  const what = entry.source === "github" ? `${entry.owner}/${entry.repo}` : entry.id;
+  return entry.name ? `${entry.name} (${what})` : what;
 }
 
 // The source an entry is tracked through, in words.

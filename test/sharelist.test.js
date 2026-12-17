@@ -8,7 +8,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fc from "fast-check";
 import {
-  LIST_FORMAT, LIST_MAX_ENTRIES, checkListEntry, makeShareList, parseShareList, planShareList,
+  GITHUB_OWNER_MAX, GITHUB_REPO_MAX, LIST_FORMAT, LIST_MAX_BYTES, LIST_MAX_CHARS, LIST_MAX_ENTRIES, LIST_MAX_LINE, checkListEntry,
+  checkListFileSize, entryLabel, makeShareList, parseShareList, planShareList,
 } from "../src/lib/sharelist.js";
 import { EDGE_UPDATE_URL } from "../src/lib/sources.js";
 import { newRecord, newSourceRecord } from "../src/lib/store.js";
@@ -28,6 +29,9 @@ const extrasArb = fc.record({
   githubToken: secretArb, error: secretArb, installed: fc.record({ tag: secretArb, digest: fc.constant(null), version: secretArb }),
   releases: fc.array(fc.record({ tag: secretArb }), { maxLength: 2 }), latest: fc.record({ codebase: secretArb }),
   redirectOrigins: fc.array(secretArb, { maxLength: 2 }), pages: fc.constant([]), feed: fc.record({ newest: secretArb }),
+  // Update control (hold.js): never in a list.
+  paused: fc.oneof(fc.boolean(), secretArb), latestSeen: fc.record({ version: secretArb, at: fc.nat() }),
+  latestNotes: fc.record({ tag: secretArb, text: secretArb }), minReleaseAgeDays: secretArb,
 }, { requiredKeys: [] });
 const githubRecordArb = fc.record({ owner: nameArb, repo: nameArb, template: templateArb, includePrereleases: fc.boolean(), extensionId: fc.option(idArb, { nil: null }) })
   .map(({ owner, repo, ...rest }) => ({ ...newRecord(owner, repo), ...rest }));
@@ -47,7 +51,8 @@ const ALLOWED = { github: ["source", "owner", "repo", "template", "includePrerel
 // Requirement: a list never contains signing keys, tokens, installed state, errors or caches, whatever a record holds.
 test("a list made of records holding keys, tokens and state contains none of them, only the format's fields", () => {
   fc.assert(fc.property(recordsArb, (records) => {
-    const list = makeShareList(records, () => null);
+    const { list, omitted } = makeShareList(records);
+    assert.deepEqual(omitted, []);
     const text = JSON.stringify(list);
     assert.ok(!text.includes("secret "), text);
     assert.deepEqual(Object.keys(list).sort(), ["entries", "exportedAt", "format", "version"]);
@@ -61,7 +66,7 @@ test("a list file reads back as the entries of its records", () => {
   fc.assert(fc.property(recordsArb, fc.array(names, { minLength: 8, maxLength: 8 }), (records, picked) => {
     if (!records.length) return; // nothing to read: parseShareList refuses an empty list (tested below)
     const nameOf = (r) => picked[records.indexOf(r)];
-    const items = parseShareList(JSON.stringify(makeShareList(records, nameOf)));
+    const items = parseShareList(JSON.stringify(makeShareList(records, { nameOf }).list));
     assert.deepEqual(items.map((i) => i.error), records.map(() => null));
     assert.deepEqual(items.map((i) => i.entry), records.map((r, i) => formatEntry(r, picked[i])));
     assert.deepEqual(items.map((i) => i.n), records.map((_, i) => i + 1));
@@ -220,4 +225,91 @@ test("entries planned to add never repeat a key or an extension ID and are not t
     for (const k of keys) assert.ok(!trackedKeys.has(k), k);
     for (const id of ids) assert.ok(!trackedIds.has(id), id);
   }));
+});
+
+// Review F1 (P0): a record restored from a backup can hold the token or a key in its update URL
+// (userinfo, query, path) or a name; such an entry is left out, named by its key only, and
+// every entry that is written reads back without an error.
+test("an entry carrying the token, a key or credentials is left out of the list, and the rest reads back", () => {
+  const tokenArb = fc.stringMatching(/^[A-Za-z0-9_]{20,40}$/);
+  const placeArb = fc.constantFrom("none", "userinfo-password", "userinfo-user", "query", "path", "encoded", "name", "user-only");
+  const entryArb = fc.tuple(idArb, placeArb, fc.boolean());
+  fc.assert(fc.property(tokenArb, fc.uniqueArray(entryArb, { maxLength: 6, selector: (e) => e[0] }), (token, specs) => {
+    const records = specs.map(([id, place, cws]) => {
+      const enc = token.split("").map((c) => "%" + c.charCodeAt(0).toString(16).padStart(2, "0")).join("");
+      const url = {
+        none: "https://example.org/u.xml", "userinfo-password": `https://user:${token}@example.org/u.xml`, "userinfo-user": `https://${token}@example.org/u.xml`,
+        query: `https://example.org/u.xml?access_token=${token}`, path: `https://example.org/${token}/u.xml`, encoded: `https://example.org/u.xml?t=${enc}`,
+        name: "https://example.org/u.xml", "user-only": "https://someone@example.org/u.xml",
+      }[place];
+      const name = place === "name" ? `Ext ${token}` : null;
+      return cws && place === "name" ? newSourceRecord("cws", id, { name }) : newSourceRecord("updateUrl", id, { updateUrl: url, name });
+    });
+    const { list, omitted } = makeShareList(records, { secrets: ["", token], nameOf: (r) => r.name });
+    const text = JSON.stringify(list);
+    assert.ok(!text.includes(token));
+    assert.ok(!JSON.stringify(omitted).includes(token), "the reason never shows the secret");
+    const expectOut = specs.filter(([, place]) => place !== "none").map(([id, place, cws]) => (cws && place === "name" ? `cws:${id}` : `url:${id}`));
+    assert.deepEqual(omitted.map((o) => o.key).sort(), expectOut.sort());
+    if (list.entries.length) assert.ok(parseShareList(text).every((i) => i.error === null));
+  }));
+});
+
+// Review F3: any JSON value as an entry, also one whose fields cannot be made text, stays inside its entry.
+test("any JSON entry is one item; a malformed one is invalid and its neighbours stay valid", () => {
+  const odd = fc.record({ toString: fc.constant(null), valueOf: fc.constant(null) });
+  const fieldArb = fc.oneof(fc.jsonValue(), odd);
+  const entryArb = fc.oneof(
+    fc.jsonValue(),
+    fc.record({ source: fc.constantFrom("github", "cws", "updateUrl", "x"), id: fieldArb, owner: fieldArb, repo: fieldArb, name: fieldArb, updateUrl: fieldArb,
+      includePrereleases: fieldArb, template: fieldArb }, { requiredKeys: ["source"] }),
+  );
+  const good = { source: "cws", id: ID_A, name: null };
+  fc.assert(fc.property(fc.array(entryArb, { maxLength: 6 }), (entries) => {
+    const items = parseShareList(JSON.stringify({ format: LIST_FORMAT, version: 1, entries: [good, ...entries, good] }));
+    assert.equal(items.length, entries.length + 2);
+    assert.deepEqual([items[0].entry, items.at(-1).entry], [good, good]);
+    for (const i of items) {
+      assert.equal(typeof i.text, "string");
+      assert.ok((i.entry === null) !== (i.error === null));
+    }
+  }));
+  const [, bad] = parseShareList(JSON.stringify({ format: LIST_FORMAT, version: 1, entries: [good, { source: "cws", id: { toString: null, valueOf: null } }] }));
+  assert.match(bad.error, /^entry #2: id is not 32 letters/);
+});
+
+// Review F4: size limits for both forms: the whole input, a line, the file before it is read, GitHub names.
+test("oversized input is refused: the whole text or file, a line, a GitHub owner or repo name", () => {
+  assert.throws(() => parseShareList("o/r\n" + " ".repeat(LIST_MAX_CHARS)), /^Error: import list: more than \d+ characters/);
+  assert.throws(() => parseShareList(JSON.stringify({ format: LIST_FORMAT, version: 1, entries: [], pad: "x".repeat(LIST_MAX_CHARS) })), /more than \d+ characters/);
+  assert.throws(() => checkListFileSize(LIST_MAX_BYTES + 1), /^Error: import list: the file has \d+ bytes/);
+  assert.doesNotThrow(() => checkListFileSize(LIST_MAX_BYTES));
+  const owner = "a".repeat(GITHUB_OWNER_MAX);
+  const repo = "r".repeat(GITHUB_REPO_MAX);
+  const lines = parseShareList([`${owner}/${repo}`, `${owner}a/r`, `o/${repo}r`, `https://github.com/${owner}a/r`, "o/" + "r".repeat(LIST_MAX_LINE)].join("\n"));
+  assert.deepEqual(lines.map((i) => i.error === null), [true, false, false, false, false]);
+  assert.match(lines[1].error, /owner is longer than 39/);
+  assert.match(lines[4].error, /^line 5: longer than 2100 characters/);
+  const file = parseShareList(JSON.stringify({ format: LIST_FORMAT, version: 1, entries: [
+    { source: "github", owner, repo }, { source: "github", owner: owner + "a", repo: "r" }, { source: "github", owner: "o", repo: repo + "r" },
+  ] }));
+  assert.deepEqual(file.map((i) => i.error === null), [true, false, false]);
+});
+
+// Review F7: the list's name of a GitHub entry is shown, with owner/repo.
+test("an entry's label has the list's name with owner/repo or the ID", () => {
+  assert.equal(entryLabel({ source: "github", owner: "o", repo: "r", name: "Display name" }), "Display name (o/r)");
+  assert.equal(entryLabel({ source: "github", owner: "o", repo: "r", name: null }), "o/r");
+  assert.equal(entryLabel({ source: "cws", id: ID_A, name: "N" }), `N (${ID_A})`);
+});
+
+// Review F8: a given pre-release setting must be true or false; omitted means off.
+test("a pre-release setting that is given but not true/false is an invalid entry", () => {
+  for (const v of [null, 0, "false", []]) {
+    const [item] = parseShareList(JSON.stringify({ format: LIST_FORMAT, version: 1, entries: [{ source: "github", owner: "o", repo: "r", includePrereleases: v }] }));
+    assert.equal(item.entry, null, JSON.stringify(v));
+    assert.match(item.error, /includePrereleases is not true\/false/);
+  }
+  const [omitted] = parseShareList(JSON.stringify({ format: LIST_FORMAT, version: 1, entries: [{ source: "github", owner: "o", repo: "r" }] }));
+  assert.equal(omitted.entry.includePrereleases, false);
 });
