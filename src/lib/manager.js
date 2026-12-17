@@ -141,7 +141,8 @@ const sourceLabelOf = (record) => {
 // prompt: the browser has not applied it yet, and whether it will is not known
 // (see the hand-off entries); it still offers the install.
 // pendingInstall: { version, tag, promptAt } of the newest pending hand-off
-// (promptOrder: the newest prompt), or null; promptAt is when its "Add
+// (promptOrder: the newest prompt), or null; a prompted hand-off of the
+// build the browser runs (record.installed) is none; promptAt is when its "Add
 // extension?" prompt appeared (its download completed), null while it is
 // still downloading.
 // source: "github" | "cws" | "updateUrl"; latest: latestFor(record) for
@@ -176,8 +177,14 @@ export async function trackedView() {
     const latest = github ? latestFor(record) : record.latest;
     const ext = (record.extensionId && exts.get(record.extensionId)) || null;
     let state = record.identityChange ? "identity-change" : github ? updateState({ latest, installed: record.installed }, ext) : sourceState(record, ext);
+    // A prompted hand-off of the build the browser runs (record.installed, at
+    // the version it reports) has nothing left to apply, whatever its prompt's
+    // answer: no pending install. Its entry stays until the browser's
+    // evidence or a browser start ends it (a reinstall whose install event
+    // came while its download was still in progress resolves an earlier entry).
+    const runsBuild = (i) => i.downloadDone && !!ext && sameVersion(ext.version, i.version) && isBuild(i.installed, record.installed);
     const open = installs
-      .filter((i) => i.repoKey === key && i.extensionId === record.extensionId && !i.confirmedAt && i.version)
+      .filter((i) => i.repoKey === key && i.extensionId === record.extensionId && !i.confirmedAt && i.version && !runsBuild(i))
       .sort(promptOrder);
     const pending = open[0] || null;
     const pendingInstall = pending
@@ -1418,6 +1425,13 @@ export async function handleExtensionInstalled(info) {
 const ofVersionLocked = async (id, version) => (await listInstalls())
   .filter((e) => e.extensionId === id && !e.confirmedAt && e.installed && sameVersion(e.installed.version, version))
   .sort(promptOrder);
+
+// True when build b ({ tag, digest, version } of an entry) is installed (a
+// record's installed), told apart as appliedBuild does (tag and digest) and
+// named by at least one of them: a version-only commit names no build.
+const isBuild = (b, installed) => !!b && !!installed && sameVersion(b.version, installed.version)
+  && (b.tag ?? null) === (installed.tag ?? null) && (b.digest ?? null) === (installed.digest ?? null)
+  && (b.tag != null || b.digest != null);
 
 // What the browser's evidence that it runs version tells about the build:
 // the pending entries that may be the one it installed (applied) name one

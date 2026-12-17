@@ -157,6 +157,32 @@ test("the install event of the pending version commits it and ends the entry", a
   assert.deepEqual(entries(env), []);
 });
 
+// Bug (desktop 0.1.22, uBlock 1.77.0): a hand-off the browser never installed
+// (A), then Install again (B) of the same build, which the user adds: Chromium
+// reports the install while B's download is still in progress and completes
+// it after. The event resolves A, B stays pending, and the card said
+// "Chromium has not applied 1.0 yet" next to Installed 1.0. A prompted
+// hand-off of the very build the browser runs has nothing left to apply.
+test("after a reinstall of the same build the browser reports, the card has no Not applied yet note for the build it runs", async () => {
+  const { env, key, crx } = await updateSetup();
+  await installRelease(K); // A: completed, never installed
+  assert.equal((await trackedView())[0].state, "not-applied");
+  env.newDownloadState = "in_progress";
+  env.onDownloadStarted = async (id) => {
+    setTimeout(async () => {
+      env.install(key.id, "1.0");
+      await manager.handleExtensionInstalled({ id: key.id, version: "1.0" });
+      Object.assign(env.files.get(id), { state: "complete", endTime: new Date().toISOString(), exists: false });
+      env.emitChanged({ id, state: { current: "complete" } });
+    }, 20);
+  };
+  await installRelease(K); // B: Install again, added
+  const [view] = await trackedView();
+  assert.deepEqual(view.record.installed, { tag: "v1", digest: sha256(crx), version: "1.0" });
+  assert.equal(view.state, "current");
+  assert.equal(view.pendingInstall, null, "no pending install of the build the browser runs");
+});
+
 // Two prompts in one clock tick keep their order: the later one is the newest prompt.
 test("same-tick prompts retain the newest pending build after an older build applies", async () => {
   const { env, key } = await twoBuilds({ platform: "android" });
@@ -501,6 +527,10 @@ test("property: hand-offs, answers, deleted copies, stale file checks, install e
           assert.ok(entries(env).some((e) => e.version && !e.confirmedAt && e.downloadDone && e.installed.tag === latest), "Not applied yet only with a pending prompt of the latest build: " + at);
         }
         assert.equal(env.badge, view.state === "update" ? "1" : "", "the badge counts the updates offered: " + at);
+        const p = view.pendingInstall;
+        if (p && p.promptAt !== null && installed.digest !== null) {
+          assert.ok(!(p.tag === installed.tag && p.version === version()), "no Not applied yet for the build the browser runs: " + at);
+        }
       }
     }),
     { numRuns: 300 }
