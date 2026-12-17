@@ -639,7 +639,7 @@ test("a backup carries CWS and update-URL records and restores them; an existing
   await trackInstalled(UBO);
   const text = await exportBackup();
   const backup = JSON.parse(text);
-  assert.equal(backup.version, 4);
+  assert.equal(backup.version, 4); // no forge records: format 4
   assert.deepEqual(backup.repos, []);
   assert.deepEqual(backup.sources.map(({ addedAt, latestSeen, ...s }) => s), [
     { source: "cws", id: JUST_BLACK, name: null, installed: null },

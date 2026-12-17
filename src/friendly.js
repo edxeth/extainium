@@ -23,6 +23,27 @@ const RULES = [
   [/^import list: more than (\d+) entries/, (m) => `The list is too long: import at most ${m[1]} entries at a time.`],
   [/^import list: /, () => "This is not an Extainium list. Choose a file made with Export list, or paste one link per line."],
   [/^save list /, () => "The list was not saved: the browser did not start the download. Tap Export list to try again."],
+  // forges.js (GitLab, Forgejo): "fetch <key> releases: ...", before GitHub's rules,
+  // whose wording they share. Keys read gitlab:<host>/<path>, forgejo:<host>/<owner>/<repo>.
+  [/fetch (?:gitlab|forgejo):\S+ releases: (\S+) API rate limit exceeded(?: until (.+))?$/, (m) =>
+    `${m[1]} limits how often Extainium may ask without an account. Try again ${m[2] ? `after ${m[2]}` : "later"}.`],
+  [/fetch (?:gitlab|forgejo):([^/\s]+)\/(\S+) releases: HTTP 404/, (m) =>
+    `${m[2]} was not found on ${m[1]}. Check the link; private projects are not supported.`],
+  [/fetch (?:gitlab|forgejo):([^/\s]+)\/\S+ releases: HTTP (\d+)/, (m) =>
+    `${m[1]} did not answer (HTTP ${m[2]}). Try again later.`],
+  [/(?:fetch (?:gitlab|forgejo):\S+ releases|^download .+?): cannot reach (\S+) \(/, (m) =>
+    `Cannot reach ${m[1]}. Check the connection, then try again.`],
+  [/fetch (?:gitlab|forgejo):([^/\s]+)\/\S+ releases: (?:the answer is not|release #\d+ has no tag|next page link leaves)/, (m) =>
+    `${m[1]} sent an answer Extainium cannot use. Try again later.`],
+  [/^download .+?: not an https URL: /, () =>
+    "This release file is not offered over https, so Extainium does not download it."],
+  // forges.js parseForgeInput
+  [/^parse source: a self-hosted forge must be reached over https/, () =>
+    "Extainium reaches a self-hosted GitLab or Forgejo only over https. Use its https link."],
+  [/^parse source: (?:no project path in the|more than \d+ path levels in the|.+ is a page of \S+, not a project|.+ is not a project or group name|not a link to a project|a link with a user name)/, () =>
+    "Paste the project's own link, for example https://gitlab.com/group/project or https://codeberg.org/owner/repo."],
+  [/^parse source: .* is not a GitHub, GitLab or Codeberg link/, () =>
+    "Extainium knows github.com, gitlab.com and codeberg.org links. For a self-hosted GitLab or Forgejo, write gitlab: or forgejo: before its https link."],
   // github.js: RateLimitError
   [/rate limit exhausted until (.+?) \(/, (m) =>
     `GitHub's request limit is used up until ${m[1]}. Try again then, or add a GitHub token under Files & settings.`],
@@ -100,7 +121,7 @@ const RULES = [
     "Store and self-hosted extensions have no release files to choose from."],
   // tracking and linking installed extensions (Installed tab, Add)
   [/^(?:add repo|track \S+|link \S+(?: to \S+)?): extension \S+ is already tracked as (\S+)/, (m) =>
-    `This extension is already tracked${/^(?:cws|url):/.test(m[1]) ? "" : ` as ${m[1]}`}. Its card is on the Extensions tab.`],
+    `This extension is already tracked${/^(?:cws|url|gitlab|forgejo):/.test(m[1]) ? "" : ` as ${m[1]}`}. Its card is on the Extensions tab.`],
   [/^(?:add repo|track \S+|link \S+ to \S+): (?:cws|url):\S+ is already tracked/, () =>
     "This extension is already tracked. Its card is on the Extensions tab."],
   // manager.js addRepo with the Add preview's file choice

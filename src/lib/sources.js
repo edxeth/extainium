@@ -10,6 +10,7 @@
 //   originOf: the host permission a URL needs
 
 import { isExtensionVersion, parseRepo } from "./releases.js";
+import { parseForgeInput } from "./forges.js";
 import { readEntry } from "./zip.js";
 
 export const CWS_UPDATE_URL = "https://clients2.google.com/service/update2/crx";
@@ -79,16 +80,21 @@ function cwsLinkId(url, raw) {
   return id.toLowerCase();
 }
 
-// "owner/repo", a github.com URL, a CWS link, an Edge Add-ons link or a bare
-// extension ID -> { source: "github", owner, repo } | { source: "cws", id } |
-// { source: "updateUrl", id, updateUrl: EDGE_UPDATE_URL } (id lowercase).
+// "owner/repo", a github.com URL, a CWS link, an Edge Add-ons link, a
+// GitLab or Codeberg link (forges.js parseForgeInput) or a bare extension ID
+// -> { source: "github", owner, repo } | { source: "cws", id } |
+// { source: "updateUrl", id, updateUrl: EDGE_UPDATE_URL } (id lowercase) |
+// { source: "gitlab" | "forgejo", host, path }.
 // A bare ID is a CWS item.
-// Errors name the input: "parse source: ..." for store links and ID-like
-// input, parseRepo's "parse repo: ..." for everything else.
+// Errors name the input: "parse source: ..." for store and forge links,
+// ID-like input and links to other sites, parseRepo's "parse repo: ..." for
+// everything else.
 export function parseSourceInput(text) {
   const raw = String(text).trim();
   if (/^[a-p]{32}$/i.test(raw)) return { source: "cws", id: raw.toLowerCase() };
   if (/^[a-z]{32}$/i.test(raw)) throw new Error(`parse source: "${raw}" is not an extension ID: an ID has 32 letters a-p`);
+  const forge = parseForgeInput(raw);
+  if (forge) return forge;
   let url = null;
   try {
     url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : "https://" + raw);
@@ -101,7 +107,13 @@ export function parseSourceInput(text) {
     const edgeId = edgeListingId(url.href);
     if (edgeId) return { source: "updateUrl", id: edgeId, updateUrl: EDGE_UPDATE_URL };
   }
-  return { source: "github", ...parseRepo(raw) };
+  try {
+    return { source: "github", ...parseRepo(raw) };
+  } catch (e) {
+    // A link to another site: say which sites the add field knows.
+    if (/^parse repo: not a github\.com URL/.test(e.message)) throw new Error(`parse source: "${raw}" is not a GitHub, GitLab or Codeberg link`);
+    throw e;
+  }
 }
 
 // The origin pattern ("https://host/*") that an http(s) URL needs as a host permission.

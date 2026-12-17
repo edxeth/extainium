@@ -151,6 +151,13 @@ const installed = fc.option(fc.record({
   digest: fc.option(hex64.map((h) => "sha256:" + h), { nil: null }),
   version: fc.string({ maxLength: 64 }),
 }).map((i) => ({ ...i })), { nil: null });
+// Optional since the access review: the access of the confirmed package.
+const accessText = fc.string({ maxLength: 30 });
+const lastAccess = fc.option(fc.record({
+  extensionId: id, version: fc.string({ maxLength: 64 }), permissions: fc.array(accessText, { maxLength: 3 }), hosts: fc.array(accessText, { maxLength: 3 }),
+  scripts: fc.array(accessText, { maxLength: 3 }),
+}, { requiredKeys: ["extensionId", "version", "permissions", "hosts"] }).map((a) => ({ ...a })), { nil: null });
+const notes = fc.option(fc.record({ tag: fc.string({ maxLength: 256 }), text: fc.option(fc.string({ maxLength: 2000 }), { nil: null }) }), { nil: undefined });
 const record = fc.record({
   owner: name, repo: name,
   template: fc.option(template, { nil: null }),
@@ -160,7 +167,8 @@ const record = fc.record({
   addedAt: fc.integer({ min: 0, max: 2 ** 45 }),
   paused: fc.boolean(),
   // Optional in version 4: the notes kept of the selected release (review F6).
-  latestNotes: fc.option(fc.record({ tag: fc.string({ maxLength: 256 }), text: fc.option(fc.string({ maxLength: 2000 }), { nil: null }) }), { nil: undefined }),
+  latestNotes: notes,
+  lastAccess,
 });
 const lowerKey = (r) => `${r.owner}/${r.repo}`.toLowerCase();
 const records = fc.uniqueArray(record, { maxLength: 5, selector: lowerKey });
@@ -170,12 +178,28 @@ const httpsUrl = fc.tuple(fc.constantFrom("cdn.jsdelivr.net", "gitflic.ru", "git
 // Optional in version 4: Pause updates and when the latest version was first seen.
 const latestSeen = fc.option(fc.record({ version: fc.string({ maxLength: 64 }), at: fc.integer({ min: 0, max: 2 ** 45 }) }), { nil: null });
 const sourceRecord = fc.oneof(
-  fc.record({ source: fc.constant("cws"), id, name: fc.option(fc.string({ maxLength: 30 }), { nil: null }), installed, addedAt: fc.integer({ min: 0, max: 2 ** 45 }), paused: fc.boolean(), latestSeen }),
-  fc.record({ source: fc.constant("updateUrl"), id, updateUrl: httpsUrl, name: fc.option(fc.string({ maxLength: 30 }), { nil: null }), installed, addedAt: fc.integer({ min: 0, max: 2 ** 45 }), paused: fc.boolean(), latestSeen }),
+  fc.record({ source: fc.constant("cws"), id, name: fc.option(fc.string({ maxLength: 30 }), { nil: null }), installed, addedAt: fc.integer({ min: 0, max: 2 ** 45 }), paused: fc.boolean(), latestSeen, lastAccess }),
+  fc.record({ source: fc.constant("updateUrl"), id, updateUrl: httpsUrl, name: fc.option(fc.string({ maxLength: 30 }), { nil: null }), installed, addedAt: fc.integer({ min: 0, max: 2 ** 45 }), paused: fc.boolean(), latestSeen, lastAccess }),
 );
 // Optional in version 4: the minimum release age.
 const settings = fc.option(fc.record({ minReleaseAgeDays: fc.integer({ min: 0, max: 365 }) }).map((s) => ({ ...s })), { nil: null });
 const sourceRecords = fc.uniqueArray(sourceRecord, { maxLength: 4, selector: (r) => `${r.source}:${r.id}` });
+// Version 5: GitLab and Forgejo records (keys "gitlab:<host>/<path>", "forgejo:<host>/<owner>/<repo>").
+// Path segments as GitLab and Forgejo name groups and projects; a last
+// segment ending in ".git" or a first one that is an instance page is no
+// project link, so the generator leaves those out.
+const segment = fc.stringMatching(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,10}$/);
+const forgeRecord = fc.tuple(
+  fc.constantFrom("gitlab", "forgejo"),
+  fc.constantFrom("gitlab.com", "codeberg.org", "git.example.org", "code.example.net:8443"),
+  fc.array(segment, { minLength: 2, maxLength: 4 }),
+  fc.record({ template: fc.option(template, { nil: null }), includePrereleases: fc.boolean(), extensionId: fc.option(id, { nil: null }), installed, addedAt: fc.integer({ min: 0, max: 2 ** 45 }),
+    paused: fc.boolean(), latestNotes: notes, lastAccess }),
+).map(([source, host, parts, rest]) => ({ source, host, path: (source === "forgejo" ? parts.slice(0, 2) : parts).join("/"), ...rest }))
+  .filter((f) => !/\.git$/i.test(f.path) && !["-", "api", "admin", "assets", "explore", "groups", "help", "projects", "search", "users", "uploads", "dashboard", "oauth",
+    "attachments", "avatars", "notifications", "org", "repo", "user", "login"].includes(f.path.split("/")[0].toLowerCase()));
+const forgeKeyOf = (f) => `${f.source}:${f.host}/${f.path}`.toLowerCase();
+const forgeRecords = fc.uniqueArray(forgeRecord, { maxLength: 4, selector: forgeKeyOf });
 // Keys for some tracked repos and for some repos that are no longer tracked (retained).
 const backupInput = fc.tuple(records, fc.array(fc.tuple(name, name), { maxLength: 2 }), fc.array(fc.nat(), { maxLength: 10 }), fc.array(fc.nat(), { maxLength: 3 }))
   .map(([recs, retained, picks, filePicks]) => {
@@ -185,13 +209,29 @@ const backupInput = fc.tuple(records, fc.array(fc.tuple(name, name), { maxLength
     return { recs, keys, fileKeys: fileKeysOf(filePicks) };
   });
 
-// Item 5: version 3 adds the file keys; version 4 (sources contract) the CWS and update-URL records.
+// Item 5: version 3 adds the file keys; version 4 (sources contract) the CWS
+// and update-URL records; version 5 the GitLab and Forgejo records with their signing keys.
 test("property: a generated valid backup round-trips through export and parse", async () => {
   await fc.assert(
-    fc.asyncProperty(backupInput, sourceRecords, settings, async ({ recs, keys, fileKeys }, srcs, set) => {
-      const exported = makeBackup([...recs, ...srcs], keys, new Date(0), fileKeys, set);
-      assert.equal(exported.version, 4);
+    fc.asyncProperty(backupInput, sourceRecords, settings, forgeRecords, fc.array(fc.nat(), { maxLength: 4 }), async ({ recs, keys: repoKeys, fileKeys }, srcs, set, forgeList, picks) => {
+      // Some forge projects are tracked, others only have a retained key.
+      const forges = forgeList.filter((f, i) => (picks[i] ?? 0) % 3 !== 2);
+      const keys = { ...repoKeys };
+      forgeList.forEach((f, i) => { if (picks[i] !== undefined && picks[i] % 3) keys[forgeKeyOf(f)] = KEY_POOL[picks[i] % KEY_POOL.length]; });
+      const exported = makeBackup([...recs, ...srcs, ...forges], keys, new Date(0), fileKeys, set);
+      // User decision: version 5 only with forge records or forge keys, else version 4 without forges.
+      const hasForge = forges.length > 0 || Object.keys(keys).some((k) => k.includes(":"));
+      assert.equal(exported.version, hasForge ? 5 : 4);
+      assert.equal("forges" in exported, hasForge);
       assert.equal(exported.sources.length, srcs.length);
+      // Each forge record's fields as the format lists them; the optional ones only when set.
+      if (hasForge) {
+        assert.deepEqual(exported.forges, forges.map((f) => ({
+          source: f.source, host: f.host, path: f.path, template: f.template, includePrereleases: f.includePrereleases,
+          extensionId: f.extensionId, installed: f.installed, addedAt: f.addedAt,
+          ...(f.paused ? { paused: true } : {}), ...(f.latestNotes ? { latestNotes: { ...f.latestNotes } } : {}), ...(f.lastAccess ? { lastAccess: f.lastAccess } : {}),
+        })));
+      }
       const parsed = await parseBackup(JSON.stringify(exported));
       assert.deepEqual(parsed.keys, keys);
       assert.deepEqual(parsed.fileKeys, fileKeys);

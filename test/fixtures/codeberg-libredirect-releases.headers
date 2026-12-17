@@ -1,0 +1,18 @@
+HTTP/2 200 
+access-control-expose-headers: Link, X-Total-Count
+cache-control: max-age=0, private, must-revalidate
+content-type: application/json;charset=utf-8
+link: <https://codeberg.org/api/v1/repos/LibRedirect/browser_extension/releases?limit=3&page=2>; rel="next",<https://codeberg.org/api/v1/repos/LibRedirect/browser_extension/releases?limit=3&page=11>; rel="last"
+vary: Origin
+x-content-type-options: nosniff
+x-frame-options: SAMEORIGIN
+x-total-count: 32
+date: Thu, 17 Dec 2026 16:25:21 GMT
+x-server-name: s_forgejo_secondary_aburayama
+strict-transport-security: max-age=63072000; includeSubDomains; preload;
+permissions-policy: interest-cohort=()
+alt-svc: h3=":443";ma=2592000;
+x-backend-name: b_forgejo_secondary
+ratelimit-policy: "baseline";q=2000;w=600
+ratelimit: "baseline";r=1995;t=600
+

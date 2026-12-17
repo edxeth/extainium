@@ -54,7 +54,8 @@ test("a store link without a valid ID, or 32 letters outside a-p, is refused nam
   ]) {
     assert.throws(() => parseSourceInput(input), (e) => /^parse source: /.test(e.message) && e.message.includes(input.trim()), input);
   }
-  assert.throws(() => parseSourceInput(`https://example.org/detail/x/${DR}`), /^Error: parse repo: not a github.com URL/);
+  // A link to a site the add field does not know (GitHub, GitLab, Codeberg and the stores) names the input.
+  assert.throws(() => parseSourceInput(`https://example.org/detail/x/${DR}`), new RegExp(`^Error: parse source: "https://example\\.org/detail/x/${DR}" is not a GitHub, GitLab or Codeberg link$`));
 });
 
 const idArb = fc.array(fc.constantFrom(..."abcdefghijklmnop"), { minLength: 32, maxLength: 32 }).map((a) => a.join(""));
@@ -407,7 +408,7 @@ test("Edge Add-ons links give Microsoft's update service; bare IDs remain Chrome
     `https://microsoftedge.microsoft.com.evil.test/addons/detail/x/${DR}`,
     `https://microsoftedge.microsoft.com/addons/search/${DR}`,
     `http://microsoftedge.microsoft.com/addons/detail/x/${DR}`,
-  ]) assert.throws(() => parseSourceInput(input), /^Error: parse repo: /, input);
+  ]) assert.throws(() => parseSourceInput(input), /^Error: parse source: .* is not a GitHub, GitLab or Codeberg link$/, input);
 });
 
 // The real Edge answer (fixture) parses; only Microsoft's delivery host moves to https.

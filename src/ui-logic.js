@@ -4,14 +4,16 @@
 import { CWS_ORIGINS, originOf, parseSourceInput } from "./lib/sources.js";
 import { sameVersion } from "./lib/releases.js";
 import { describeAccess } from "./lib/access.js";
+import { forgeOrigins, isForgeSource, isReleaseSource } from "./lib/forges.js";
 
 // "https://host/*" -> "host".
 export const hostOf = (origin) => origin.replace(/^[a-z]+:\/\//, "").replace(/\/\*?$/, "");
 
 // The host permissions the Add form requests in its submit gesture for input:
 // a Chrome Web Store link or ID is checked at once and needs the store's
-// hosts, an Edge Add-ons link its update service's host; anything else needs
-// none (input that does not parse fails in previewAdd).
+// hosts, an Edge Add-ons link its update service's host, a GitLab or Forgejo
+// link its instance's host; anything else needs none (input that does not
+// parse fails in previewAdd).
 export function addOrigins(input) {
   let parsed;
   try {
@@ -20,7 +22,8 @@ export function addOrigins(input) {
     return [];
   }
   return parsed.source === "cws" ? [...CWS_ORIGINS]
-    : parsed.source === "updateUrl" ? [originOf(parsed.updateUrl)] : [];
+    : parsed.source === "updateUrl" ? [originOf(parsed.updateUrl)]
+    : isForgeSource(parsed.source) ? forgeOrigins(parsed) : [];
 }
 
 // Requests origins with request (chrome.permissions.request, which needs the
@@ -297,12 +300,12 @@ export function fileInstallStatus(state, watch, extVersion) {
 export const isFileInstallEvent = (info, watch) => !!watch && info.id === watch.id && sameVersion(info.version, watch.version);
 
 // True when trackedView entry v's pending hand-off (pendingInstall) is its
-// latest build: a GitHub build by its release tag, exactly (another release
+// latest build: a release build (GitHub, GitLab, Forgejo) by its release tag, exactly (another release
 // can hold the same manifest version); a store or update-URL build by version
 // value (the CRX may spell "1.3" what the update server announced as "1.03").
 export function waitingForBrowser(v) {
   if (!v.pendingInstall) return false;
-  if (v.source === "github") return v.pendingInstall.tag === v.latest.tag;
+  if (isReleaseSource(v.source)) return v.pendingInstall.tag === v.latest.tag;
   return sameVersion(v.pendingInstall.version, v.latest.version);
 }
 

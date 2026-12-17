@@ -119,7 +119,8 @@ export async function fetchFrom(url, init = {}) {
       res.body?.cancel().catch(() => {}); // not read
       throw insecure;
     }
-    if (!res.ok) throw needing(`HTTP ${res.status} from ${host}`);
+    // status and headers let a caller tell, e.g., a rate limit (forges.js).
+    if (!res.ok) throw Object.assign(needing(`HTTP ${res.status} from ${host}`), { status: res.status, headers: res.headers });
     return res;
   } finally {
     watch.stop();

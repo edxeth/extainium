@@ -2,6 +2,8 @@
 //   "repo:owner/name"  tracked repo record (see newRecord)
 //   "repo:cws:<id>", "repo:url:<id>"  tracked extension of the Chrome Web
 //                      Store or of a self-hosted update URL (newSourceRecord)
+//   "repo:gitlab:<host>/<path>", "repo:forgejo:<host>/<owner>/<repo>"  tracked
+//                      GitLab or Forgejo project (newForgeRecord)
 //   "installBlocked"   { at, hint: "flag", extensionId }: a desktop
 //                      install the browser most likely refused (manager.js environment)
 //   "installWorkedAt"  time of the last install the browser's evidence resolved; an
@@ -10,7 +12,8 @@
 //                      never tracks it again (manager.js removeRepo, trackSelf)
 //   "lastCheck"        { at, updates } of the last checkAll (older ones also
 //                      hold errors, no longer read)
-//   "key:owner/name"   base64 PKCS#8 RSA signing key for zip assets; written
+//   "key:<repo key>"   base64 PKCS#8 RSA signing key for zip assets (GitHub
+//                      and forge records); written
 //                      once, kept when the repo is no longer tracked (retained
 //                      key), deleted only together with an uninstall
 //   "keydelete:owner/name"  { at }: the repo's key is deleted once no pending
@@ -29,6 +32,7 @@
 import { base64Decode, extensionIdFromSpki, importSigningKey } from "./crx.js";
 import { NOTES_MAX_LENGTH, deriveTemplate, parseRepo, validateTemplate, VERSION_TOKEN } from "./releases.js";
 import { checkMinReleaseAge } from "./hold.js";
+import { forgeKey, isForgeSource, parseForgeKey, parseForgeInput } from "./forges.js";
 
 export const REPO_PREFIX = "repo:";
 export const KEY_PREFIX = "key:";
@@ -37,14 +41,17 @@ export const KEY_DELETE_PREFIX = "keydelete:";
 export const FILE_KEY_PREFIX = "filekey:";
 export const SCHEMA = 2;
 export const BACKUP_FORMAT = "extainium-backup";
-export const BACKUP_VERSION = 4;
+export const BACKUP_VERSION = 5;
 const LOCK_NAME = "extainium-state";
 const OP_LOCK_NAME = "extainium-op";
 
 // The key of a record: "owner/name" (lowercase) for GitHub records (no
-// source field, or source "github"), "cws:<id>" and "url:<id>" for the others.
-// GitHub names never hold ":", so the kinds never collide.
-export const repoKey = (r) => (r.source === "cws" ? `cws:${r.id}` : r.source === "updateUrl" ? `url:${r.id}` : `${r.owner}/${r.repo}`.toLowerCase());
+// source field, or source "github"), "cws:<id>" and "url:<id>" for the
+// store and update-URL records, "gitlab:<host>/<path>" and
+// "forgejo:<host>/<owner>/<repo>" (lowercase, forges.js forgeKey) for forge
+// projects. GitHub names never hold ":", so the kinds never collide.
+export const repoKey = (r) => (r.source === "cws" ? `cws:${r.id}` : r.source === "updateUrl" ? `url:${r.id}`
+  : isForgeSource(r.source) ? forgeKey(r) : `${r.owner}/${r.repo}`.toLowerCase());
 export const sourceOf = (r) => r.source || "github";
 
 // Runs fn() while holding the state lock in this browser profile.
@@ -134,6 +141,32 @@ export function newSourceRecord(source, id, { updateUrl = null, name = null, ins
     unavailable: null,
     redirectOrigins: [],
     identityChange: null,
+    checkedAt: null,
+    error: null,
+    addedAt,
+  };
+}
+
+// Record of a GitLab or Forgejo project (forges.js): { source: "gitlab" |
+// "forgejo", host, path (as parseForgeInput gives it), template,
+// includePrereleases, extensionId, installed, identityChange, releases,
+// pages ([{ url, next, count }] of the last check), redirectOrigins (as
+// newSourceRecord's; not in backups), checkedAt, error, addedAt }: newRecord's
+// release fields without GitHub's feed and ETag cache.
+export function newForgeRecord(source, host, path, { addedAt = Date.now() } = {}) {
+  if (!isForgeSource(source)) throw new Error(`new forge record: not a forge source: ${JSON.stringify(source)}`);
+  return {
+    source,
+    host,
+    path,
+    template: null,
+    includePrereleases: false,
+    extensionId: null,
+    installed: null,
+    identityChange: null,
+    releases: null,
+    pages: null,
+    redirectOrigins: [],
     checkedAt: null,
     error: null,
     addedAt,
@@ -405,17 +438,28 @@ export function migrateStorage() {
 // retained ones included, and the file keys ({ "<extension ID>": pkcs8 }).
 // Version 4 adds sources: the CWS and update-URL records
 // [{ source, id, updateUrl (updateUrl only), name, installed, addedAt }].
-// Repos and sources carry lastAccess (manager.js, the access of the package
-// last handed off) when the record has one; older backups lack it.
+// Repos, sources and forges carry lastAccess (manager.js, the access of the
+// package last handed off) when the record has one; older backups lack it.
 // Optional in version 4 (older versions ignore them): paused: true on a
 // paused record (repos and sources), latestNotes { tag, text } on a GitHub
 // record, latestSeen { version, at } on a source record, and settings
 // { minReleaseAgeDays } when settings is given.
+// Version 5 adds forges: the GitLab and Forgejo records [{ source, host,
+// path, template, includePrereleases, extensionId, installed, addedAt, and
+// the optional paused, latestNotes and lastAccess as on repos }]; their
+// signing keys are in keys under their record keys. A backup is version 5
+// only when it holds a forge record or a forge signing key (one kept after
+// its record was removed), else version 4 without forges, so
+// Extainium versions that read 1-4 still import it.
 export function makeBackup(records, keys, now = new Date(), fileKeys = {}, settings = null) {
   const paused = (r) => (r.paused ? { paused: true } : {});
+  const notes = (r) => (r.latestNotes ? { latestNotes: { tag: r.latestNotes.tag, text: r.latestNotes.text } } : {});
+  const forges = records.filter((r) => isForgeSource(r.source));
+  // A retained forge signing key (its record removed) needs version 5 too.
+  const v5 = forges.length > 0 || Object.keys(keys).some((k) => parseForgeKey(k));
   return {
     format: BACKUP_FORMAT,
-    version: BACKUP_VERSION,
+    version: v5 ? BACKUP_VERSION : 4,
     exportedAt: now.toISOString(),
     repos: records.filter((r) => sourceOf(r) === "github").map((r) => ({
       owner: r.owner,
@@ -426,10 +470,23 @@ export function makeBackup(records, keys, now = new Date(), fileKeys = {}, setti
       installed: r.installed,
       addedAt: r.addedAt,
       ...paused(r),
-      ...(r.latestNotes ? { latestNotes: { tag: r.latestNotes.tag, text: r.latestNotes.text } } : {}),
+      ...notes(r),
       ...lastAccessOf(r),
     })),
-    sources: records.filter((r) => sourceOf(r) !== "github").map((r) => ({
+    ...(v5 ? { forges: forges.map((r) => ({
+      source: r.source,
+      host: r.host,
+      path: r.path,
+      template: r.template,
+      includePrereleases: r.includePrereleases,
+      extensionId: r.extensionId,
+      installed: r.installed,
+      addedAt: r.addedAt,
+      ...paused(r),
+      ...notes(r),
+      ...lastAccessOf(r),
+    })) } : {}),
+    sources: records.filter((r) => sourceOf(r) !== "github" && !isForgeSource(r.source)).map((r) => ({
       source: r.source,
       id: r.id,
       ...(r.source === "updateUrl" ? { updateUrl: r.updateUrl } : {}),
@@ -503,7 +560,7 @@ function checkLastAccess(where, a) {
   return { lastAccess: { extensionId: a.extensionId, version: a.version, permissions: [...a.permissions], hosts: [...a.hosts], ...(a.scripts ? { scripts: [...a.scripts] } : {}) } };
 }
 
-// latestNotes of a backup GitHub record: absent, or { tag, text (null or at
+// latestNotes of a backup GitHub or forge record: absent, or { tag, text (null or at
 // most NOTES_MAX_LENGTH characters) }. Throws naming where.
 function checkLatestNotes(where, notes) {
   if (notes === undefined) return {};
@@ -552,12 +609,56 @@ function parseSources(list, seen) {
   });
 }
 
-// Validates a backup (format 1, 2, 3 or 4) against the full schema and returns
-// { repos: [records without caches, GitHub and (version 4) the other sources],
+// The GitLab and Forgejo records of a version 5 backup, as records.
+function parseForges(list, seen) {
+  if (!Array.isArray(list)) throw new Error("import backup: forges is not a list");
+  return list.map((f, i) => {
+    let where = `import backup: forges #${i + 1}`;
+    if (!f || typeof f !== "object" || Array.isArray(f)) throw new Error(`${where}: not an object: ${show(f)}`);
+    if (!isForgeSource(f.source)) throw new Error(`${where}: source is not "gitlab" or "forgejo": ${show(f.source)}`);
+    let parsed = null;
+    try {
+      parsed = typeof f.host === "string" && typeof f.path === "string" ? parseForgeInput(`${f.source}:https://${f.host}/${f.path}`) : null;
+    } catch {
+      parsed = null;
+    }
+    if (!parsed || parsed.host !== f.host || parsed.path !== f.path) throw new Error(`${where}: host and path are not a ${f.source} project: ${show([f.host, f.path])}`);
+    const key = repoKey(f);
+    where += ` (${key})`;
+    if (seen.has(key)) throw new Error(`${where}: listed twice`);
+    seen.add(key);
+    if (typeof f.includePrereleases !== "boolean") throw new Error(`${where}: includePrereleases is not true/false: ${show(f.includePrereleases)}`);
+    if (f.extensionId !== null && !(typeof f.extensionId === "string" && ID_RE.test(f.extensionId))) {
+      throw new Error(`${where}: extensionId is not null or 32 letters a-p: ${show(f.extensionId)}`);
+    }
+    if (f.template !== null) {
+      try {
+        validateTemplate(f.template);
+      } catch (e) {
+        throw new Error(`${where}: template: ${e.message}`);
+      }
+    }
+    if (f.addedAt !== undefined && !Number.isFinite(f.addedAt)) throw new Error(`${where}: addedAt is not a number: ${show(f.addedAt)}`);
+    return {
+      ...newForgeRecord(f.source, f.host, f.path, { addedAt: f.addedAt ?? Date.now() }),
+      template: f.template,
+      includePrereleases: f.includePrereleases,
+      extensionId: f.extensionId,
+      installed: checkInstalled(where, f.installed),
+      ...checkPaused(where, f.paused),
+      ...checkLatestNotes(where, f.latestNotes),
+      ...checkLastAccess(where, f.lastAccess),
+    };
+  });
+}
+
+// Validates a backup (format 1, 2, 3, 4 or 5) against the full schema and returns
+// { repos: [records without caches: GitHub, (version 4) the store and
+//   update-URL sources, (version 5) the GitLab and Forgejo projects],
 //   keys: { "owner/name": pkcs8 }, fileKeys: { "<extension ID>": pkcs8 }, warnings: [],
 //   settings: { minReleaseAgeDays } or null when the backup has none }.
 // Version 3 adds fileKeys; each must derive the ID it is filed under.
-// Version 4 adds sources (makeBackup).
+// Version 4 adds sources, version 5 forges (makeBackup).
 // Throws "import backup: ..." naming the entry, field and value on the first problem.
 export async function parseBackup(text) {
   let data;
@@ -566,8 +667,8 @@ export async function parseBackup(text) {
   } catch (e) {
     throw new Error(`import backup: not JSON (${e.message})`);
   }
-  if (!data || typeof data !== "object" || data.format !== BACKUP_FORMAT || ![1, 2, 3, 4].includes(data.version)) {
-    throw new Error(`import backup: not an ${BACKUP_FORMAT} version 1, 2, 3 or 4 file`);
+  if (!data || typeof data !== "object" || data.format !== BACKUP_FORMAT || ![1, 2, 3, 4, 5].includes(data.version)) {
+    throw new Error(`import backup: not an ${BACKUP_FORMAT} version 1, 2, 3, 4 or 5 file`);
   }
   if (!Array.isArray(data.repos)) throw new Error("import backup: repos is not a list");
   const keys = {};
@@ -586,7 +687,8 @@ export async function parseBackup(text) {
     for (const [k, b64] of Object.entries(data.keys)) {
       const [owner, repo] = k.split("/");
       try {
-        if (repoKey(parseRepo(`${owner}/${repo}`)) !== k) throw new Error("not lowercase owner/repo");
+        // Version 5: also the key of a forge record.
+        if (!(data.version >= 5 && parseForgeKey(k)) && repoKey(parseRepo(`${owner}/${repo}`)) !== k) throw new Error("not lowercase owner/repo");
       } catch {
         throw new Error(`import backup: keys: invalid repo name ${show(k)}`);
       }
@@ -647,6 +749,7 @@ export async function parseBackup(text) {
     });
   }
   if (data.version >= 4) repos.push(...parseSources(data.sources, seen));
+  if (data.version >= 5) repos.push(...parseForges(data.forges, seen));
   // A key need not derive the repo's extension ID: a retained zip key stays
   // after an explicit switch to the author's CRX. A pairing that does not fit
   // the installed extension ends in an identity change at the next link.
