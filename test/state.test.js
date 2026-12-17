@@ -557,7 +557,9 @@ test("after the hand-off's page went away before the download ID, a removal keep
   const key = newPkcs8();
   const env = await trackedWithKey(key);
   const { promise: started, resolve } = Promise.withResolvers();
-  env.onDownloadStarted = async () => { resolve(); await new Promise(() => {}); }; // download() never returns
+  // download() never returns, and no download reached the browser (the page died first;
+  // one that did is adopted by the sweep: update-all.test.js).
+  env.onDownloadStarted = async (id) => { env.files.delete(id); resolve(); await new Promise(() => {}); };
   installRelease(K);
   await started;
   env.locks.abandon("extainium-op");

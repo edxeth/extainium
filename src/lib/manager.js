@@ -851,13 +851,16 @@ export const setPrereleases = operation(async (key, includePrereleases) => {
 // ---- Hand-off to the browser and download cleanup ----
 // Each CRX handed to the browser gets an "install:<token>" entry:
 //   { token, repoKey|null, extensionId, version|null, installed: {tag, digest, version},
-//     crxHash, fromVersion|null, signedWith|null, downloadId|null, startedAt|null,
+//     crxHash, fromVersion|null, signedWith|null, downloadId|null, blobUrl|null?, startedAt|null,
 //     downloadDone, promptAt|null, promptFrom?, promptTo?, promptSeq?, at, confirmedAt|null, fileGone, removeError|null,
 //     refusalCandidate? }
 // version: the manifest version while the entry is pending; null once it ended
 // without being confirmed (failed, detached, or resolved by another entry).
 // crxHash (sha256 hex of the CRX) names the build the entry stands for.
-// startedAt: when download() returned the download ID.
+// startedAt: when download() returned the download ID (a download the sweep
+// adopted: the browser's start time).
+// blobUrl: the blob URL the download starts from, recorded before it starts
+// (entries of older versions lack it).
 // fromVersion: the extension's installed version at the hand-off (null: not
 // installed), moved on to the version each later install evidence reports
 // (settleInstalled): a later version change is evidence for this entry only
@@ -911,9 +914,13 @@ export const setPrereleases = operation(async (key, includePrereleases) => {
 // next hand-off starts only after that. An entry stays in flight after its
 // operation only when its page went away meanwhile (the browser then releases
 // the operation lock). With a download ID, the sweep reads the download's end
-// from the browser. Without one, the CRX's blob URL died with that page, so no
-// download can start any more: after NO_DOWNLOAD_ID_MS the entry counts as
-// failed and releases its key hold (holdsKey, sweepDownloads). An entry still
+// from the browser. Without one, the sweep looks for a download from the
+// entry's blob URL (blobUrl, unique per hand-off): the browser keeps a
+// download that reached it before the page died, so one found is adopted (its
+// ID recorded) and followed like any other. When none is found, the blob URL
+// died with that page, so no download can start any more: after
+// NO_DOWNLOAD_ID_MS the entry counts as failed and releases its key hold
+// (holdsKey, sweepDownloads). An entry still
 // in flight is resolved by an install event only when no entry of that version
 // was prompted (Chromium may report the install before download() returns).
 // The downloaded copy is deleted after the confirmation, or PENDING_GRACE_MS
@@ -1077,7 +1084,7 @@ async function handOff(crx, { repoKey: key, extensionId, manifest, installed, cl
     await putInstall({
       token, repoKey: key, extensionId, version: manifest.version, installed, crxHash, fromVersion,
       signedWith: claim && claim.keyPkcs8 ? claim.key : null,
-      downloadId: null, downloadDone: false, promptAt: null, at, confirmedAt: null, fileGone: false, removeError: null,
+      downloadId: null, blobUrl: null, downloadDone: false, promptAt: null, at, confirmedAt: null, fileGone: false, removeError: null,
     });
     return null;
   });
@@ -1085,6 +1092,11 @@ async function handOff(crx, { repoKey: key, extensionId, manifest, installed, cl
     await refreshBadge();
     throw identityError(claim.key, conflict);
   }
+  // Recorded before the download starts, so a sweep can find the download should this page go away first.
+  const onUrl = (blobUrl) => withStateLock(async () => {
+    const e = await getInstall(token);
+    if (e) await putInstall({ ...e, blobUrl });
+  });
   const onStarted = (downloadId) => withStateLock(async () => {
     const e = await getInstall(token);
     if (e) await putInstall({ ...e, downloadId, startedAt: Date.now() });
@@ -1094,7 +1106,7 @@ async function handOff(crx, { repoKey: key, extensionId, manifest, installed, cl
   await armSweep();
   let failure = null;
   try {
-    await installCrx(crx, `${manifest.name}-${manifest.version}`, { onStarted });
+    await installCrx(crx, `${manifest.name}-${manifest.version}`, { onUrl, onStarted });
   } catch (e) {
     failure = e;
   }
@@ -1355,10 +1367,19 @@ export async function sweepDownloads(now = Date.now()) {
     for (let e of await listInstalls()) {
       // A pending install of a repo that is no longer tracked.
       if (e.repoKey && !(await findRepo(e.repoKey))) e = detached(e);
+      if (e.downloadId === null && e.blobUrl && !e.downloadDone && !inFlight(e, now)) {
+        // Past NO_DOWNLOAD_ID_MS its page went away (before that its hand-off
+        // may still be running, and owns the download), maybe after the
+        // browser started the download and before onStarted recorded the ID:
+        // the browser's download from its blob URL is the entry's.
+        const [item] = await chrome.downloads.search({ url: e.blobUrl });
+        if (item) e = { ...e, downloadId: item.id, startedAt: e.startedAt ?? (item.startTime ? Date.parse(item.startTime) : e.at) };
+      }
       if (e.downloadId === null) {
         // Its hand-off may still wait for its download ID (onStarted records
-        // it); past NO_DOWNLOAD_ID_MS its page went away, so no download can
-        // start (the blob URL died with the page): failed, nothing to delete.
+        // it); past NO_DOWNLOAD_ID_MS its page went away, and the browser has
+        // no download from its blob URL, so none can start (the blob URL died
+        // with the page): failed, nothing to delete.
         if (!inFlight(e, now)) await removeInstall(e.token);
         else await putInstall(e);
         continue;
@@ -1438,7 +1459,10 @@ async function claimLocked({ key, change }, extensionId, exts) {
 // shows it as pendingInstall. Returns { extensionId, version, name }.
 // A CWS or update-URL record (no tag) installs the newest build its server
 // announces (installSourceNow).
-export const installRelease = operation(async (key, tag, onProgress = () => {}) => {
+export const installRelease = operation((key, tag, onProgress) => installReleaseNow(key, tag, onProgress));
+
+// installRelease inside an operation.
+async function installReleaseNow(key, tag, onProgress = () => {}) {
   const record = await getRepo(key);
   if (sourceOf(record) !== "github") {
     if (tag) throw new Error(`install ${key}: not a GitHub repo, so there is no release ${tag}`);
@@ -1471,7 +1495,56 @@ export const installRelease = operation(async (key, tag, onProgress = () => {}) 
     claim: { key, keyPkcs8, change: { tag: release.tag, asset: asset.name } },
   });
   return { extensionId, version: manifest.version, name: manifest.name };
+}
+
+// True when trackedView entry v's latest build is in a pending hand-off (in
+// flight or prompted): a GitHub build by its release tag, another by version
+// value (as the UI's waitingForBrowser).
+const handingOffLatest = (v) => !!v.pendingInstall && (v.source === "github"
+  ? v.pendingInstall.tag === v.latest.tag
+  : sameVersion(v.pendingInstall.version, v.latest.version));
+
+// Updates record key as installRelease does, but only while trackedView still
+// offers that update, decided inside the operation (so under the lock that
+// orders it after any other install): its state is "update", it can install,
+// and its latest build is in no pending hand-off. Returns installRelease's
+// result, or null when there is nothing to update (any more): the popup's
+// row Update and its Update all queue (options.js), which may run in several
+// pages at once, so each update is handed to the browser once.
+export const installUpdate = operation(async (key, onProgress) => {
+  const v = (await trackedView()).find((x) => x.key === key);
+  if (!v || v.state !== "update" || !v.canInstall || handingOffLatest(v)) return null;
+  return installReleaseNow(key, undefined, onProgress);
 });
+
+// The popup's Update all request to the Extensions tab it opens: the record
+// keys, kept in chrome.storage.session (extension pages only; gone when the
+// browser quits) under a random token that the tab's URL carries
+// (options.html#update=<token>). The tab takes it once (takeUpdateRequest);
+// a page opened with any other fragment, also by another extension, gets
+// nothing. One request at a time: a newer popup click replaces it.
+const UPDATE_REQUEST = "updateRequest";
+export const UPDATE_REQUEST_MAX_AGE_MS = 5 * 60 * 1000;
+
+// Stores the request for keys; returns its token.
+export async function requestUpdates(keys, now = Date.now()) {
+  const token = crypto.randomUUID();
+  await chrome.storage.session.set({ [UPDATE_REQUEST]: { token, keys, at: now } });
+  return token;
+}
+
+// The keys of the request with token, removing it; null when there is none
+// with that token or it is older than UPDATE_REQUEST_MAX_AGE_MS (then dropped).
+export function takeUpdateRequest(token, now = Date.now()) {
+  return withStateLock(async () => {
+    const { [UPDATE_REQUEST]: req } = await chrome.storage.session.get(UPDATE_REQUEST);
+    if (!req) return null;
+    const expired = now - req.at > UPDATE_REQUEST_MAX_AGE_MS;
+    if (req.token !== token && !expired) return null;
+    await chrome.storage.session.remove(UPDATE_REQUEST);
+    return expired ? null : req.keys;
+  });
+}
 
 // Installs the newest build of a CWS or update-URL record: checks again
 // (CRX URLs are version-specific), downloads the announced codebase, checks

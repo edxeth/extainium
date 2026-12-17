@@ -24,8 +24,9 @@ export function fakeChrome({ extensions = [], hooks = {} } = {}) {
   const env = {
     locks: installFakeLocks(),
     store: {},
+    session: {}, // chrome.storage.session
     extensions: extensions.map(clone),
-    files: new Map(), // downloadId -> { filename, bytes, state: "in_progress"|"complete"|"interrupted", exists, startTime, endTime? (ISO) }
+    files: new Map(), // downloadId -> { url, filename, bytes, state: "in_progress"|"complete"|"interrupted", exists, startTime, endTime? (ISO) }
     handedOff: [], // CRX bytes passed to chrome.downloads.download, in order
     removed: [],
     erased: [],
@@ -90,6 +91,15 @@ export function fakeChrome({ extensions = [], hooks = {} } = {}) {
         if (hooks.beforeRemove) await hooks.beforeRemove(keys);
         for (const k of typeof keys === "string" ? [keys] : keys) delete env.store[k];
       },
+    },
+    // chrome.storage.session: kept in memory until the browser quits.
+    session: {
+      get: async (keys) => {
+        const list = typeof keys === "string" ? [keys] : keys;
+        return Object.fromEntries(list.filter((k) => k in env.session).map((k) => [k, clone(env.session[k])]));
+      },
+      set: async (obj) => { Object.assign(env.session, clone(obj)); },
+      remove: async (keys) => { for (const k of typeof keys === "string" ? [keys] : keys) delete env.session[k]; },
     } },
     management: {
       getAll: async () => clone(env.extensions),
@@ -168,15 +178,18 @@ export function fakeChrome({ extensions = [], hooks = {} } = {}) {
         const bytes = new Uint8Array(await (await nativeFetch(url)).arrayBuffer());
         const id = env.nextDownloadId++;
         const startTime = new Date().toISOString();
-        env.files.set(id, { filename, bytes, state: env.newDownloadState, exists: true, startTime, ...(env.newDownloadState === "complete" ? { endTime: startTime } : {}) });
+        env.files.set(id, { url, filename, bytes, state: env.newDownloadState, exists: true, startTime, ...(env.newDownloadState === "complete" ? { endTime: startTime } : {}) });
         env.handedOff.push(bytes);
         if (env.onDownloadStarted) await env.onDownloadStarted(id);
         return id;
       },
-      search: async ({ id }) => {
+      // A query by id, or by url (Chromium's DownloadQuery.url: the URL the download started from, exactly).
+      search: async ({ id, url }) => {
         if (env.searchHook) await env.searchHook(id);
+        const item = (i, f) => ({ id: i, url: f.url, filename: f.filename, state: f.state, danger: "safe", exists: f.exists, startTime: f.startTime, endTime: f.endTime });
+        if (url !== undefined) return [...env.files].filter(([, f]) => f.url === url).map(([i, f]) => item(i, f));
         const f = env.files.get(id);
-        return f ? [{ id, filename: f.filename, state: f.state, danger: "safe", exists: f.exists, startTime: f.startTime, endTime: f.endTime }] : [];
+        return f ? [item(id, f)] : [];
       },
       onChanged: { addListener: (l) => env.changedListeners.add(l), removeListener: (l) => env.changedListeners.delete(l) },
       onErased: { addListener: (l) => env.erasedListeners.add(l), removeListener: (l) => env.erasedListeners.delete(l) },
