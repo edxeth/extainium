@@ -3,8 +3,10 @@
 // Patterns match the stable parts of the messages in src/lib/*.js.
 
 const hostOf = (origin) => origin.replace(/^[a-z]+:\/\//, "").replace(/\/\*?$/, "");
-// The store's hosts read as "the Chrome Web Store"; another update server by its host name.
-const serverName = (host) => (/(?:^|\.)(?:google\.com|googleusercontent\.com)$/.test(host) ? "the Chrome Web Store" : host);
+// The stores' hosts read as "the Chrome Web Store" and "Microsoft Edge Add-ons"
+// (its update service and its CRX delivery host); another server by its host name.
+const serverName = (host) => (/(?:^|\.)(?:google\.com|googleusercontent\.com)$/.test(host) ? "the Chrome Web Store"
+  : /^(?:edge\.microsoft\.com|msedgeextensions\.sf\.tlu\.dl\.delivery\.mp\.microsoft\.com)$/.test(host) ? "Microsoft Edge Add-ons" : host);
 // serverName at the start of a sentence.
 const ServerName = (host) => serverName(host).replace(/^the /, "The ");
 
@@ -63,7 +65,7 @@ const RULES = [
   [/^install url:\S+: the update server offers nothing newer than the installed version (\S+)/, (m) =>
     `Version ${m[1]} is already the newest one its update server offers.`],
   [/^check url:\S+: (\S+) lists no update for this extension/, (m) =>
-    `${m[1]} does not list this extension in its update feed. The author may have moved it; check the extension's homepage.`],
+    `${ServerName(m[1])} does not list this extension in its update feed. The author may have moved it; check the extension's homepage.`],
   [/the announced codebase is not an https URL/, () =>
     "The update server points to a download that is not https, so Extainium does not use it."],
   // an answer that does not parse strictly or does not fit the request

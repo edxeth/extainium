@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import { extensionIdFromSpki, packCrx3 } from "../src/lib/crx.js";
 import * as manager from "../src/lib/manager.js";
 import { newRecord, newSourceRecord } from "../src/lib/store.js";
-import { CWS_ORIGINS } from "../src/lib/sources.js";
+import { CWS_ORIGINS, EDGE_UPDATE_URL } from "../src/lib/sources.js";
 import { updatesXml } from "../scripts/release-files.js";
 import { fakeChrome, fakeGithub } from "./helpers/fake-chrome.js";
 import {
@@ -763,4 +763,60 @@ test("removing the last record that needs an optional host gives that permission
   assert.ok(!env.granted.has("https://*/*"), "the broad grant is given back when nothing needs it");
   const required = JSON.parse(readFileSync(new URL("../src/manifest.json", import.meta.url), "utf8")).host_permissions;
   for (const o of required) assert.ok(env.granted.has(o), `required ${o} is never removed`);
+});
+
+// ---- Microsoft Edge Add-ons ----
+
+const EDGE_ITEM = "odfafepnkmbhccpbejgmiehpchacaeak"; // the ID of the real Edge answer (fixture)
+const EDGE_DELIVERY = "https://msedgeextensions.sf.tlu.dl.delivery.mp.microsoft.com/*";
+
+// An Edge listing becomes an update-URL record checked with Microsoft's update service; the install verifies the CRX as for any update URL.
+test("an Edge listing adds an update-server record and installs its signed CRX", async () => {
+  const env = profile();
+  env.granted.add("https://edge.microsoft.com/*");
+  env.granted.add("https://example.org/*");
+  fakeGithub([]);
+  fakeUpdateServers({ files: {
+    [EDGE_UPDATE_URL]: updatesXml({ appid: RSA_ID, version: "1.0", codebase: "https://example.org/edge.crx" }),
+    "https://example.org/edge.crx": RSA_CRX,
+  } });
+  const key = await addRepo(`https://microsoftedge.microsoft.com/addons/detail/example/${RSA_ID}`);
+  assert.equal(key, `url:${RSA_ID}`);
+  const [view] = await trackedView();
+  assert.equal(view.record.updateUrl, EDGE_UPDATE_URL);
+  assert.equal(view.sourceLabel, "Microsoft Edge Add-ons");
+  assert.equal(view.sourceUrl, `https://microsoftedge.microsoft.com/addons/detail/${RSA_ID}`);
+  assert.equal(view.canInstall, true);
+  await installRelease(key);
+  assert.deepEqual(env.handedOff, [RSA_CRX]);
+});
+
+// The real Edge answer announces an http codebase: the check keeps Microsoft's https host for it and asks for that host.
+test("checking an Edge item with the real answer records the https delivery URL and needs its host", async () => {
+  const env = profile();
+  env.granted.add("https://edge.microsoft.com/*");
+  fakeGithub([]);
+  const servers = fakeUpdateServers({ files: { [EDGE_UPDATE_URL]: fixtureText("edge-update.xml") } });
+  const key = await addRepo(`https://microsoftedge.microsoft.com/addons/detail/ublock-origin/${EDGE_ITEM}`);
+  assert.equal(key, `url:${EDGE_ITEM}`);
+  const req = new URL(servers.requests[0]);
+  assert.equal(req.origin + req.pathname, "https://edge.microsoft.com/extensionwebstorebase/v1/crx");
+  assert.deepEqual(Object.fromEntries(new URLSearchParams(req.searchParams.get("x"))), { id: EDGE_ITEM, v: "0.0.0.0", uc: "" });
+  const [view] = await trackedView();
+  assert.equal(view.state, "not-installed");
+  assert.equal(view.latest.version, "2026.1127.77.4");
+  assert.equal(new URL(view.latest.codebase).origin, "https://msedgeextensions.sf.tlu.dl.delivery.mp.microsoft.com");
+  assert.deepEqual(view.needsOrigins, [EDGE_DELIVERY]);
+  assert.equal(view.canInstall, true);
+});
+
+// Microsoft answers error-unknownApplication for an ID it does not list (seen live 2026-12-17).
+test("an Edge listing whose ID Microsoft does not know is not tracked and names the update service", async () => {
+  const env = profile();
+  env.granted.add("https://edge.microsoft.com/*");
+  fakeGithub([]);
+  fakeUpdateServers({ files: { [EDGE_UPDATE_URL]: `<?xml version="1.0" encoding="utf-8"?><gupdate xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" server="prod" protocol="2.0" xmlns="http://www.google.com/update2/response"><daystart elapsed_days="2907" elapsed_seconds="54096" /><app appid="${RSA_ID}" status="error-unknownApplication" /></gupdate>` } });
+  await assert.rejects(addRepo(`https://microsoftedge.microsoft.com/addons/detail/${RSA_ID}`), new RegExp(`check url:${RSA_ID}: edge\\.microsoft\\.com lists no update for this extension$`));
+  assert.equal((await trackedView()).length, 0);
+  assert.equal(Object.keys(env.store).filter((k) => k.startsWith("repo:")).length, 0);
 });

@@ -1,8 +1,9 @@
 // Sources other than GitHub releases: the Chrome Web Store (CWS) and
-// self-hosted update URLs (an installed extension's manifest update_url).
+// update URLs (an installed extension's manifest update_url, or Microsoft
+// Edge Add-ons, whose items are update-URL records of EDGE_UPDATE_URL).
 // Pure parsing and URL building here; the operations are in manager.js.
 //   parseSourceInput: what the add field accepts (owner/repo, GitHub links,
-//     CWS links, bare extension IDs)
+//     CWS links, Edge Add-ons links, bare extension IDs)
 //   parseUpdateManifest / readUpdatecheck: the gupdate XML (protocol 2.0)
 //     that both kinds of update server answer with
 //   cwsCheckBatches / updateUrlCheckUrl: the update-check request URLs
@@ -19,6 +20,46 @@ export const CWS_ORIGINS = ["https://clients2.google.com/*", "https://clients2.g
 export const TITANIUM_HELPER_ID = "jlbggdgofbcndkkdimpeccablefilpkm";
 // The update server's limit is the URL length (~8 KB measured), not a count of IDs.
 export const CWS_MAX_URL_LENGTH = 7000;
+
+// Microsoft Edge Add-ons: the update service its items are checked with, and its listing pages.
+export const EDGE_UPDATE_URL = "https://edge.microsoft.com/extensionwebstorebase/v1/crx?response=updatecheck&prod=edgecrx&acceptformat=crx3";
+export const EDGE_STORE_ORIGIN = "https://microsoftedge.microsoft.com/*";
+
+// The extension ID of an Edge Add-ons listing URL
+// (https://microsoftedge.microsoft.com/addons/detail/[<slug>/]<id>), else null.
+export function edgeListingId(raw) {
+  try {
+    const url = new URL(raw);
+    if (url.origin !== "https://microsoftedge.microsoft.com") return null;
+    return /^\/addons\/detail\/(?:[^/]+\/)?([a-p]{32})\/?$/i.exec(url.pathname)?.[1].toLowerCase() || null;
+  } catch {
+    return null;
+  }
+}
+
+// app (parseUpdateManifest) with Microsoft's http CRX delivery URL, which the
+// Edge update service announces, moved to the https host that serves the
+// same file: msedgeextensions.{f,sf}.tlu.dl.delivery.mp.microsoft.com ->
+// https://msedgeextensions.sf.tlu.dl.delivery.mp.microsoft.com. Only for
+// answers of EDGE_UPDATE_URL; any other http codebase stays as announced, so
+// readUpdatecheck refuses it. The download is https; the announced hash and
+// the CRX's signature, ID and version are checked as for any update URL.
+export function edgeUpdatecheck(app, updateUrl) {
+  if (updateUrl !== EDGE_UPDATE_URL || !app.updatecheck || !app.updatecheck.codebase) return app;
+  let url;
+  try {
+    url = new URL(app.updatecheck.codebase);
+  } catch {
+    return app;
+  }
+  if (url.protocol === "http:" && !url.username && !url.password && !url.port
+      && /^msedgeextensions\.s?f\.tlu\.dl\.delivery\.mp\.microsoft\.com$/.test(url.hostname)) {
+    url.protocol = "https:";
+    url.hostname = "msedgeextensions.sf.tlu.dl.delivery.mp.microsoft.com";
+    return { ...app, updatecheck: { ...app.updatecheck, codebase: url.href } };
+  }
+  return app;
+}
 
 
 // The extension ID of a CWS detail link, or null when url is not a CWS item
@@ -38,8 +79,10 @@ function cwsLinkId(url, raw) {
   return id.toLowerCase();
 }
 
-// "owner/repo", a github.com URL, a CWS link or a bare extension ID ->
-// { source: "github", owner, repo } | { source: "cws", id } (id lowercase).
+// "owner/repo", a github.com URL, a CWS link, an Edge Add-ons link or a bare
+// extension ID -> { source: "github", owner, repo } | { source: "cws", id } |
+// { source: "updateUrl", id, updateUrl: EDGE_UPDATE_URL } (id lowercase).
+// A bare ID is a CWS item.
 // Errors name the input: "parse source: ..." for store links and ID-like
 // input, parseRepo's "parse repo: ..." for everything else.
 export function parseSourceInput(text) {
@@ -55,6 +98,8 @@ export function parseSourceInput(text) {
   if (url && /^https?:$/.test(url.protocol)) {
     const id = cwsLinkId(url, raw);
     if (id) return { source: "cws", id };
+    const edgeId = edgeListingId(url.href);
+    if (edgeId) return { source: "updateUrl", id: edgeId, updateUrl: EDGE_UPDATE_URL };
   }
   return { source: "github", ...parseRepo(raw) };
 }
@@ -205,6 +250,9 @@ export function parseUpdateManifest(text) {
         throw fail(`unexpected element <${name}> inside <${parent.name}> at offset ${pos}`);
       }
       for (const n of Object.keys(attrs)) {
+        // Edge's answer declares these standard schema namespaces, unused, on its root.
+        if (!parent && ((n === "xmlns:xsi" && attrs[n] === "http://www.w3.org/2001/XMLSchema-instance")
+            || (n === "xmlns:xsd" && attrs[n] === "http://www.w3.org/2001/XMLSchema"))) continue;
         if (n.includes(":") || (n === "xmlns" && parent)) throw fail(`unsupported attribute ${n} on <${name}> at offset ${pos}`);
       }
       const el = { name, attrs, children: [] };

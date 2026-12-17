@@ -1,14 +1,15 @@
 // Decisions of the extension pages (options.js, popup.js) that need no DOM, so
 // the node tests cover them (test/ui-logic.test.js). Imports only from lib/.
 
-import { CWS_ORIGINS, parseSourceInput } from "./lib/sources.js";
+import { CWS_ORIGINS, originOf, parseSourceInput } from "./lib/sources.js";
 
 // "https://host/*" -> "host".
 export const hostOf = (origin) => origin.replace(/^[a-z]+:\/\//, "").replace(/\/\*?$/, "");
 
 // The host permissions the Add form requests in its submit gesture for input:
 // a Chrome Web Store link or ID is checked at once and needs the store's
-// hosts; anything else needs none (input that does not parse fails in addRepo).
+// hosts, an Edge Add-ons link its update service's host; anything else needs
+// none (input that does not parse fails in addRepo).
 export function addOrigins(input) {
   let parsed;
   try {
@@ -16,7 +17,8 @@ export function addOrigins(input) {
   } catch {
     return [];
   }
-  return parsed.source === "cws" ? [...CWS_ORIGINS] : [];
+  return parsed.source === "cws" ? [...CWS_ORIGINS]
+    : parsed.source === "updateUrl" ? [originOf(parsed.updateUrl)] : [];
 }
 
 // Requests origins with request (chrome.permissions.request, which needs the

@@ -26,8 +26,8 @@ import {
   withStateLock,
 } from "./store.js";
 import {
-  CWS_ORIGINS, TITANIUM_HELPER_ID, cwsCheckBatches, isCwsUpdateUrl, manifestName, originOf, parseSourceInput,
-  parseUpdateManifest, readUpdatecheck, updateUrlCheckUrl,
+  CWS_ORIGINS, EDGE_UPDATE_URL, TITANIUM_HELPER_ID, cwsCheckBatches, edgeUpdatecheck, isCwsUpdateUrl, manifestName, originOf,
+  parseSourceInput, parseUpdateManifest, readUpdatecheck, updateUrlCheckUrl,
 } from "./sources.js";
 import { installCrx } from "./install.js";
 import { fetchFrom, missingOriginsOf } from "./net.js";
@@ -119,6 +119,7 @@ function orderOrNull(a, b) {
 }
 
 const SOURCE_LABELS = { github: "GitHub", cws: "Chrome Web Store" };
+const EDGE_LABEL = "Microsoft Edge Add-ons";
 
 // [{ key, record, latest, ext, state, hasKey, pendingInstall, source, title,
 //   sourceLabel, sourceUrl, needsOrigins }] for the UI and the badge.
@@ -135,9 +136,10 @@ const SOURCE_LABELS = { github: "GitHub", cws: "Chrome Web Store" };
 // source: "github" | "cws" | "updateUrl"; latest: latestFor(record) for
 // GitHub, record.latest ({ version, codebase, size, hash } or null) for the
 // others; title: the best known name; sourceLabel: "GitHub", "Chrome Web
-// Store" or the update URL's host; sourceUrl: the repo page, the store page
-// or the update URL; needsOrigins: the host permissions (origin patterns) the
-// record needs and the extension does not hold yet, [] when all are granted;
+// Store", "Microsoft Edge Add-ons" or the update URL's host; sourceUrl: the
+// repo page, the store page (CWS, Edge Add-ons) or the update URL;
+// needsOrigins: the host permissions (origin patterns) the record needs and
+// the extension does not hold yet, [] when all are granted;
 // canInstall: a downloadable build exists (GitHub: latest has an asset; CWS
 // and update URL: latest has a codebase and the server offers a build; false
 // after a self-hosted "noupdate", whose latest has codebase null). It says
@@ -152,6 +154,7 @@ export async function trackedView() {
     const key = repoKey(record);
     const source = sourceOf(record);
     const github = source === "github";
+    const edge = source === "updateUrl" && record.updateUrl === EDGE_UPDATE_URL;
     const latest = github ? latestFor(record) : record.latest;
     const ext = (record.extensionId && exts.get(record.extensionId)) || null;
     let state = record.identityChange ? "identity-change" : github ? updateState({ latest, installed: record.installed }, ext) : sourceState(record, ext);
@@ -169,9 +172,10 @@ export async function trackedView() {
       pendingInstall,
       source,
       title: github ? (ext ? ext.name : record.repo) : (ext && ext.name) || record.name || record.id,
-      sourceLabel: SOURCE_LABELS[source] || new URL(record.updateUrl).host,
+      sourceLabel: edge ? EDGE_LABEL : SOURCE_LABELS[source] || new URL(record.updateUrl).host,
       sourceUrl: github ? `https://github.com/${record.owner}/${record.repo}`
-        : source === "cws" ? `https://chromewebstore.google.com/detail/${record.id}` : record.updateUrl,
+        : source === "cws" ? `https://chromewebstore.google.com/detail/${record.id}`
+        : edge ? `https://microsoftedge.microsoft.com/addons/detail/${record.id}` : record.updateUrl,
       needsOrigins: await missingOriginsOf(neededOrigins(record)),
       canInstall: github ? !!(latest && latest.asset) : !record.unavailable && !!(latest && latest.codebase),
     };
@@ -530,8 +534,9 @@ async function checkSourcesNow(records) {
       fetched = true;
       const { apps } = parseUpdateManifest(await res.text());
       const app = apps.find((a) => a.appid === record.id);
-      if (!app) throw new Error(`${new URL(record.updateUrl).host} lists no update for this extension`);
-      await applyUpdatecheck(key, readUpdatecheck(app), checkedAt, version);
+      // Microsoft's update service answers error-unknownApplication for an ID it does not list.
+      if (!app || app.status === "error-unknownApplication") throw new Error(`${new URL(record.updateUrl).host} lists no update for this extension`);
+      await applyUpdatecheck(key, readUpdatecheck(edgeUpdatecheck(app, record.updateUrl)), checkedAt, version);
       results.set(key, null);
     } catch (e) {
       await fail(key, e, fetched);
@@ -569,13 +574,17 @@ async function addSourceRecordNow(record, what) {
   return key;
 }
 
-// input: owner/repo, a GitHub URL, a CWS link or an extension ID (parseSourceInput).
-// A CWS item needs the CWS_ORIGINS host permissions (the first check fails without them).
+// input: owner/repo, a GitHub URL, a CWS or Edge Add-ons link or an extension ID (parseSourceInput).
+// A CWS item needs the CWS_ORIGINS host permissions, an Edge item its update
+// service's host (the first check fails without them).
 export const addRepo = operation(async (input) => {
   const parsed = parseSourceInput(input);
-  if (parsed.source === "cws") {
+  if (parsed.source === "cws" || parsed.source === "updateUrl") {
     const ext = (await installedExtensions()).get(parsed.id);
-    return addSourceRecordNow(newSourceRecord("cws", parsed.id, { name: ext ? ext.name : null }), "add repo");
+    const name = ext ? ext.name : null;
+    const record = parsed.source === "cws" ? newSourceRecord("cws", parsed.id, { name })
+      : newSourceRecord("updateUrl", parsed.id, { updateUrl: parsed.updateUrl, name });
+    return addSourceRecordNow(record, "add repo");
   }
   const { owner, repo } = parsed;
   const key = repoKey({ owner, repo });

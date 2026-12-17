@@ -10,7 +10,8 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import fc from "fast-check";
 import {
-  CWS_MAX_URL_LENGTH, cwsCheckBatches, parseSourceInput, parseUpdateManifest, readUpdatecheck, updateUrlCheckUrl,
+  CWS_MAX_URL_LENGTH, EDGE_UPDATE_URL, cwsCheckBatches, edgeUpdatecheck, parseSourceInput, parseUpdateManifest, readUpdatecheck,
+  updateUrlCheckUrl,
 } from "../src/lib/sources.js";
 import { fixtureText } from "./helpers/fake-update.js";
 
@@ -387,4 +388,63 @@ test("the update-URL check appends x=id&v&uc and keeps the URL's own query as wr
     `https://cdn.jsdelivr.net/gh/gorhill/uBlock@master/dist/chromium/update.xml?x=id%3D${id}%26v%3D1.76.0%26uc`);
   assert.equal(updateUrlCheckUrl("https://gitflic.ru/u.xml?ref=a%20b&p=1#frag", id, "0.0.0.0"), `https://gitflic.ru/u.xml?ref=a%20b&p=1&x=id%3D${id}%26v%3D0.0.0.0%26uc`);
   assert.equal(new URL(updateUrlCheckUrl("https://h/u.xml?", id, "1.0")).searchParams.get("x"), `id=${id}&v=1.0&uc`);
+});
+
+// ---- Microsoft Edge Add-ons ----
+
+// An Edge listing is an update-URL record of Microsoft's update service; a bare ID stays a CWS item.
+test("Edge Add-ons links give Microsoft's update service; bare IDs remain Chrome Web Store items", () => {
+  const edge = { source: "updateUrl", id: DR, updateUrl: EDGE_UPDATE_URL };
+  for (const input of [
+    `https://microsoftedge.microsoft.com/addons/detail/example/${DR}?hl=en`,
+    `https://microsoftedge.microsoft.com/addons/detail/${DR}`,
+    `https://microsoftedge.microsoft.com/addons/detail/example/${DR.toUpperCase()}/`,
+    `microsoftedge.microsoft.com/addons/detail/example/${DR}`,
+  ]) assert.deepEqual(parseSourceInput(input), edge, input);
+  assert.deepEqual(parseSourceInput(DR), { source: "cws", id: DR });
+  // not a listing: another host or path is no Edge item
+  for (const input of [
+    `https://microsoftedge.microsoft.com.evil.test/addons/detail/x/${DR}`,
+    `https://microsoftedge.microsoft.com/addons/search/${DR}`,
+    `http://microsoftedge.microsoft.com/addons/detail/x/${DR}`,
+  ]) assert.throws(() => parseSourceInput(input), /^Error: parse repo: /, input);
+});
+
+// The real Edge answer (fixture) parses; only Microsoft's delivery host moves to https.
+test("the real Edge answer parses and only its known delivery host is moved to https", () => {
+  const app = parseUpdateManifest(fixtureText("edge-update.xml")).apps[0];
+  assert.equal(app.appid, "odfafepnkmbhccpbejgmiehpchacaeak");
+  assert.throws(() => readUpdatecheck(app), /not an https URL/, "as announced, the codebase is http");
+  const update = readUpdatecheck(edgeUpdatecheck(app, EDGE_UPDATE_URL));
+  const codebase = new URL(update.latest.codebase);
+  assert.equal(codebase.origin, "https://msedgeextensions.sf.tlu.dl.delivery.mp.microsoft.com");
+  assert.equal(codebase.pathname + codebase.search, new URL(app.updatecheck.codebase).pathname + new URL(app.updatecheck.codebase).search, "path and signed query unchanged");
+  assert.equal(update.latest.version, "2026.1127.77.4");
+  assert.equal(update.latest.hash, "38353dffc3423370fea80ce613090704cbbde041ebcc6c4a68d600382839dc15");
+  const withCodebase = (codebase) => ({ ...app, updatecheck: { ...app.updatecheck, codebase } });
+  for (const codebase of [
+    "http://evil.test/x.crx",
+    "http://msedgeextensions.f.tlu.dl.delivery.mp.microsoft.com.evil.test/x.crx",
+    "http://msedgeextensions.f.tlu.dl.delivery.mp.microsoft.com:8080/x.crx",
+    "http://user@msedgeextensions.f.tlu.dl.delivery.mp.microsoft.com/x.crx",
+  ]) assert.throws(() => readUpdatecheck(edgeUpdatecheck(withCodebase(codebase), EDGE_UPDATE_URL)), /not an https URL/, codebase);
+  // another update server keeps its http codebase, so it is refused
+  assert.throws(() => readUpdatecheck(edgeUpdatecheck(app, "https://other.test/update.xml")), /not an https URL/);
+  // an https codebase passes unchanged
+  const https = withCodebase("https://example.org/x.crx");
+  assert.equal(edgeUpdatecheck(https, EDGE_UPDATE_URL), https);
+});
+
+// Edge declares xmlns:xsi and xmlns:xsd on its root: accepted there with their standard values only.
+test("the schema namespace declarations are accepted only on the root with their standard values", () => {
+  const NS = 'xmlns="http://www.google.com/update2/response" protocol="2.0"';
+  const XSI = 'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"';
+  const XSD = 'xmlns:xsd="http://www.w3.org/2001/XMLSchema"';
+  assert.deepEqual(parseUpdateManifest(`<gupdate ${XSI} ${XSD} ${NS}/>`), { apps: [] });
+  for (const [xml, re] of [
+    [`<gupdate xmlns:xsi="http://example.org/" ${NS}/>`, /unsupported attribute xmlns:xsi/],
+    [`<gupdate xmlns:xsd="http://www.w3.org/2001/XMLSchema-instance" ${NS}/>`, /unsupported attribute xmlns:xsd/],
+    [`<gupdate ${NS}><app appid="x" ${XSI}/></gupdate>`, /unsupported attribute xmlns:xsi on <app>/],
+    [`<gupdate ${NS}><app appid="x"><updatecheck ${XSD}/></app></gupdate>`, /unsupported attribute xmlns:xsd on <updatecheck>/],
+  ]) assert.throws(() => parseUpdateManifest(xml), re, xml);
 });

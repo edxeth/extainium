@@ -5,6 +5,12 @@ All notable changes to Extainium are listed here. Versions match the
 
 ## [Unreleased]
 
+### Added
+
+- Added Microsoft Edge Add-ons: paste an Edge Add-ons listing link into the
+  Add field to install and update that extension from Microsoft's update
+  service. A bare extension ID still means the Chrome Web Store.
+
 ## [0.1.21] - 2026-11-24
 
 ### Fixed

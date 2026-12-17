@@ -19,6 +19,10 @@ const CASES = [
   [`check url:${ID}: HTTP 503 from example.org`, "example.org did not answer (HTTP 503). Try again later."],
   [`install cws:${ID}: check cws:${ID}: HTTP 500 from clients2.google.com`, "The Chrome Web Store did not answer (HTTP 500). Try again later."],
   [`download url:${ID} 1.0: HTTP 404 from example.org`, "The download from example.org failed (HTTP 404). Tap Update to retry."],
+  // Edge Add-ons: its update service and CRX host read as the store's name
+  [`check url:${ID}: HTTP 503 from edge.microsoft.com`, "Microsoft Edge Add-ons did not answer (HTTP 503). Try again later."],
+  [`download url:${ID} 1.0: HTTP 403 from msedgeextensions.sf.tlu.dl.delivery.mp.microsoft.com`,
+    "The download from Microsoft Edge Add-ons failed (HTTP 403). Tap Update to retry."],
   // redirects (net.js redirectFailure, fetchFrom)
   [`check url:${ID}: example.org redirects to mirror.example.net, and there is no host permission for https://mirror.example.net/*`,
     "example.org forwards to mirror.example.net. Allow Extainium to reach mirror.example.net when the browser asks, then check again."],
@@ -48,6 +52,8 @@ const CASES = [
   [`install url:${ID}: the update server offers nothing newer than the installed version 0.9`, "Version 0.9 is already the newest one its update server offers."],
   [`check url:${ID}: example.org lists no update for this extension`,
     "example.org does not list this extension in its update feed. The author may have moved it; check the extension's homepage."],
+  [`check url:${ID}: edge.microsoft.com lists no update for this extension`,
+    "Microsoft Edge Add-ons does not list this extension in its update feed. The author may have moved it; check the extension's homepage."],
   [`check url:${ID}: the announced codebase is not an https URL: "http://example.org/x.crx"`,
     "The update server points to a download that is not https, so Extainium does not use it."],
   [`check url:${ID}: the update server answered status "restricted"`,

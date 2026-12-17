@@ -1,7 +1,7 @@
 # Extainium
 
 Install and update browser extensions from GitHub releases, the Chrome Web
-Store and their authors' own update servers, the way
+Store, Microsoft Edge Add-ons and their authors' own update servers, the way
 [Obtainium](https://github.com/ImranR98/Obtainium) does for Android apps. One
 list shows every installed extension and where its updates come from.
 
@@ -61,7 +61,11 @@ stays dismissed across updates.
   (or a 32-letter extension ID) into the same field, or track an installed
   extension from the **Installed** list: store extensions update from the
   store, extensions with their own update address (uBlock Origin's CRX,
-  Extainium itself) from that address. The browser asks once for access to
+  Extainium itself) from that address. Microsoft Edge Add-ons listing links
+  (`https://microsoftedge.microsoft.com/addons/detail/…`) work the same way:
+  the item updates from Microsoft's update service (`edge.microsoft.com`)
+  and keeps its signed extension ID; a bare extension ID always means the
+  Chrome Web Store. The browser asks once for access to
   the store's or the update address's host, and again for a host that the
   update address or its download redirects to (Extainium names it; the
   `webRequest` permission, which shows no extra warning, lets it see where a
@@ -86,7 +90,11 @@ stays dismissed across updates.
 - A Chrome Web Store update is checked against the store's answer (size and
   SHA-256), must carry Google's publisher proof (Chromium's
   `kPublisherKeyHash`) and the tracked extension ID; a self-hosted update must
-  have the tracked ID and the announced version. Update answers are read
+  have the tracked ID and the announced version (and the announced SHA-256,
+  when the server sends one, as Microsoft Edge Add-ons does). Edge Add-ons
+  announces its downloads at an http address; Extainium fetches them over https
+  from Microsoft's matching host (`msedgeextensions.sf.tlu.dl.delivery.mp.microsoft.com`)
+  and refuses any other http download. Update answers are read
   strictly (gupdate XML); anything else is refused.
 - A `.zip` is packed into a CRX signed with a key Extainium creates once per
   repo, so updates keep the same extension ID and the extension's data. The
@@ -166,8 +174,10 @@ feeds and download links) and GitHub's release download hosts
 (`objects.githubusercontent.com`, `release-assets.githubusercontent.com`).
 Only when you track such an extension, and after you allow the host, it also
 connects to the Chrome Web Store's update hosts (`clients2.google.com`,
-`clients2.googleusercontent.com`, without cookies) or to the extension's own
-update address. It sends no data anywhere else. The optional token is kept in
+`clients2.googleusercontent.com`, without cookies), to Microsoft Edge
+Add-ons' update and download hosts (`edge.microsoft.com`,
+`msedgeextensions.sf.tlu.dl.delivery.mp.microsoft.com`) or to the extension's
+own update address. It sends no data anywhere else. The optional token is kept in
 `chrome.storage.local` and sent only to `api.github.com`. The backup file
 contains the signing keys of your `.zip`-based extensions: keep it private.
 Without those keys a reinstall gets a new extension ID and loses its data.

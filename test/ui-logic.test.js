@@ -39,6 +39,11 @@ test("the Add form requests the store's hosts for a bare ID and both store link 
   for (const input of ["gorhill/uBlock", "https://github.com/gorhill/uBlock", "not a source"]) assert.deepEqual(addOrigins(input), [], input);
 });
 
+// An Edge Add-ons link is checked at once with Microsoft's update service.
+test("the Add form requests the Edge update service's host for an Edge Add-ons link", () => {
+  assert.deepEqual(addOrigins(`https://microsoftedge.microsoft.com/addons/detail/name/${ID}`), ["https://edge.microsoft.com/*"]);
+});
+
 test("asking for origins requests them at once; a decline stops Add and Track, while Check and Install go on", async () => {
   const calls = [];
   const answer = (granted) => (req) => { calls.push(req); return Promise.resolve(granted); };
