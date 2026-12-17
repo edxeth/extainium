@@ -396,7 +396,8 @@ test("an accepted forge entry is always an https link to a project path, whateve
     const u = new URL(`https://${e.host}/${e.path}`);
     assert.equal(`${u.host}${u.pathname}`, `${e.host}/${e.path}`);
     assert.ok(!u.username && !u.password && !u.search && !u.hash, JSON.stringify(e));
-    assert.ok(e.path.split("/").length >= 2 && e.path.split("/").every((s) => /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(s)), e.path);
+    // Forge names may start with "." or "-" (GitLab, Forgejo rules in forges.js), but no segment walks the path.
+    assert.ok(e.path.split("/").length >= 2 && e.path.split("/").every((s) => /^[A-Za-z0-9_.-]+$/.test(s) && s !== "." && s !== ".."), e.path);
     assert.deepEqual([e.host, e.path], [host, path]);
     accepted++;
   }), { numRuns: 500 });
