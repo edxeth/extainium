@@ -169,6 +169,18 @@ test("a paused record is still checked, offers no update on the card, in the sec
   await assert.rejects(setPaused(K, "yes"), /pause updates of o\/r: not true or false/);
 });
 
+// Requirement: the popup's held-back line counts a paused update, not a paused record with nothing newer.
+test("the popup's held-back line counts a paused update only while there is one", T, async () => {
+  const { env } = githubProfile({ record: { paused: true } });
+  await checkRepo(K);
+  let summary = popupSummary(await trackedView());
+  assert.deepEqual([summary.headline, summary.heldLine], ["All up to date", "1 update held back"]);
+  env.extensions[0].version = "9"; // the browser runs the latest release (tag v9): the paused record is current
+  const view = await trackedView();
+  summary = popupSummary(view);
+  assert.deepEqual([view[0].state, summary.state, summary.heldLine], ["current", "current", ""]);
+});
+
 // Requirement: an explicit install of a held release still works.
 test("Install a specific release still installs the release a pause holds back", T, async () => {
   const { env } = githubProfile({ record: { paused: true } });

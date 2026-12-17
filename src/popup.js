@@ -137,11 +137,13 @@ async function renderNow() {
   clearTimeout(holdTimer);
   const holdEnd = nextHoldEnd(view);
   if (holdEnd !== null) holdTimer = setTimeout(render, Math.min(Math.max(holdEnd - Date.now() + 1000, 0), 2 ** 31 - 1));
-  const { state, updates: listed, attention, notApplied, headline: summary } = popupSummary(view);
+  const { state, updates: listed, attention, notApplied, headline: summary, heldLine } = popupSummary(view);
   currentUpdates = listed;
   document.body.dataset.state = state;
   // A live region: write only a changed headline, so a check with the same result is not read twice.
   if ($("summary").textContent !== summary) $("summary").textContent = summary;
+  $("held").textContent = heldLine;
+  $("held").hidden = !heldLine;
   $("emptyHint").hidden = state !== "empty";
   $("check").hidden = state === "empty";
   // Rows are rebuilt: focus goes back to the same control of the same row.

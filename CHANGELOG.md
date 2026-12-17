@@ -30,6 +30,8 @@ All notable changes to Extainium are listed here. Versions match the
   updates are listed under **Held back**. **Install a specific release**
   still installs any release. Backups keep both settings and the release
   notes; restoring onto a tracked store extension takes its pause too.
+  The toolbar popup says under its headline how many updates are held back
+  (such as "2 updates held back"), also when it reads "All up to date".
 - Added a check before every update: when the new version asks for more
   access than the installed one (new permissions, more sites, content scripts
   on more sites), Extainium does not hand it to the browser silently. The

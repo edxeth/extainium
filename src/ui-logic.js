@@ -131,12 +131,15 @@ export function listGroups(view) {
 // need a look in Extainium: an identity change, a server that offers no
 // build to this browser, or an update whose latest build waits for an access
 // review on its card), notApplied (handed off, not applied by the browser
-// yet: trackedView's "not-applied"), headline }.
+// yet: trackedView's "not-applied"), held (updates held back: trackedView's
+// "paused" and "waiting"; the headline does not count them), headline,
+// heldLine ("<n> updates held back", "" when none) }.
 export function popupSummary(view) {
   const reviewing = (v) => v.state === "update" && heldLatest(v);
   const updates = view.filter((v) => v.state === "update" && !reviewing(v));
   const attention = view.filter((v) => v.state === "identity-change" || v.state === "not-offered" || reviewing(v));
   const notApplied = view.filter((v) => v.state === "not-applied");
+  const held = view.filter((v) => v.state === "paused" || v.state === "waiting");
   const state = !view.length ? "empty" : updates.length ? "update" : attention.length ? "attention" : notApplied.length ? "not-applied" : "current";
   const headline = state === "empty"
     ? "No tracked extensions"
@@ -147,7 +150,8 @@ export function popupSummary(view) {
         : state === "not-applied"
           ? `${plural(notApplied.length, "update", "updates")} not applied yet`
           : "All up to date";
-  return { state, updates, attention, notApplied, headline };
+  const heldLine = held.length ? `${plural(held.length, "update", "updates")} held back` : "";
+  return { state, updates, attention, notApplied, held, headline, heldLine };
 }
 
 // The soonest end of a minimum-release-age wait in view (ms), or null: the

@@ -114,6 +114,20 @@ test("the popup summary lists updates not applied yet apart from updates", () =>
   assert.deepEqual([mixed.state, mixed.updates.map((x) => x.key), mixed.notApplied.map((x) => x.key)], ["update", ["c"], ["a"]]);
 });
 
+// Requirement: held-back updates (paused, waiting) get a muted line under the headline; the headline counts only offered updates.
+test("the popup summary names held-back updates in their own line, apart from the headline", () => {
+  const v = (key, state) => ({ key, state });
+  const allHeld = popupSummary([v("a", "paused"), v("b", "waiting"), v("c", "current")]);
+  assert.deepEqual([allHeld.state, allHeld.updates, allHeld.held.map((x) => x.key), allHeld.headline, allHeld.heldLine],
+    ["current", [], ["a", "b"], "All up to date", "2 updates held back"]);
+  const mixed = popupSummary([v("a", "update"), v("b", "waiting")]);
+  assert.deepEqual([mixed.state, mixed.updates.map((x) => x.key), mixed.headline, mixed.heldLine],
+    ["update", ["a"], "1 update available", "1 update held back"]);
+  assert.equal(popupSummary([v("a", "not-applied"), v("b", "paused")]).heldLine, "1 update held back");
+  assert.equal(popupSummary([v("a", "identity-change"), v("b", "paused")]).heldLine, "1 update held back");
+  assert.deepEqual([popupSummary([v("a", "update"), v("c", "current")]).heldLine, popupSummary([]).heldLine], ["", ""]);
+});
+
 // Requirement: the tab running the popup's Update all asks, in one click, once for every host the entries need.
 test("the popup asks once for every host its update actions need", () => {
   const entry = (key, needsOrigins) => ({ key, needsOrigins });
