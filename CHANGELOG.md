@@ -22,6 +22,17 @@ All notable changes to Extainium are listed here. Versions match the
   Extainium**. Adding something already tracked shows its card instead.
 - Added sections to the Extensions list (Updates, New, Needs attention, Up to
   date) with counts, and chips that show one section at a time.
+- Added adding from the page you are on: on a Chrome Web Store or Edge
+  Add-ons listing or a GitHub repository or releases page, the toolbar icon
+  shows **+** and the popup offers **Add this extension to Extainium** (or
+  **Add this repository**), which opens Extainium with the link filled in and
+  the preview running. This uses the `activeTab` permission, which shows no
+  warning and does not disable Extainium on update.
+- Added an optional page button (**Files & settings** > **Page button**): an
+  **Add to Extainium** button on Edge Add-ons listings and GitHub repository
+  pages. Turning it on asks for the optional `scripting` permission and
+  access to the two store sites; turning it off gives them back. Chrome Web
+  Store pages cannot show it, since Chromium lets no extension change them.
 
 ### Fixed
 

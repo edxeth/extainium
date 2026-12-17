@@ -87,6 +87,21 @@ stays dismissed across updates.
   not offer to this browser (too old a browser, Manifest V2, removed or
   flagged) is shown as not offered. Unmanaged installed extensions can be
   linked to a GitHub repo.
+- **Add from the page you are on:** on a Chrome Web Store or Edge Add-ons
+  listing, or a GitHub repository or releases page, the toolbar icon shows
+  **+** (on GitHub always; on the store sites once Extainium has access to
+  them, see the page button). Open the popup there and tap **Add this
+  extension to Extainium** (or **Add this repository…**): Extainium opens with
+  the page's link filled in and runs the preview; when the item needs access to
+  an update host, the preview asks for it (**Allow access**). Reading the
+  open tab's address on that tap uses the `activeTab` permission, which shows
+  no install warning.
+- **Page button (optional):** **Files & settings** > **Page button** adds an
+  **Add to Extainium** button to Edge Add-ons listings and GitHub repository
+  and release pages; it opens the same preview. Turning it on asks for the
+  optional `scripting` permission and access to the two store sites;
+  turning it off gives both back. Chromium lets no extension change Chrome
+  Web Store pages, so there the toolbar **+** and the popup are the way.
 - **Install from file:** install a local `.crx` or `.zip` and optionally track it
   with a repo afterwards.
 - **Backup:** **Files & settings** > **Export** saves the list and signing keys;
@@ -191,7 +206,9 @@ connects to the Chrome Web Store's update hosts (`clients2.google.com`,
 `clients2.googleusercontent.com`, without cookies), to Microsoft Edge
 Add-ons' update and download hosts (`edge.microsoft.com`,
 `msedgeextensions.sf.tlu.dl.delivery.mp.microsoft.com`) or to the extension's
-own update address. It sends no data anywhere else. The optional token is kept in
+own update address. The page handoff reads the address of the tab you are on
+(GitHub, and the store sites when the page button is on) only to show the
+**+** badge and fill in the Add field. It sends no data anywhere else. The optional token is kept in
 `chrome.storage.local` and sent only to `api.github.com`. The backup file
 contains the signing keys of your `.zip`-based extensions: keep it private.
 Without those keys a reinstall gets a new extension ID and loses its data.
