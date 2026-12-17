@@ -799,7 +799,7 @@ export const setPrereleases = operation(async (key, includePrereleases) => {
 // Each CRX handed to the browser gets an "install:<token>" entry:
 //   { token, repoKey|null, extensionId, version|null, installed: {tag, digest, version},
 //     crxHash, fromVersion|null, signedWith|null, downloadId|null, startedAt|null,
-//     downloadDone, promptAt|null, at, confirmedAt|null, fileGone, removeError|null,
+//     downloadDone, promptAt|null, promptSeq?, at, confirmedAt|null, fileGone, removeError|null,
 //     refusalCandidate? }
 // version: the manifest version while the entry is pending; null once it ended
 // without being confirmed (failed, detached, or resolved by another entry).
@@ -812,6 +812,10 @@ export const setPrereleases = operation(async (key, includePrereleases) => {
 // downloadDone: the hand-off download completed, so the browser shows its
 // "Add extension?" prompt; promptAt: when that was (the browser's completion
 // time; null before; entries of older versions lack it and count from at).
+// promptSeq: the order in which hand-offs saw their own downloads complete
+// (1, 2, ...): those completions are serialized by the operation lock, so it
+// orders prompts within one clock tick. A completion the sweep recovered
+// (its page went away) has none: its order among same-time prompts is unknown.
 // refusalCandidate: a desktop hand-off (installNeedsFlag) whose download
 // completed within INSTALL_REFUSED_MS of its start: true until judged
 // (judgeRefusal), then false.
@@ -938,10 +942,19 @@ function storeInstall(entry) {
 const promptTime = (e) => e.promptAt ?? e.at;
 
 // Unconfirmed entries in the order their prompts appeared, newest first:
-// entries whose download completed, by promptTime; then those still in flight, newest first;
-// hand-offs in the same clock tick by sequence (entries stored before it existed count as 0).
-const promptOrder = (a, b) => Number(b.downloadDone) - Number(a.downloadDone) || promptTime(b) - promptTime(a) || b.at - a.at
-  || (b.sequence ?? 0) - (a.sequence ?? 0);
+// entries whose download completed, by promptTime, then by promptSeq; then
+// those still in flight, newest first. Same-time prompts without promptSeq
+// have no known order (newestPrompts).
+const promptOrder = (a, b) => Number(b.downloadDone) - Number(a.downloadDone) || promptTime(b) - promptTime(a)
+  || (b.promptSeq ?? 0) - (a.promptSeq ?? 0) || b.at - a.at;
+
+// The prompted entries of applied (promptOrder) that may be the newest
+// prompt: applied[0], and every entry of its prompt time unless all of
+// those carry promptSeq (then their order is known).
+function newestPrompts(applied) {
+  const tied = applied.filter((e) => e.downloadDone && promptTime(e) === promptTime(applied[0]));
+  return tied.every((e) => e.promptSeq != null) ? [applied[0]] : tied;
+}
 
 // True while install entry e is in flight: its download may still complete.
 const inFlight = (e, now) => !e.downloadDone && (e.downloadId !== null || now - e.at < NO_DOWNLOAD_ID_MS);
@@ -980,8 +993,6 @@ async function handOff(crx, { repoKey: key, extensionId, manifest, installed, cl
   const fromVersion = exts.has(extensionId) ? exts.get(extensionId).version : null;
   const conflict = await withStateLock(async () => {
     const at = Date.now();
-    // A clock tick can hold several hand-offs: a stored sequence breaks ties of at.
-    const sequence = (await listInstalls()).reduce((max, e) => Math.max(max, e.sequence ?? 0), 0) + 1;
     if (claim) {
       const changed = await claimLocked(claim, extensionId, exts);
       if (changed) return changed;
@@ -990,7 +1001,7 @@ async function handOff(crx, { repoKey: key, extensionId, manifest, installed, cl
     await putInstall({
       token, repoKey: key, extensionId, version: manifest.version, installed, crxHash, fromVersion,
       signedWith: claim && claim.keyPkcs8 ? claim.key : null,
-      downloadId: null, downloadDone: false, promptAt: null, at, sequence, confirmedAt: null, fileGone: false, removeError: null,
+      downloadId: null, downloadDone: false, promptAt: null, at, confirmedAt: null, fileGone: false, removeError: null,
     });
     return null;
   });
@@ -1024,7 +1035,8 @@ async function handOff(crx, { repoKey: key, extensionId, manifest, installed, cl
     }
     const now = Date.now();
     // Its prompt is up now; earlier pending entries stay (any of them may still apply).
-    e = { ...e, downloadDone: true, promptAt: e.promptAt ?? now };
+    const promptSeq = e.promptAt === null ? (await listInstalls()).reduce((max, x) => Math.max(max, x.promptSeq ?? 0), 0) + 1 : e.promptSeq;
+    e = { ...e, downloadDone: true, promptAt: e.promptAt ?? now, ...(promptSeq != null ? { promptSeq } : {}) };
     if (needsFlag && !e.confirmedAt && e.version && e.startedAt && e.promptAt - e.startedAt < INSTALL_REFUSED_MS) e.refusalCandidate = true;
     // management.onInstalled may have come first.
     if (e.confirmedAt) e = await deleteCopy(e, { quiet: true });
@@ -1138,7 +1150,8 @@ function appliedBuild(applied, version) {
 // banner), and resolves them: one is confirmed when they name one build, the
 // others end. When several were prompted, the newest stays pending: its
 // prompt may still be unanswered while the event came from an earlier
-// accepted one, so only its own later evidence resolves it. Several in
+// accepted one, so only its own later evidence resolves it; so do all
+// prompts of that time when their order is unknown (newestPrompts). Several in
 // flight and none prompted (possible only after pages went away) stay
 // pending too: their prompts are yet to come. Every entry of the extension
 // that stays pending gets fromVersion info.version (a later change from it is
@@ -1149,7 +1162,8 @@ async function settleInstalled(info, ofVersion, applied, now, retry) {
   let resolved = [];
   if (applied.length) {
     const installed = appliedBuild(applied, info.version);
-    resolved = !applied[0].downloadDone ? (applied.length === 1 ? applied : []) : applied.length > 1 ? applied.slice(1) : applied;
+    const keep = applied.length > 1 ? newestPrompts(applied) : [];
+    resolved = !applied[0].downloadDone ? (applied.length === 1 ? applied : []) : applied.filter((e) => !keep.includes(e));
     await chrome.storage.local.remove("installBlocked");
     await chrome.storage.local.set({ installWorkedAt: now });
     for (const key of new Set(applied.map((e) => e.repoKey).filter(Boolean))) {

@@ -664,3 +664,29 @@ test("after its own update event a pending 1.03 build is not taken as applied by
   assert.ok(env.store["install:new"]?.version, "still pending: the browser's 1.3 is no new version");
   assert.equal(env.store["repo:o/r"].installed.digest, null, "no build is guessed");
 });
+
+// A hand-off whose page went away completes unobserved (the sweep reads its end): when its
+// prompt time ties with another's, which prompt came last is unknown, so both stay pending.
+test("prompts with the same time and no observed order both stay pending after an install event", async () => {
+  const key = await crxKey();
+  const env = fakeChrome({ extensions: [{ id: key.id, version: "1.3", name: "Example", enabled: true, installType: "normal" }] });
+  env.store.schema = 2;
+  env.store["repo:o/r"] = { ...newRecord("o", "r"), extensionId: key.id };
+  const entry = (token, at, extra = {}) => ({
+    token, repoKey: "o/r", extensionId: key.id, version: "1.3", installed: { tag: token, digest: `sha256:${token}`, version: "1.3" }, crxHash: token,
+    fromVersion: "1.2", signedWith: null, downloadId: null, downloadDone: true, promptAt: 200, at, confirmedAt: null, fileGone: true, removeError: null, ...extra,
+  });
+  for (const [label, a, b] of [
+    ["both recovered by the sweep", entry("old", 100), entry("new", 150)],
+    ["one observed live, one recovered", entry("old", 100), entry("new", 150, { promptSeq: 1 })],
+    ["legacy start-order sequence", entry("old", 100, { sequence: 1 }), entry("new", 150, { sequence: 2 })],
+  ]) {
+    env.store["install:old"] = a;
+    env.store["install:new"] = b;
+    await manager.handleExtensionInstalled({ id: key.id, version: "1.3" });
+    assert.ok(env.store["install:old"]?.version && env.store["install:new"]?.version, `${label}: both may still apply`);
+    assert.equal(env.store["repo:o/r"].installed.digest, null, `${label}: no build is guessed`);
+    delete env.store["install:old"];
+    delete env.store["install:new"];
+  }
+});
