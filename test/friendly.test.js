@@ -100,7 +100,7 @@ test("each kind of source error gets its own plain text with the next step", () 
 // The shareable list's errors, as src/lib/sharelist.js throws them for real
 // input, each get their own text; an invalid line is never read as its words.
 test("each kind of list import error gets its own plain text", async () => {
-  const { parseShareList } = await import("../src/lib/sharelist.js");
+  const { checkListFileSize, parseShareList } = await import("../src/lib/sharelist.js");
   const thrown = (text) => {
     try {
       parseShareList(text);
@@ -117,6 +117,9 @@ test("each kind of list import error gets its own plain text", async () => {
     [thrown("# nothing"), "There is nothing to import. Put one link, owner/repo or extension ID on each line."],
     [thrown(Array.from({ length: 501 }, (_, i) => `o/r${i}`).join("\n")), "The list is too long: import at most 500 entries at a time."],
     [thrown("{ nope"), "This is not an Extainium list. Choose a file made with Export list, or paste one link per line."],
+    [thrown("o/r\n" + " ".repeat(3 * 1024 * 1024)), "This is too large for a list. Split it into smaller lists."],
+    [(() => { try { checkListFileSize(1e9); } catch (e) { return e.message; } })(), "This is too large for a list. Split it into smaller lists."],
+    [parseShareList("o/" + "r".repeat(3000))[0].error, "This line is too long for a link, owner/repo or extension ID."],
     ["save list l.json: Invalid filename", "The list was not saved: the browser did not start the download. Tap Export list to try again."],
   ];
   for (const [message, text] of cases) assert.equal(friendly(new Error(message)).text, text, message);

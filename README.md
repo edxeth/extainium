@@ -156,7 +156,9 @@ stays dismissed across updates.
   tracked, listed twice or not valid before **Add** adds the new ones, as the
   Add field does; each entry then says whether it was added and why not.
   An extension that Extainium packs from a `.zip` gets a new extension ID
-  in another browser, since its key is not in the list.
+  in another browser, since its key is not in the list. A tracked extension
+  whose update address holds a password, the GitHub token or a key is left
+  out of the list, and Export list names it.
 - **Theme:** System, Light or Dark under **Files & settings**.
 - **GitHub token (optional):** raises GitHub's limit from 60 to 5000 API requests
   per hour. A fine-grained token with no permissions is enough for public repos.

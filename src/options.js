@@ -15,8 +15,8 @@ import { setTheme, startTheme } from "./theme.js";
 import { pageListing } from "./lib/pages.js";
 import { PAGE_BUTTON_PERMISSIONS, pageButtonGranted } from "./page-button.js";
 import { addListEntry, previewList, saveList } from "./lib/manager.js";
-import { entryLabel, entrySourceLabel } from "./lib/sharelist.js";
-import { listImportCounts, listImportOrigins } from "./ui-logic.js";
+import { checkListFileSize, entryLabel, entrySourceLabel } from "./lib/sharelist.js";
+import { listImportCounts, listImportOrigins, listImportSession } from "./ui-logic.js";
 import { dismissAccessReview } from "./lib/manager.js";
 import { accessReviewOf, accessReviewText } from "./ui-logic.js";
 
@@ -1472,20 +1472,22 @@ async function showImportResult({ count, errors, conflicts, warnings }) {
 // Chip words and .state classes of a list entry: previewList's status, then the add's.
 const LIST_STATE = {
   add: ["New", "update"], tracked: ["Tracked", ""], duplicate: ["Listed twice", ""], invalid: ["Not valid", "failed"],
-  adding: ["Adding…", ""], added: ["Added", "current"], skipped: ["Skipped", ""], failed: ["Not added", "failed"],
+  queued: ["Waiting", ""], adding: ["Adding…", ""], added: ["Added", "current"], skipped: ["Skipped", ""], failed: ["Not added", "failed"],
 };
-// The list shown under Share list: { items (previewList), state: [{ status, error, needs }] by
-// item index once its add ran, started, done }, or null. It stays until Cancel/Close or the next list.
-let listImport = null;
+// The list shown under Share list (ui-logic listImportSession: the newest check wins, and one
+// queue runs the batch and the retries). It stays until Cancel/Close or the next list.
+const listSession = listImportSession({ onChange: () => renderListPreview() });
 
 function renderListPreview() {
   const box = $("listPreview");
-  box.hidden = !listImport;
-  if (!listImport) {
+  const run = listSession.run;
+  box.hidden = !run;
+  if (!run) {
     box.replaceChildren();
     return;
   }
-  const { items, state, started, done } = listImport;
+  const { items, state, started } = run;
+  const busy = run.busy();
   const counts = listImportCounts(items);
   const others = [
     counts.tracked && `${counts.tracked} tracked already`,
@@ -1493,12 +1495,12 @@ function renderListPreview() {
     counts.invalid && `${counts.invalid} not valid`,
   ].filter(Boolean);
   const added = state.filter((s) => s && s.status === "added").length;
-  const title = done ? `Added ${added} of ${counts.add}` : `${counts.add} to add`;
+  const title = !started ? `${counts.add} to add` : busy ? `Adding: ${added} of ${counts.add} added` : `Added ${added} of ${counts.add}`;
   const hosts = started ? [] : listImportOrigins(items);
   const row = (item, i) => {
     const s = state[i] || { status: item.status };
     const [word, cls] = LIST_STATE[s.status];
-    const error = s.error || (item.status === "invalid" ? friendly(item.error) : null);
+    const error = s.error ? friendly(s.error) : item.status === "invalid" ? friendly(item.error) : null;
     const meta = [item.where.replace(/^./, (c) => c.toUpperCase()), item.entry && entrySourceLabel(item.entry), item.trackedAs && item.trackedAs !== item.key ? `tracked as ${item.trackedAs}` : null];
     return h("li", {},
       h("div", { className: "key-name" },
@@ -1506,7 +1508,7 @@ function renderListPreview() {
         h("span", { className: "meta" }, meta.filter(Boolean).join(" · "))),
       h("span", { className: `state ${cls}` }, word),
       error ? h("p", { className: "error" }, error.text, h("span", { className: "detail" }, error.detail)) : null,
-      s.needs && s.needs.length
+      s.status === "failed" && s.needs.length
         ? h("button", {
             className: "btn",
             // The permission prompt needs this click: ask before anything awaits.
@@ -1526,77 +1528,71 @@ function renderListPreview() {
             onclick: (e) => addListEntries(e.currentTarget, items.flatMap((x, i) => (x.status === "add" ? [i] : [])), requestOrigins(hosts, false)),
           }, `Add ${counts.add}`)
         : null,
-      h("button", { className: "btn", onclick: () => { listImport = null; renderListPreview(); say("listStatus", ""); } }, done || !counts.add ? "Close" : "Cancel")),
+      h("button", { className: "btn", onclick: () => { listSession.close(); say("listStatus", ""); } }, busy || (!started && counts.add) ? "Cancel" : "Close")),
   ].filter(Boolean));
 }
 
-// Adds items[indexes] one at a time through the add path; asked: the promise of the
-// permission request made in the click. Each result shows on its row; Cancel stops
-// after the entry being added.
+// Queues items[indexes] of the shown run behind its earlier adds; asked: the promise of the
+// permission request made in the click. Each result shows on its row; Cancel/Close starts no
+// further add (an add waiting for the lock then adds nothing).
 function addListEntries(button, indexes, asked) {
-  const run = listImport;
-  run.started = true;
+  const run = listSession.run;
+  if (!run) return;
   act(button, async (wait) => {
-    await asked; // declined: an entry that needs a host fails, naming it, with Allow access and add
-    let added = 0;
-    for (const i of indexes) {
-      if (listImport !== run) break;
-      run.state[i] = { status: "adding" };
-      renderListPreview();
-      try {
-        await whenQueued(wait, () => addListEntry(run.items[i].entry));
-        run.state[i] = { status: "added" };
-        added++;
-      } catch (err) {
-        // Tracked since the preview (another tab, an earlier entry of the same extension): skipped.
-        run.state[i] = /is already tracked/.test(err.message)
-          ? { status: "skipped", error: friendly(err) }
-          : { status: "failed", error: friendly(err), needs: err.neededOrigins || [] };
-      }
-      renderListPreview();
-    }
-    if (listImport !== run) return null;
-    run.done = true;
-    renderListPreview();
-    return added === indexes.length ? `Added ${plural(added, "entry", "entries")}.`
-      : `Added ${added} of ${indexes.length}. Each entry that was not added says why.`;
+    // declined: an entry that needs a host fails, naming it, with Allow access and add
+    const res = await run.enqueue(indexes, (entry, wanted) => whenQueued(wait, () => addListEntry(entry, wanted)), asked);
+    if (res.closed || !res.of) return null;
+    return res.added === res.of ? `Added ${plural(res.added, "entry", "entries")}.`
+      : `Added ${res.added} of ${res.of}. Each entry that was not added says why.`;
   }, "listStatus");
 }
 
-// Looks list text (or the promise of a file's text) up, writing nothing, and shows what adding it would do.
-function checkList(button, text) {
-  act(button, async () => {
-    listImport = null;
-    renderListPreview();
-    const items = await previewList(await text);
-    listImport = { items, state: [], started: false, done: false };
-    renderListPreview();
-    const add = listImportCounts(items).add;
+// Looks a list up (load(): the promise of its text), writing nothing, and shows what adding it
+// would do; a newer check or Close drops this one's result.
+function checkList(button, load) {
+  act(button, async (wait) => {
+    const run = await listSession.check(async () => {
+      const text = await load();
+      return whenQueued(wait, () => previewList(text));
+    });
+    if (!run) return null;
+    const add = listImportCounts(run.items).add;
     if (add) announce(`${add} to add. Check the entries, then tap Add ${add}.`);
     return add ? null : "Nothing to add: each entry is tracked already, listed twice or not valid.";
   }, "listStatus");
 }
 
+// Why Export list left a record out (lib makeShareList's omitted reasons), and the words for
+// the records left out, by key only: the secret itself is never shown.
+const OMIT_WHY = {
+  secret: "its update address or name holds the GitHub token or a signing key",
+  credentials: "its update address holds a user name or password",
+  invalid: "a list could not bring it back",
+};
+const omittedText = (omitted) => `Left out: ${omitted.map((o) => `${o.key} (${OMIT_WHY[o.reason]})`).join("; ")}.`;
+
 $("exportList").addEventListener("click", (e) =>
   act(e.currentTarget, async () => {
     const day = new Date().toISOString().slice(0, 10);
-    const { saved, error } = await saveList(`extainium-list-${day}.json`);
+    const { saved, error, omitted } = await saveList(`extainium-list-${day}.json`);
     if (!saved) {
       say("listStatus", "The list was not saved. Tap Export list to try again.", true, error);
       return;
     }
-    return "List saved to Downloads. It has no signing keys.";
+    return ["List saved to Downloads. It has no signing keys.", omitted.length ? omittedText(omitted) : ""].filter(Boolean).join(" ");
   }, "listStatus")
 );
 $("importList").addEventListener("click", () => $("importListInput").click());
 $("importListInput").addEventListener("change", (e) => {
   const file = e.target.files[0];
   e.target.value = "";
-  if (file) checkList(null, file.text());
+  // A file over the size limit is refused before it is read.
+  if (file) checkList(null, () => (checkListFileSize(file.size), file.text()));
 });
 $("listForm").addEventListener("submit", (e) => {
   e.preventDefault();
-  checkList(e.submitter, $("listText").value);
+  const text = $("listText").value;
+  checkList(e.submitter, async () => text);
 });
 
 // Re-render on background changes, but not while the user types in the list.

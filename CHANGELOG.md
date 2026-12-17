@@ -14,7 +14,9 @@ All notable changes to Extainium are listed here. Versions match the
   one GitHub or store link, `owner/repo` or extension ID per line. Extainium
   first shows which entries are new, already tracked, listed twice or not
   valid, adds the new ones as Add does (asking once for the sites they need),
-  and says per entry what happened. The full backup is unchanged.
+  and says per entry what happened. An extension whose update address holds
+  a password, the GitHub token or a key is left out of the list and named.
+  The full backup is unchanged.
 - Added release notes to GitHub cards: when a release is offered, **What's
   new in <tag>** opens its notes (plain text, links clickable) before you
   update. Long notes are cut; the notes link on the card has the full text.

@@ -346,3 +346,91 @@ function heldLatest(v) {
 
 // review's new access in one sentence: "Wants new access: <phrase>; <phrase>."
 export const accessReviewText = (review) => `Wants new access: ${describeAccess(review).join("; ")}.`;
+
+// The Share list import on the options page, without the DOM: which check's
+// result is shown, and one queue for all its adds. onChange() after each change.
+// - check(load): load() is the promise of previewList's items; a newer check
+//   or close() makes it stale: it then resolves to null (its error is dropped
+//   too) and the newer run stays. Otherwise the new run replaces (closes) the old.
+// - run.enqueue(indexes, add, ready): adds items[indexes] one at a time after
+//   every earlier add of the run (the batch and each retry) and after ready
+//   (the permission request made in the click). add(entry, wanted) is the
+//   add operation; wanted() is false once the run is closed, which the
+//   operation asks when it holds the lock. A closed run starts no further add.
+//   An entry already queued, adding or added is not queued again. Resolves
+//   to { added, of, closed }.
+// Entry states (run.state[i], null until queued): queued, adding, added,
+// skipped (it was tracked meanwhile: "is already tracked"), failed with
+// needs (the hosts it still lacks, from the error's neededOrigins); error: the Error.
+export function listImportSession({ onChange = () => {} } = {}) {
+  let generation = 0;
+  let run = null;
+  const stop = () => {
+    if (run) run.closed = true;
+    run = null;
+  };
+  const newRun = (items) => {
+    const r = { items, state: items.map(() => null), started: false, closed: false, queued: 0, tail: Promise.resolve() };
+    r.busy = () => r.queued > 0;
+    r.enqueue = (indexes, add, ready = Promise.resolve()) => {
+      r.started = true;
+      const todo = indexes.filter((i) => !r.state[i] || !["queued", "adding", "added"].includes(r.state[i].status));
+      if (!todo.length) return Promise.resolve({ added: 0, of: 0, closed: r.closed });
+      for (const i of todo) r.state[i] = { status: "queued" };
+      r.queued += todo.length;
+      onChange();
+      const job = r.tail.then(async () => {
+        await Promise.resolve(ready).catch(() => false);
+        let added = 0;
+        for (const i of todo) {
+          if (r.closed) {
+            r.queued--;
+            continue;
+          }
+          r.state[i] = { status: "adding" };
+          onChange();
+          try {
+            const key = await add(r.items[i].entry, () => !r.closed);
+            r.state[i] = key === null ? null : { status: "added" };
+            if (key !== null) added++;
+          } catch (error) {
+            const tracked = /is already tracked/.test(error.message);
+            r.state[i] = { status: tracked ? "skipped" : "failed", error, needs: tracked ? [] : error.neededOrigins || [] };
+          }
+          r.queued--;
+          onChange();
+        }
+        return { added, of: todo.length, closed: r.closed };
+      });
+      r.tail = job.catch(() => {});
+      return job;
+    };
+    return r;
+  };
+  return {
+    get run() {
+      return run;
+    },
+    async check(load) {
+      const g = ++generation;
+      stop();
+      onChange();
+      let items;
+      try {
+        items = await load();
+      } catch (e) {
+        if (g !== generation) return null;
+        throw e;
+      }
+      if (g !== generation) return null;
+      run = newRun(items);
+      onChange();
+      return run;
+    },
+    close() {
+      generation++;
+      stop();
+      onChange();
+    },
+  };
+}
