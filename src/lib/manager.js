@@ -572,7 +572,9 @@ async function addSourceRecordNow(record, what) {
 
 // input: owner/repo, a GitHub URL, a CWS link or an extension ID (parseSourceInput).
 // A CWS item needs the CWS_ORIGINS host permissions (the first check fails without them).
-export const addRepo = operation(async (input) => {
+// assetChoice: optional { name, tag } for a GitHub repo, selected in the preview;
+// it sets the template and links the extension in the same operation.
+export const addRepo = operation(async (input, assetChoice = null) => {
   const parsed = parseSourceInput(input);
   if (parsed.source === "updateUrl") {
     const ext = (await installedExtensions()).get(parsed.id);
@@ -589,8 +591,99 @@ export const addRepo = operation(async (input) => {
     await putRepo(newRecord(owner, repo));
   });
   await checkNewRepo(key);
+  if (assetChoice) {
+    if (typeof assetChoice.name !== "string" || typeof assetChoice.tag !== "string") {
+      throw new Error(`add repo: invalid asset choice for ${key}`);
+    }
+    await setTemplateNow(key, deriveTemplate(assetChoice.name, assetChoice.tag));
+  }
   return key;
 });
+
+// Newest stable release with a package asset, else the newest stable release
+// with any asset, else null (the preview's default).
+function previewReleaseOf(releases) {
+  const stable = releases
+    .filter((r) => !r.prerelease)
+    .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
+  return stable.find((r) => r.assets.some((a) => isPackageAsset(a.name)))
+    || stable.find((r) => r.assets.length)
+    || null;
+}
+
+// Looks up what addRepo would track without writing any state: { kind:
+// "existing", key } when the repo or extension ID is already tracked; {
+// kind: "source", key, source, id, sourceLabel, installed: { name, version,
+// icon } | null, latest: { version, size } | null, unavailable: { malware } |
+// null, state } for CWS/update-URL inputs; or { kind: "github", key, owner,
+// repo, release: { tag, publishedAt, htmlUrl, prerelease, assets: [{ name,
+// size, package }] } | null } for GitHub repos.
+export async function previewAdd(input) {
+  await ready();
+  const parsed = parseSourceInput(input);
+  const records = await listRepos();
+  const existingFor = (key, id = null) => records.find((r) => repoKey(r) === key || (id && r.extensionId === id)) || null;
+  if (parsed.source !== "github") {
+    const key = parsed.source === "cws" ? `cws:${parsed.id}` : `url:${parsed.id}`;
+    const found = existingFor(key, parsed.id);
+    if (found) return { kind: "existing", key: repoKey(found) };
+    const ext = (await installedExtensions()).get(parsed.id) || null;
+    const what = `preview ${key}`;
+    let latest = null;
+    let unavailable = null;
+    try {
+      if (parsed.source === "cws") {
+        const missing = await missingOriginsOf([CWS_ORIGINS[0]]);
+        if (missing.length) throw new Error(`no host permission for ${missing.join(", ")}`);
+        const [batch] = cwsCheckBatches([parsed.id], await browserVersion());
+        const apps = parseUpdateManifest(await (await fetchFrom(batch.url, CHECK_FETCH)).text()).apps;
+        const app = apps.find((a) => a.appid === parsed.id);
+        if (!app) throw new Error("the update server's answer has no entry for this extension");
+        const result = readUpdatecheck(app, { needHashAndSize: true });
+        if (result.kind === "update") latest = result.latest;
+        else if (ext) latest = { version: ext.version, codebase: null, size: null, hash: null };
+        else unavailable = { malware: result.malware };
+      } else {
+        const missing = await missingOriginsOf([originOf(parsed.updateUrl)]);
+        if (missing.length) throw new Error(`no host permission for ${missing.join(", ")}`);
+        const version = ext ? ext.version : null;
+        const res = await fetchFrom(updateUrlCheckUrl(parsed.updateUrl, parsed.id, version || "0.0.0.0"), CHECK_FETCH);
+        const { apps } = parseUpdateManifest(await res.text());
+        const app = apps.find((a) => a.appid === parsed.id);
+        if (!app) throw new Error(`${new URL(parsed.updateUrl).host} lists no update for this extension`);
+        const result = readUpdatecheck(edgeUpdatecheck(app, parsed.updateUrl), { needHashAndSize: false });
+        if (result.kind === "update") latest = result.latest;
+        else if (version) latest = { version, codebase: null, size: null, hash: null };
+        else unavailable = { malware: result.malware };
+      }
+    } catch (e) {
+      throw new Error(`${what}: ${e.message}`);
+    }
+    const sourceLabel = parsed.source === "cws" ? SOURCE_LABELS.cws
+      : parsed.updateUrl === EDGE_UPDATE_URL ? "Microsoft Edge Add-ons" : new URL(parsed.updateUrl).host;
+    return {
+      kind: "source", key, source: parsed.source, id: parsed.id, sourceLabel,
+      installed: ext ? { name: ext.name, version: ext.version, icon: bestIcon(ext) } : null,
+      latest: latest ? { version: latest.version, size: latest.size ?? null } : null,
+      unavailable: unavailable ? { malware: !!unavailable.malware } : null,
+      state: sourceState({ latest, unavailable }, ext),
+    };
+  }
+  const { owner, repo } = parsed;
+  const key = repoKey({ owner, repo });
+  const found = existingFor(key);
+  if (found) return { kind: "existing", key: repoKey(found) };
+  const { githubToken } = await getSettings();
+  const res = await fetchReleases(owner, repo, { token: githubToken, enough: (releases) => previewReleaseOf(releases) !== null });
+  const release = previewReleaseOf(res.releases);
+  return {
+    kind: "github", key, owner, repo,
+    release: release && {
+      tag: release.tag, publishedAt: release.publishedAt, htmlUrl: release.htmlUrl, prerelease: release.prerelease,
+      assets: release.assets.map((a) => ({ name: a.name, size: a.size, package: isPackageAsset(a.name) })),
+    },
+  };
+}
 
 // First check of a record just created; when it fails, the record is removed
 // again, and undo() runs in the same locked step.

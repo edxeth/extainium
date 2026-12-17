@@ -2,7 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { storeListing, storeOptionsUrl, syncStoreButton, STORE_ORIGINS } from "../src/web-store.js";
+import {
+  githubListing, pageListing, pageOptionsUrl, storeListing, syncStoreButton, GITHUB_ORIGIN, PAGE_SCRIPT_MATCHES,
+} from "../src/web-store.js";
 
 const id = "bdiifdefkgmcblbcghdlonllpjhhjgof";
 test("store handoff accepts listings and strips page-controlled parameters", () => {
@@ -12,12 +14,30 @@ test("store handoff accepts listings and strips page-controlled parameters", () 
   }
 });
 
+test("GitHub repository pages are detected and canonicalised", () => {
+  assert.equal(githubListing("https://github.com/gorhill/uBlock/"), "https://github.com/gorhill/uBlock");
+  assert.equal(githubListing("https://github.com/gorhill/uBlock/releases/tag/1.77.0?x=1"), "https://github.com/gorhill/uBlock");
+  assert.equal(githubListing("https://github.com/gorhill/uBlock.git"), "https://github.com/gorhill/uBlock");
+  for (const input of [
+    null, "https://github.com/gorhill", "https://github.com/settings/profile", "https://github.com/gorhill/uBlock/issues",
+    "https://github.com.evil.test/o/r", "https://gitlab.com/o/r", "javascript:alert(1)",
+  ]) {
+    assert.equal(githubListing(input), null, String(input));
+  }
+  const store = `https://chromewebstore.google.com/detail/${id}`;
+  assert.equal(pageListing(store), store);
+  assert.equal(pageListing("https://github.com/o/r/releases"), "https://github.com/o/r");
+  assert.equal(pageListing("https://evil.test"), null);
+});
+
 test("opens an extension-owned form URL and rejects arbitrary input", () => {
   globalThis.chrome = { runtime: { getURL: (path) => `chrome-extension://test/${path}` } };
-  const target = new URL(storeOptionsUrl(`https://chromewebstore.google.com/detail/${id}`));
+  const target = new URL(pageOptionsUrl(`https://chromewebstore.google.com/detail/${id}`));
   assert.equal(target.pathname, "/options.html");
-  assert.equal(target.searchParams.get("store"), `https://chromewebstore.google.com/detail/${id}`);
-  assert.throws(() => storeOptionsUrl("https://evil.test"));
+  assert.equal(target.searchParams.get("add"), `https://chromewebstore.google.com/detail/${id}`);
+  const manual = new URL(pageOptionsUrl(`https://github.com/o/r`, { auto: false }));
+  assert.equal(manual.searchParams.get("store"), "https://github.com/o/r");
+  assert.throws(() => pageOptionsUrl("https://evil.test"));
 });
 
 test("optional script registration follows permission and survives repeated sync", async () => {
@@ -36,14 +56,15 @@ test("optional script registration follows permission and survives repeated sync
   allowed = true;
   await syncStoreButton();
   await syncStoreButton();
-  assert.deepEqual(scripts[0].matches, STORE_ORIGINS);
+  assert.deepEqual(scripts[0].matches, PAGE_SCRIPT_MATCHES);
+  assert.equal(scripts[0].matches.includes(GITHUB_ORIGIN), true);
   assert.deepEqual(scripts[0].js, ["web-store-content.js"]);
   allowed = false;
   await syncStoreButton();
   assert.equal(scripts.length, 0);
 });
 
-test("page button follows store navigation and hands off without a page-controlled URL", async () => {
+test("page button follows store and GitHub navigation and hands off without a page-controlled URL", async () => {
   let refresh;
   let click;
   let message;
@@ -71,6 +92,18 @@ test("page button follows store navigation and hands off without a page-controll
   refresh();
   assert.equal(button.isConnected, true);
   assert.equal(button.textContent, "Add to Extainium");
+  location.href = "https://github.com/gorhill/uBlock/releases";
+  refresh();
+  assert.equal(button.isConnected, true);
+  assert.equal(button.textContent, "Add to Extainium");
+  await click();
+  assert.equal(message.type, "open-store-listing");
+  location.href = "https://github.com/gorhill/uBlock/issues";
+  refresh();
+  assert.equal(button.isConnected, false);
+  location.href = "https://github.com/settings/profile";
+  refresh();
+  assert.equal(button.isConnected, false);
 });
 
 test("Edge listings hand off their Edge ID, never a Chrome store ID", () => {

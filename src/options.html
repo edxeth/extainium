@@ -56,7 +56,9 @@
         </div>
         <p id="addStatus" class="inline-status"></p>
       </form>
+      <section id="addPreview" class="preview" aria-label="Add preview" hidden></section>
       <p id="checkInfo" class="meta"></p>
+      <div id="listFilters" class="filters" role="group" aria-label="Filter tracked extensions" hidden></div>
 
       <section aria-labelledby="listHeading">
         <h2 id="listHeading" class="visually-hidden">Tracked extensions</h2>
@@ -129,9 +131,9 @@
       </section>
 
       <section class="group" aria-labelledby="storeHeading">
-        <h2 id="storeHeading">Extension store button</h2>
-        <p>Add an “Add to Extainium” button to extension listings. Refresh open store pages after enabling it.</p>
-        <button id="storeButton" class="btn">Enable store button</button>
+        <h2 id="storeHeading">Add to Extainium button</h2>
+        <p>Add an “Add to Extainium” button to extension listings and GitHub repositories. Refresh open pages after enabling it.</p>
+        <button id="storeButton" class="btn">Enable add button</button>
         <p id="storeStatus" class="inline-status" role="status"></p>
       </section>
 

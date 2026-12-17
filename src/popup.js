@@ -1,7 +1,7 @@
-import { storeListing, storeOptionsUrl } from "./web-store.js";
+import { githubListing, pageListing, pageOptionsUrl } from "./web-store.js";
 import { installRelease, trackedView } from "./lib/manager.js";
 import { friendly } from "./friendly.js";
-import { askOrigins, checkLine, plural, popupSummary, popupUpdateOrigins } from "./ui-logic.js";
+import { addOrigins, askOrigins, checkLine, plural, popupSummary, popupUpdateOrigins } from "./ui-logic.js";
 import { startTheme } from "./theme.js";
 
 const $ = (id) => document.getElementById(id);
@@ -203,12 +203,17 @@ render();
 // activeTab grants access only when the user opens this popup.
 chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
   if (tab?.id !== undefined) chrome.runtime.sendMessage({ type: "refresh-store-badge", tabId: tab.id }).catch(() => {});
-  const listing = storeListing(tab?.url);
+  const listing = pageListing(tab?.url);
   if (!listing) return;
-  $("addCurrentStore").hidden = false;
-  $("addCurrentStore").addEventListener("click", async () => {
+  const button = $("addCurrentStore");
+  button.textContent = githubListing(tab?.url) ? "Add this repository to Extainium" : "Add this extension to Extainium";
+  button.hidden = false;
+  button.addEventListener("click", async () => {
     try {
-      await chrome.tabs.create({ url: storeOptionsUrl(listing) });
+      // The permission prompt needs this click; declined, the form is only filled in.
+      const asked = askOrigins((req) => chrome.permissions.request(req), addOrigins(listing), { required: false });
+      const granted = await asked;
+      await chrome.tabs.create({ url: pageOptionsUrl(listing, { auto: granted }) });
       window.close();
     } catch (e) { showErrors([e.message]); }
   });

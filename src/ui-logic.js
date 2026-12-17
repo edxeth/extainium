@@ -64,6 +64,31 @@ export function checkLine(lastCheck, view, when) {
   return `Last checked ${when(lastCheck.at)}${errors ? ` · ${plural(errors, "error", "errors")}` : ""}`;
 }
 
+export const LIST_GROUPS = [
+  ["updates", "Updates"],
+  ["new", "New"],
+  ["attention", "Needs attention"],
+  ["current", "Up to date"],
+];
+
+// The Extensions list section of a trackedView entry: action-needed sections
+// first (updates, new/setup, attention), then up to date. Errors count as
+// attention unless the entry is already in updates or needs setup.
+export function listGroupOf(v) {
+  if (v.state === "update" || v.state === "not-applied") return "updates";
+  if (["no-asset", "ambiguous", "not-installed", "identity-change"].includes(v.state)) return "new";
+  const failed = !!(v.record && v.record.error && !isConversionError(v.record.error));
+  if (failed || v.state === "not-offered" || v.state === "unknown") return "attention";
+  return "current";
+}
+
+// The non-empty list sections for view in display order: [{ id, label, items }].
+export function listGroups(view) {
+  return LIST_GROUPS
+    .map(([id, label]) => ({ id, label, items: view.filter((v) => listGroupOf(v) === id) }))
+    .filter((g) => g.items.length);
+}
+
 // The popup's headline for trackedView's view: { state: "empty" | "update" |
 // "attention" | "not-applied" | "current", updates, attention (entries that
 // need a look in Extainium: an identity change, or a server that offers no

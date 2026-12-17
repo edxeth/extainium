@@ -17,6 +17,9 @@ const CASES = [
   [`check cws:${ID}: cannot reach clients2.google.com (Failed to fetch)`, "Cannot reach the Chrome Web Store. Check the connection, then try again."],
   [`check url:${ID}: cannot reach example.org (Failed to fetch)`, "Cannot reach example.org. Check the connection, then try again."],
   [`check url:${ID}: HTTP 503 from example.org`, "example.org did not answer (HTTP 503). Try again later."],
+  [`preview cws:${ID}: HTTP 503 from clients2.google.com`, "The Chrome Web Store did not answer (HTTP 503). Try again later."],
+  [`preview url:${ID}: no host permission for https://cdn.jsdelivr.net/*`,
+    "Extainium needs access to cdn.jsdelivr.net, so nothing was checked or installed. Try again and choose Allow when the browser asks."],
   [`install cws:${ID}: check cws:${ID}: HTTP 500 from clients2.google.com`, "The Chrome Web Store did not answer (HTTP 500). Try again later."],
   [`download url:${ID} 1.0: HTTP 404 from example.org`, "The download from example.org failed (HTTP 404). Tap Update to retry."],
   // redirects (net.js redirectFailure, fetchFrom)

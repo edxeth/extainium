@@ -1,7 +1,7 @@
-import { STORE_ORIGINS, storeListing, storeButtonEnabled, syncStoreButton } from "./web-store.js";
+import { STORE_ORIGINS, pageListing, storeButtonEnabled, syncStoreButton } from "./web-store.js";
 import {
   addRepo, checkAll, checkRepo, chooseAsset, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
-  handOffState, importBackup, installFile, installRelease, installedOverview, linkInstalledToGithub, refreshBadge,
+  handOffState, importBackup, installFile, installRelease, installedOverview, linkInstalledToGithub, previewAdd, refreshBadge,
   removeRepo, saveBackup, setGithubToken, setPrereleases, setTemplate, trackInstalled, trackInstalledFile, trackedView,
   whenQueued,
 } from "./lib/manager.js";
@@ -9,7 +9,7 @@ import { getRepo, getSettings } from "./lib/store.js";
 import { isPackageAsset, matchAssets } from "./lib/releases.js";
 import { friendly } from "./friendly.js";
 import {
-  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, notAppliedText, offersInstall, plural,
+  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, listGroups, notAppliedText, offersInstall, plural,
 } from "./ui-logic.js";
 import { setTheme, startTheme } from "./theme.js";
 
@@ -337,6 +337,7 @@ $("pickerSection").addEventListener("click", (e) => {
 // ---- tracked list ----
 
 const openDetails = new Set();
+let listFilter = "all";
 
 const extIcon = (ext) => (ext && ext.icons && ext.icons.length ? [...ext.icons].sort((a, b) => b.size - a.size)[0].url : null);
 
@@ -683,8 +684,12 @@ function installedSource(x, tracked) {
   return BROWSER_SOURCE[x.installType] || "Part of the browser";
 }
 
-function showCard(key) {
+async function showCard(key) {
   selectTab($("tabList"));
+  if (listFilter !== "all") {
+    listFilter = "all";
+    await render();
+  }
   const el = document.getElementById(cardId(key));
   if (el) {
     el.scrollIntoView({ block: "start" });
@@ -895,13 +900,47 @@ function renderKeyChoice(view, fileKeys) {
   select.value = [...select.options].some((o) => o.value === chosen) ? chosen : "";
 }
 
+function renderFilters(view, groups) {
+  const bar = $("listFilters");
+  bar.hidden = !view.length;
+  if (!view.length) {
+    bar.replaceChildren();
+    return;
+  }
+  const entries = [{ id: "all", label: "All", items: view }, ...groups];
+  bar.replaceChildren(...entries.map((g) => h("button", {
+    type: "button", className: "filter", "data-filter": g.id, "aria-pressed": String(listFilter === g.id),
+    onclick: async () => {
+      listFilter = g.id;
+      await render();
+      const next = bar.querySelector(`[data-filter="${CSS.escape(g.id)}"]`);
+      if (next) next.focus({ preventScroll: true });
+    },
+  }, g.label, h("span", { className: "filter-count" }, String(g.items.length)))));
+}
+
+function renderList(view) {
+  const groups = listGroups(view);
+  if (listFilter !== "all" && !groups.some((g) => g.id === listFilter)) listFilter = "all";
+  renderFilters(view, groups);
+  const shown = listFilter === "all" ? groups : groups.filter((g) => g.id === listFilter);
+  $("list").replaceChildren(...shown.map((g) => {
+    const headingId = `list-group-${g.id}`;
+    return h("section", { className: "card-group", "aria-labelledby": headingId },
+      h("h2", { id: headingId }, g.label, h("span", { className: "group-count" }, String(g.items.length))),
+      h("div", { className: "card-grid" }, g.items.map(card)));
+  }));
+  $("empty").hidden = view.length > 0;
+}
+
 async function renderNow() {
   const view = await trackedView();
   // Cards are rebuilt; focus goes back to the same control of the same card.
   const active = document.activeElement;
   const memo = ctlOf(active) || (!active || active === document.body ? focusMemo : null);
-  $("list").replaceChildren(...view.map(card));
+  renderList(view);
   renderBanner(view);
+  renderPreview();
   // Busy cards keep their buttons focusable; the click guard ignores them.
   for (const b of $("list").querySelectorAll(".card.busy button")) setBusy(b, true);
   if (memo && !(active && active.isConnected)) {
@@ -909,7 +948,6 @@ async function renderNow() {
     if (el) el.focus({ preventScroll: true });
   }
   await followFileInstall();
-  $("empty").hidden = view.length > 0;
   const updates = view.filter((v) => v.state === "update").length;
   $("updateCount").hidden = !updates;
   $("updateCount").textContent = plural(updates, "update", "updates");
@@ -951,19 +989,186 @@ $("checkAll").addEventListener("click", (e) =>
   })
 );
 
+// ---- Add preview ----
+// Pressing Add (or arriving from a page) looks up what would be tracked
+// without creating a record or installing anything; nothing is tracked until
+// the preview is confirmed.
+let pendingPreview = null; // { kind, input, ... } | { kind: "permission", input, origins }
+let revealKey = null;
+
+function previewState(input, data) {
+  if (data.kind === "github") {
+    const assets = (data.release ? data.release.assets : []).filter((a) => a.package);
+    return { kind: "github", input, data, assetName: assets.length ? assets[0].name : null, tag: data.release ? data.release.tag : null };
+  }
+  return { kind: "source", input, data };
+}
+
+function cancelPreview() {
+  pendingPreview = null;
+  $("addInput").value = "";
+  say("addStatus", "");
+  renderPreview();
+  $("addInput").focus();
+}
+
+function previewSourceDetails(d) {
+  if (d.unavailable) {
+    return h("p", { className: "preview-versions" },
+      d.unavailable.malware ? "Not offered: the store flags it as malware" : "Not offered to this browser");
+  }
+  if (!d.latest) return h("p", { className: "preview-versions" }, "No version found.");
+  const size = d.latest.size ? ` · ${formatSize(d.latest.size)}` : "";
+  if (d.installed) {
+    return h("p", { className: "preview-versions" },
+      `Installed ${d.installed.version} · latest `, h("span", { className: "to" }, d.latest.version), size);
+  }
+  return h("p", { className: "preview-versions" }, "Not installed · latest ", h("span", { className: "to" }, d.latest.version), size);
+}
+
+function previewGithubDetails(state) {
+  const d = state.data;
+  const release = d.release;
+  if (!release) return [h("p", { className: "preview-versions" }, "No release with assets found.")];
+  const assets = release.assets.filter((a) => a.package);
+  const parts = [
+    h("p", { className: "preview-versions" },
+      `Latest ${release.tag}${release.publishedAt ? ` · ${formatDate(release.publishedAt)}` : ""}`,
+      release.prerelease ? " · pre-release" : "", " · ",
+      h("a", { href: release.htmlUrl, target: "_blank", rel: "noopener" }, "notes")),
+  ];
+  if (!assets.length) {
+    parts.push(h("p", { className: "hint" }, "No .crx or .zip file in this release."));
+  } else {
+    if (!assets.some((a) => a.name === state.assetName)) state.assetName = assets[0].name;
+    const select = h("select", {
+      id: "previewAsset",
+      onchange: (e) => { state.assetName = e.target.value; },
+    }, assets.map((a) => h("option", { value: a.name }, `${a.name} · ${formatSize(a.size)}`)));
+    select.value = state.assetName;
+    parts.push(h("div", {},
+      h("label", { className: "group-label", htmlFor: "previewAsset" }, "Release asset"),
+      select));
+  }
+  return parts;
+}
+
+function renderPreview() {
+  const box = $("addPreview");
+  const state = pendingPreview;
+  if (!state) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  box.hidden = false;
+  if (state.kind === "permission") {
+    box.replaceChildren(
+      h("p", {}, `Extainium needs access to ${state.origins.map(hostOf).join(", ")} to preview this extension.`),
+      h("div", { className: "card-actions" },
+        h("button", {
+          className: "primary",
+          onclick: (e) => {
+            const asked = requestOrigins(state.origins, true);
+            runPreview(e.currentTarget, state.input, asked);
+          },
+        }, "Allow access"),
+        h("button", { onclick: cancelPreview }, "Cancel")));
+    return;
+  }
+  const d = state.data;
+  const github = d.kind === "github";
+  const title = github ? `${d.owner}/${d.repo}` : (d.installed && d.installed.name) || d.sourceLabel;
+  const iconUrl = github ? `https://github.com/${encodeURIComponent(d.owner)}.png?size=72` : d.installed && d.installed.icon;
+  const initial = (github ? d.owner : (d.installed && d.installed.name) || d.sourceLabel || d.id || "?").slice(0, 1);
+  const fallback = h("span", { className: "fallback", hidden: !!iconUrl, "aria-hidden": "true" }, initial);
+  const img = iconUrl ? h("img", {
+    className: "owner", alt: "", width: 36, height: 36, decoding: "async", src: iconUrl,
+    onerror: () => { img.hidden = true; fallback.hidden = false; },
+  }) : null;
+  const chip = github
+    ? h("span", { className: "source" }, "GitHub")
+    : h("span", { className: `state ${d.state}` }, STATE_LABEL[d.state] || d.state);
+  box.replaceChildren(
+    h("div", { className: "preview-head" },
+      h("div", { className: "preview-icon" }, img, fallback),
+      h("div", { className: "preview-title" },
+        h("strong", {}, title),
+        h("p", { className: "preview-source" },
+          github
+            ? h("a", { href: `https://github.com/${d.owner}/${d.repo}`, target: "_blank", rel: "noopener" }, `${d.owner}/${d.repo}`)
+            : `${d.sourceLabel} · ${d.id}`)),
+      chip),
+    ...(github ? previewGithubDetails(state) : [previewSourceDetails(d)]),
+    h("div", { className: "card-actions" },
+      h("button", { className: "primary", "data-ctl": "preview-add", onclick: confirmPreview }, "Add to Extainium"),
+      h("button", { "data-ctl": "preview-cancel", onclick: cancelPreview }, "Cancel")));
+}
+
+function confirmPreview(e) {
+  const state = pendingPreview;
+  if (!state || state.kind === "permission") return;
+  const input = state.input;
+  const asset = state.kind === "github" && state.assetName && state.tag ? { name: state.assetName, tag: state.tag } : null;
+  act(e.currentTarget, async () => {
+    await addRepo(input, asset);
+    pendingPreview = null;
+    $("addInput").value = "";
+    const label = state.kind === "github" ? `${state.data.owner}/${state.data.repo}` : state.data.sourceLabel;
+    return `Added ${label} to Extainium.`;
+  }, "addStatus");
+}
+
+async function runPreview(button, input, asked) {
+  revealKey = null;
+  await act(button, async () => {
+    pendingPreview = null;
+    await asked;
+    const data = await previewAdd(input);
+    if (data.kind === "existing") {
+      revealKey = data.key;
+      $("addInput").value = "";
+      return null;
+    }
+    pendingPreview = previewState(input, data);
+    return "Preview ready. Confirm to add it to Extainium.";
+  }, "addStatus");
+  if (revealKey) {
+    const key = revealKey;
+    revealKey = null;
+    await showCard(key);
+    say("addStatus", "Already tracked. Showing its card.");
+  }
+}
+
+async function autoPreview(input) {
+  const origins = addOrigins(input);
+  let granted = true;
+  if (origins.length) {
+    try { granted = await chrome.permissions.contains({ origins }); } catch { granted = false; }
+  }
+  if (!granted) {
+    pendingPreview = { kind: "permission", input, origins };
+    await render();
+    return;
+  }
+  await runPreview(null, input, Promise.resolve(true));
+}
+
 $("addForm").addEventListener("submit", (e) => {
   e.preventDefault();
-  const input = $("addInput").value;
+  const input = $("addInput").value.trim();
+  if (!input) return;
   // A store item is checked right away, so the CWS hosts are asked for in this submit
-  // gesture, before anything awaits. Input that does not parse fails inside addRepo.
+  // gesture, before anything awaits. Input that does not parse fails inside previewAdd.
   const asked = requestOrigins(addOrigins(input), true);
-  act(e.submitter, async () => {
-    await asked; // declined: nothing is added
-    const key = await addRepo(input);
-    $("addInput").value = "";
-    // A GitHub repo next asks for its release asset; store records (cws:<id>) have none.
-    if (!/^(?:cws|url):/.test(key)) queuePicker(key, $("addInput"));
-  }, "addStatus");
+  runPreview(e.submitter, input, asked);
+});
+$("addInput").addEventListener("input", () => {
+  if (pendingPreview && $("addInput").value.trim() !== pendingPreview.input) {
+    pendingPreview = null;
+    renderPreview();
+  }
 });
 
 // The install from a file handed to the browser: { id, version, name, token,
@@ -1166,29 +1371,32 @@ Promise.resolve(environment()).then((e) => {
   render();
 });
 
-// The listing only fills the form; Add retains the existing permission and
-// verification flow, and installation still requires the browser's approval.
-const storeInput = storeListing(new URLSearchParams(location.search).get("store"));
-if (storeInput) {
-  $("addInput").value = storeInput;
-  $("addInput").focus();
+// A page handoff fills the Add field and, with ?add=, runs the Add preview at
+// once; with ?store= (permission declined) it only fills the field.
+const pageParams = new URLSearchParams(location.search);
+const autoInput = pageListing(pageParams.get("add"));
+const storeInput = pageListing(pageParams.get("store"));
+if (autoInput || storeInput) {
+  $("addInput").value = autoInput || storeInput;
   history.replaceState(null, "", location.pathname);
+  if (autoInput) autoPreview(autoInput);
+  else $("addInput").focus();
 }
 async function renderStoreButton() {
-  $("storeButton").textContent = await storeButtonEnabled() ? "Disable store button" : "Enable store button";
+  $("storeButton").textContent = await storeButtonEnabled() ? "Disable add button" : "Enable add button";
 }
 $("storeButton").addEventListener("click", () => {
-  const disabling = $("storeButton").textContent === "Disable store button";
+  const disabling = $("storeButton").textContent === "Disable add button";
   // Request in the click gesture, before awaiting anything.
   const request = disabling ? null : chrome.permissions.request({ permissions: ["scripting"], origins: STORE_ORIGINS });
   act($("storeButton"), async () => {
     if (disabling) {
       await chrome.scripting.unregisterContentScripts({ ids: ["extainium-web-store"] });
       await chrome.permissions.remove({ origins: STORE_ORIGINS });
-    } else if (!await request) return "Store button permission was declined.";
+    } else if (!await request) return "Add button permission was declined.";
     await syncStoreButton();
     await renderStoreButton();
-    return disabling ? "Store button disabled. Refresh open store pages." : "Store button enabled. Refresh open store pages.";
+    return disabling ? "Add button disabled. Refresh open pages." : "Add button enabled. Refresh open store and GitHub pages.";
   }, "storeStatus");
 });
 renderStoreButton().catch((e) => say("storeStatus", e.message));

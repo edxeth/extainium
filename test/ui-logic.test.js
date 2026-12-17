@@ -9,7 +9,7 @@ import * as manager from "../src/lib/manager.js";
 import { newRecord, newSourceRecord } from "../src/lib/store.js";
 import { CWS_ORIGINS } from "../src/lib/sources.js";
 import { updatesXml } from "../scripts/release-files.js";
-import { addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, offersInstall, popupSummary, popupUpdateOrigins } from "../src/ui-logic.js";
+import { addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, listGroupOf, listGroups, offersInstall, popupSummary, popupUpdateOrigins } from "../src/ui-logic.js";
 import { fakeChrome, fakeGithub } from "./helpers/fake-chrome.js";
 import { JUST_BLACK, REAL_APPS, fakeUpdateServers, fixtureText } from "./helpers/fake-update.js";
 
@@ -104,6 +104,28 @@ test("the popup summary lists updates not applied yet apart from updates", () =>
   assert.notEqual(only.headline, popupSummary([v("b", "current")]).headline);
   const mixed = popupSummary([v("a", "not-applied"), v("c", "update")]);
   assert.deepEqual([mixed.state, mixed.updates.map((x) => x.key), mixed.notApplied.map((x) => x.key)], ["update", ["c"], ["a"]]);
+});
+
+test("the Extensions list groups updates and setup first and filters by section", () => {
+  const v = (key, state, error = null) => ({ key, state, record: { error } });
+  const view = [
+    v("cur", "current"),
+    v("up", "update"),
+    v("new", "not-installed"),
+    v("err", "current", "check cws:abc: HTTP 503 from clients2.google.com"),
+    v("off", "not-offered"),
+    v("na", "not-applied"),
+    v("amb", "ambiguous"),
+    v("conv", "no-asset", "The asset pattern bad could not be converted to a file name template; choose the asset again."),
+  ];
+  assert.deepEqual(listGroups(view).map((g) => [g.id, g.items.map((x) => x.key)]), [
+    ["updates", ["up", "na"]],
+    ["new", ["new", "amb", "conv"]],
+    ["attention", ["err", "off"]],
+    ["current", ["cur"]],
+  ]);
+  assert.equal(listGroupOf(v("x", "unknown")), "attention");
+  assert.deepEqual(listGroups([]), []);
 });
 
 test("the popup asks once for every host its update actions need", () => {

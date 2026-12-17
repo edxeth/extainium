@@ -26,6 +26,17 @@ test("store and ordinary tabs get distinct badges; leaving restores the live glo
   await assert.doesNotReject(refreshStoreTab(7));
 });
 
+test("GitHub repository tabs get the add badge and title; other GitHub pages do not", async () => {
+  const env = fakeChrome();
+  env.tabs.set(9, { id: 9, url: "https://github.com/gorhill/uBlock/releases" });
+  env.tabs.set(10, { id: 10, url: "https://github.com/gorhill/uBlock/issues" });
+  await refreshStoreTabs();
+  assert.equal(env.tabBadges.get(9), "+");
+  assert.match(env.tabTitles.get(9), /Add this repository/);
+  assert.equal(env.tabBadges.get(10), undefined);
+  assert.equal(env.tabTitles.get(10), "Extainium");
+});
+
 test("navigation refreshes serialize even when tabs.get returns an old URL", async () => {
   const env = fakeChrome();
   env.tabs.set(7, { id: 7, url: listing });

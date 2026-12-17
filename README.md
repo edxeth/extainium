@@ -11,24 +11,27 @@ Runs in [Titanium Browser for Android](https://github.com/jqssun/android-titaniu
 where it replaces [Chromium Web Store](https://github.com/NeverDecaf/chromium-web-store):
 ungoogled-chromium updates no extension by itself.
 
-## Install from an extension store page
+## Install from a store page or GitHub repository
 
-On an extension listing, click the Extainium toolbar icon and choose **Add this
-extension to Extainium**. Extainium opens with that listing filled in: click
-**Add**, then use the card's install action. Downloads and signatures use the
-same checks as a store link pasted by hand. This detects a listing URL, not
-whether Google currently offers a compatible build; Extainium checks that on Add.
+On an extension listing or GitHub repository page, click the Extainium toolbar
+icon and choose **Add this extension to Extainium** or **Add this repository to
+Extainium**. Extainium opens with that address filled in and shows the Add
+preview: source, extension ID or repo, installed version when present, and the
+latest version or release assets. Nothing is tracked or installed until you
+confirm **Add to Extainium**.
 
-Chrome Web Store and Microsoft Edge Add-ons listings are supported. Edge items
-use Microsoft’s update service and retain their original signed extension ID.
-Opera CRX2 packages and Firefox XPI packages are not supported by this flow.
+Downloads and signatures use the same checks as a link pasted by hand. This
+detects a listing or repository URL, not whether a build is currently offered;
+Extainium checks that in the preview. GitHub repo pages (the repository root or
+its releases) are supported alongside Chrome Web Store and Microsoft Edge
+Add-ons listings.
 
-For a button directly on listings, open **Files & settings > Chrome Web Store
-button > Enable store button**, allow access, then refresh the store page.
+For a button directly on those pages, open **Files & settings > Add to
+Extainium button > Enable add button**, allow access, then refresh the page.
 **Add to Extainium** opens the same flow. This optional integration is intended
 for ungoogled-chromium; browsers that restrict scripts on their extension store
-may block it. The toolbar action remains available without store-page access.
-Disable the button in settings and refresh open pages to remove it.
+may block it. The toolbar action remains available without page access. Disable
+the button in settings and refresh open pages to remove it.
 
 ## Install
 
@@ -68,13 +71,20 @@ stays dismissed across updates.
 ## Use
 
 - **Track a repo:** type `owner/repo` or paste any github.com link of it, then
-  pick the release file (`.crx` or `.zip`). Extainium remembers a file
-  name template such as `uBlock0_{version}.chromium.crx` (`{version}` for the
-  version, `*` for any text) to find the same file in later releases.
+  press **Add**. The preview shows the latest release and lets you pick the
+  release file (`.crx` or `.zip`) before anything is tracked. Extainium
+  remembers a file name template such as `uBlock0_{version}.chromium.crx`
+  (`{version}` for the version, `*` for any text) to find the same file in
+  later releases. Adding something already tracked jumps to its existing card.
 - **Updates:** a check runs every 6 hours and on demand (**Check all**); the
   toolbar badge counts available updates. Tap **Update** on a card, or update
   from the toolbar popup with **Update** on a row or **Update all**; Titanium
   asks once to add each extension.
+- **Finding extensions:** the Extensions list is grouped with action-needed
+  sections first — Updates, New, Needs attention — then Up to date, and filter
+  chips narrow the list to one section. Adding an already tracked source jumps
+  to its existing card; a tracked installed extension shows its installed and
+  latest versions immediately.
 - **Pre-releases:** off by default; turn on **Include pre-releases** per repo under
   **More**. **Install a specific release** there installs any listed release.
 - **Chrome Web Store and self-hosted extensions:** paste a Chrome Web Store link
@@ -232,6 +242,7 @@ Extainium is a fork of the
 jqssun, whose CRX3 packer and zip handling it builds on. GPL-2.0, see
 [LICENSE](LICENSE).
 
-Store listings show a **+** toolbar badge when store access is enabled. Other
-pages keep the update-count badge. A **+** identifies a listing; availability
-and browser compatibility are checked when adding it.
+Store listings and GitHub repository pages show a **+** toolbar badge when
+detected. Other pages keep the update-count badge. A **+** identifies a page
+that can be added; availability and browser compatibility are checked in the
+Add preview.

@@ -20,7 +20,7 @@ import {
 
 const {
   addRepo, checkAll, checkRepo, dismissInstallBlocked, environment, exportBackup, importBackup, installFile, installRelease,
-  installedOverview, linkInstalledToGithub, removeRepo, setTemplate, trackInstalled, trackedView,
+  installedOverview, linkInstalledToGithub, previewAdd, removeRepo, setTemplate, trackInstalled, trackedView,
 } = manager;
 
 const JB_KEY = `cws:${JUST_BLACK}`;
@@ -782,4 +782,56 @@ test("an Edge listing adds an update-server record and installs its signed CRX",
   assert.equal(view.canInstall, true);
   await installRelease(key);
   assert.deepEqual(env.handedOff, [RSA_CRX]);
+});
+
+// ---- Add preview and existing-record handling ----
+
+test("previewAdd checks a store source without tracking it and reports installed state", async () => {
+  const env = profile({ extensions: [cwsExt(JUST_BLACK, "2", "Just Black")] });
+  fakeGithub([]);
+  fakeUpdateServers({ cws: { [JUST_BLACK]: REAL_APPS.get(JUST_BLACK) } });
+  const p = await previewAdd(JUST_BLACK);
+  assert.equal(p.kind, "source");
+  assert.equal(p.key, JB_KEY);
+  assert.equal(p.source, "cws");
+  assert.equal(p.sourceLabel, "Chrome Web Store");
+  assert.deepEqual(p.installed, { name: "Just Black", version: "2", icon: null });
+  assert.deepEqual(p.latest, { version: "3", size: 6593 });
+  assert.equal(p.unavailable, null);
+  assert.equal(p.state, "update");
+  assert.equal((await trackedView()).length, 0, "preview tracks nothing");
+  assert.equal(Object.keys(env.store).filter((k) => k.startsWith("repo:")).length, 0);
+
+  await addRepo(JUST_BLACK);
+  assert.deepEqual(await previewAdd(`https://chromewebstore.google.com/detail/black/${JUST_BLACK}`), { kind: "existing", key: JB_KEY });
+});
+
+test("previewAdd lists a GitHub repo's latest package assets without tracking it", async () => {
+  profile();
+  fakeGithub([{
+    tag: "v1.2.3",
+    assets: [{ name: "ext-1.2.3.crx", bytes: new Uint8Array([1, 2, 3]) }, { name: "notes.txt", bytes: new Uint8Array([4]) }],
+  }]);
+  const p = await previewAdd("https://github.com/o/r");
+  assert.equal(p.kind, "github");
+  assert.equal(p.owner, "o");
+  assert.equal(p.repo, "r");
+  assert.equal(p.release.tag, "v1.2.3");
+  assert.deepEqual(p.release.assets.map((a) => [a.name, a.package]), [["ext-1.2.3.crx", true], ["notes.txt", false]]);
+  assert.equal((await trackedView()).length, 0, "preview tracks nothing");
+
+  await addRepo("o/r");
+  assert.deepEqual(await previewAdd("https://github.com/o/r/releases"), { kind: "existing", key: "o/r" });
+});
+
+test("addRepo with the preview's asset choice sets the template and links the extension", async () => {
+  profile();
+  fakeGithub([{ tag: "v1.0", assets: [{ name: "ext.crx", bytes: RSA_CRX, digest: `sha256:${hex(RSA_CRX)}` }] }]);
+  const key = await addRepo("o/r", { name: "ext.crx", tag: "v1.0" });
+  assert.equal(key, "o/r");
+  const [view] = await trackedView();
+  assert.equal(view.record.template, "ext.crx");
+  assert.equal(view.record.extensionId, RSA_ID);
+  assert.equal(view.latest.tag, "v1.0");
+  assert.equal(view.state, "not-installed");
 });

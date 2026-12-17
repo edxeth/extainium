@@ -1,5 +1,5 @@
 import { refreshStoreTab, refreshStoreTabs } from "./store-discovery.js";
-import { storeListing, storeOptionsUrl, storeButtonEnabled, syncStoreButton } from "./web-store.js";
+import { pageListing, pageOptionsUrl, storeButtonEnabled, syncStoreButton } from "./web-store.js";
 import {
   SWEEP_ALARM, checkAll, confirmOwnInstall, handleExtensionInstalled, reconcileInstalls, refreshBadge, releaseUnusedOrigins,
   sweepDownloads, trackSelf,
@@ -63,11 +63,11 @@ chrome.management.onUninstalled.addListener(() => refreshBadge());
 // Trust the browser-supplied sender URL, never a URL provided by page content.
 chrome.runtime.onMessage.addListener((msg, sender, respond) => {
   if (msg?.type !== "open-store-listing") return;
-  const listing = sender.id === chrome.runtime.id && sender.frameId === 0 && storeListing(sender.url);
-  if (!listing) { respond({ error: "Not a supported extension store listing." }); return; }
+  const listing = sender.id === chrome.runtime.id && sender.frameId === 0 && pageListing(sender.url);
+  if (!listing) { respond({ error: "Not a supported extension store listing or GitHub repository." }); return; }
   storeButtonEnabled().then(async (enabled) => {
-    if (!enabled) throw new Error("Enable the store button in Extainium settings first.");
-    await chrome.tabs.create({ url: storeOptionsUrl(listing) });
+    if (!enabled) throw new Error("Enable the add button in Extainium settings first.");
+    await chrome.tabs.create({ url: pageOptionsUrl(listing) });
     respond({ ok: true });
   }).catch((e) => respond({ error: e.message }));
   return true;

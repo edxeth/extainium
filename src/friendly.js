@@ -18,8 +18,8 @@ const RULES = [
     "GitHub rejected the token. Replace or clear it under Files & settings."],
   [/^fetch \S+ releases: HTTP (\d+)/, (m) =>
     `GitHub did not answer the request (HTTP ${m[1]}). Try again later.`],
-  // net.js fetchFrom: "check <key>: cannot reach <host> (<fetch error>)", also inside install and download.
-  [/(?:^|: )(?:check|download) (?:cws|url):\S+(?: \S+)?: cannot reach (\S+) \(/, (m) =>
+  // net.js fetchFrom: "check <key>: cannot reach <host> (<fetch error>)", also inside install, download and preview.
+  [/(?:^|: )(?:check|download|preview) (?:cws|url):\S+(?: \S+)?: cannot reach (\S+) \(/, (m) =>
     `Cannot reach ${serverName(m[1])}. Check the connection, then try again.`],
   // fetch() itself: offline, DNS, blocked. Names the server when the message says which.
   [/failed to fetch|networkerror|network error|load failed/i, (m, ctx, raw) =>
@@ -49,7 +49,7 @@ const RULES = [
   [/^parse source: .* is not an extension ID/, () =>
     "An extension ID has exactly 32 letters from a to p. Check the ID, or paste the store link instead."],
   // the update server is down or refuses
-  [/(?:^|: )check (?:cws|url):\S+: HTTP (\d+) from (\S+)/, (m) =>
+  [/(?:^|: )(?:check|preview) (?:cws|url):\S+: HTTP (\d+) from (\S+)/, (m) =>
     `${ServerName(m[2])} did not answer (HTTP ${m[1]}). Try again later.`],
   [/^download (?:cws|url):\S+ \S+: HTTP (\d+) from (\S+)/, (m, ctx) =>
     `The download from ${serverName(m[2])} failed (HTTP ${m[1]}). Tap ${ctx.retry || "Update"} to retry.`],
@@ -62,7 +62,7 @@ const RULES = [
     `${m[1]} offers no build of this extension to this browser, so there is nothing to install.`],
   [/^install url:\S+: the update server offers nothing newer than the installed version (\S+)/, (m) =>
     `Version ${m[1]} is already the newest one its update server offers.`],
-  [/^check url:\S+: (\S+) lists no update for this extension/, (m) =>
+  [/^(?:check|preview) url:\S+: (\S+) lists no update for this extension/, (m) =>
     `${m[1]} does not list this extension in its update feed. The author may have moved it; check the extension's homepage.`],
   [/the announced codebase is not an https URL/, () =>
     "The update server points to a download that is not https, so Extainium does not use it."],

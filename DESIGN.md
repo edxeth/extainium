@@ -26,7 +26,9 @@ Theme setting (Files & settings > Theme: System / Light / Dark): data-theme on <
 Phone: single column, max 720px (desktop: see Build decisions), fluid padding clamp(12px, 4vw, 24px). Sticky header: name, update count, Check all, and two tabs: Extensions (add field, last check line, cards) and Files & settings (Install from file, GitHub token + rate info, Backup with the key warning). 44px minimum controls.
 
 ## Build decisions
-- Tree: header(tabs) > panelList(addForm, checkInfo, list of cards, empty) | panelTools(groups); dialog#pickerSection (bottom sheet <720px, centered ≥720px); header status strip (#message / #messageAlert).
+- Tree: header(tabs) > panelList(addForm, addPreview, checkInfo, listFilters, list sections of cards, empty) | panelTools(groups); dialog#pickerSection (bottom sheet <720px, centered ≥720px); header status strip (#message / #messageAlert).
+- Add preview: pressing Add or arriving from a page looks up the source without tracking or installing anything, then shows a compact preview (icon, source/ID or repo, installed/latest state, or the latest release with a package asset selector) with Add to Extainium and Cancel. Nothing is created until confirmed. An already tracked target clears the input, jumps to its existing card and says so. Missing hosts show an Allow access button in the preview.
+- Extensions list: sections in action-first order — Updates (update, not applied yet), New (not installed, no asset, ambiguous, identity change), Needs attention (check errors, not offered, unknown), Up to date — each with a muted count. Filter chips above the list show All and the non-empty sections with counts; the filter choice persists across renders and resets when the section empties. `showCard` resets the filter to All before scrolling/focusing a card.
 - Card: avatar 48 (github.com/<owner>.png) with the installed extension's icon (management icons) as a 24px corner badge; title (extension name or repo), owner/repo link, status chip; Installed / Latest tiles (release date, notes link); inline candidates for ambiguous; inline errors; one primary action (Install/Update filled, Reinstall tonal, Choose asset when no pattern); "More" disclosure with Choose asset, Check, pattern, pre-releases, specific release, facts, Remove.
 - Not applied yet (every install handed to the browser and not confirmed after its prompt; Extainium cannot tell an accepted update that Chromium delays from a cancelled prompt or a failed install, so it never guesses from the downloaded file): the card's neutral status line says "Chromium has not applied <v> yet. If you clicked Add, it applies when <name> restarts, at the latest after a browser restart. If you cancelled, install again.", and the install button stays, tonal, labelled Install again. Only the browser's install event or a changed version resolves it; a browser restart without it offers the update again. Install from file shows the same line, and "added" only on that evidence. Extainium never turns an extension off or on to apply an update.
 - States: empty (dashed box with next step), checking (spinner in Check all + header progress line), busy card (top progress line + step text), card error / check error (red tinted box on the card). Messages sit in the flow, never over a control: an inline status line under the control that raised them, card errors on the card, and a status strip inside the sticky header (pushes content) for Check all and Remove results; each stays until the next action in that place or Dismiss.
@@ -42,18 +44,22 @@ Phone: single column, max 720px (desktop: see Build decisions), fluid padding cl
 - Popup: brand row, a status circle with the headline (update count / N updates not applied yet (neutral circle) / All up to date / No tracked extensions), a last-check line, one compact list of the repos with updates (36px avatar, installed → latest, one Update button per row), an inline error box, then Update all (when updates are available), Check all and Open Extainium. Update all and each row's Update install in the popup itself without opening Extainium: the click asks the needed hosts in its gesture, installs run one at a time, and a failure stays as an error line on that row. With updates available Update all is the primary action and Open Extainium is secondary.
 - Icon: an accent-blue block with one connector knob and a white up arrow. Source `src/icons/icon.svg`; the PNGs are made with `rsvg-convert -w N -h N src/icons/icon.svg -o src/icons/icon-N.png` for N = 16, 32, 48, 128.
 
-## Chrome Web Store handoff
+## Store and GitHub page handoff
 
-The toolbar popup offers **Add this extension to Extainium** when the current
-tab is a supported extension store listing. It opens Extensions with a canonical listing
-URL in the Add form. It does not claim compatibility before the store check.
-The user explicitly clicks Add to grant update hosts, then installs from the card.
+The toolbar popup offers **Add this extension to Extainium** on a supported
+store listing and **Add this repository to Extainium** on a GitHub repository
+page (repo root or releases). It requests needed update hosts in the popup
+click, then opens Extensions with the canonical URL filled in and the Add
+preview runs automatically; a declined permission opens with the field filled
+only. The preview asks for confirmation before tracking; installation still
+requires the card's install action and the browser's approval.
 
-Files & settings offers an optional store-page button, with scripting and store
-host access requested only on Enable. A dynamically registered content script
-adds **Add to Extainium** to listings and follows store navigation. The worker
-validates the browser-supplied top-frame sender URL before opening the form.
-Disabling unregisters the script and releases the host; open pages need a refresh.
+Files & settings offers an optional **Add to Extainium button** (scripting and
+store host access requested on Enable). A dynamically registered content script
+adds **Add to Extainium** to supported store listings and GitHub repository
+pages and follows navigation. The worker validates the browser-supplied
+top-frame sender URL before opening the form. Disabling unregisters the script
+and releases the host; open pages need a refresh.
 
 Edge Add-ons listings use `url:<id>` records with Microsoft's update service,
 so backup, verification, permission requests and update checks reuse the
@@ -64,7 +70,8 @@ other HTTP URLs remain rejected. The package hash and signed ID are checked.
 
 ## Store discovery badge
 
-A supported listing gets a tab-specific `+` badge and an Add tooltip. Navigation
-away clears the override with `text: null`, restoring the global update count.
-Reading store URLs uses existing optional host grants, or activeTab when the
-user opens the popup; no browsing permission is added. Closed tabs are benign.
+A supported listing or GitHub repository page gets a tab-specific `+` badge and
+an Add tooltip. Navigation away clears the override with `text: null`, restoring
+the global update count. Reading store URLs uses existing optional host grants,
+or activeTab when the user opens the popup; GitHub host access is a required
+permission already. Closed tabs are benign.
