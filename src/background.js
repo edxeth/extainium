@@ -3,8 +3,8 @@ import {
   fromOwnPage, handlePageMessage, notifyPageButton, notifyPageButtons, queueButton, syncPageButton,
 } from "./page-button.js";
 import {
-  HOLD_ALARM, SWEEP_ALARM, checkAll, confirmOwnInstall, handleExtensionInstalled, reconcileInstalls, refreshBadge, releaseUnusedOrigins,
-  sweepDownloads, trackSelf,
+  HOLD_ALARM, SWEEP_ALARM, checkAll, confirmOwnInstall, handleExtensionInstalled, noteDownloadNamed, reconcileInstalls, refreshBadge,
+  releaseUnusedOrigins, sweepDownloads, trackSelf,
 } from "./lib/manager.js";
 
 const ALARM = "check-updates";
@@ -63,6 +63,11 @@ chrome.management.onInstalled.addListener((info) => {
   handleExtensionInstalled(info).catch((e) => console.error("[Extainium] confirm install:", e));
 });
 chrome.management.onUninstalled.addListener(() => refreshBadge());
+// When the browser names a hand-off's file, also after its page went away
+// (a Save dialog can outlast a popup): the desktop prompt reading needs it.
+chrome.downloads.onChanged.addListener((delta) => {
+  if (delta.filename) noteDownloadNamed(delta).catch((e) => console.error("[Extainium] note download name:", e));
+});
 
 // ---- page handoff: discovery badge and page button ----
 

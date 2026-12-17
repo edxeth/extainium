@@ -277,16 +277,12 @@ export function updateQueue(entries, selfId) {
 export const notAppliedText = (name, version) =>
   `Chromium has not applied ${version} yet. If you clicked Add, it applies when ${name} restarts, at the latest after a browser restart. If you cancelled, install again.`;
 
-// The status line of a hand-off the desktop browser saved as a plain file
-// (the lib's noPrompt; its setting for extension files is not "Always
-// prompt for install").
+// The status line of a desktop hand-off no "Add extension" prompt held (the
+// lib's noPrompt). Whether a prompt appeared and was answered at once, or the
+// browser saved or refused the file without one, is not known, so it says
+// what to check if none appeared.
 export const noPromptText = (version) =>
-  `The browser saved ${version} as a file instead of installing it. Open chrome://flags/#extension-mime-request-handling, set it to Always prompt for install, relaunch the browser, then install again.`;
-
-// The desktop flag banner's first sentence for installBlocked.hint.
-export const flagBannerReason = (hint) => (hint === "file"
-  ? "This browser saved the extension as a file instead of installing it."
-  : "This browser refused the install.");
+  `Chromium has not applied ${version}. If no "Add extension" prompt appeared, the browser saved or refused the file instead of installing it: open chrome://flags/#extension-mime-request-handling, set it to Always prompt for install, relaunch the browser, then install again. If you cancelled the prompt, install again.`;
 
 // The install-from-file status after the lib's handOffState(token) state
 // ("confirmed" | "pending" | "no-prompt" | null) for watch { version, name, fromVersion: the
@@ -295,8 +291,8 @@ export const flagBannerReason = (hint) => (hint === "file"
 // browser's evidence (confirmed, or ended while the browser runs that version
 // and ran another at the hand-off; a same-version rebuild is added only by its
 // install event, which the page hears itself); "ended" when it ended without
-// that evidence; "no-prompt" (noPromptText) while the browser saved the file
-// instead of installing it; "pending" (notAppliedText) otherwise.
+// that evidence; "no-prompt" (noPromptText) while no prompt held its
+// download; "pending" (notAppliedText) otherwise.
 // Versions compare by value (sameVersion): the browser reports a manifest's
 // "1.03" as "1.3".
 export function fileInstallStatus(state, watch, extVersion) {

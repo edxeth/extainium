@@ -224,13 +224,14 @@ install" (see Install). Without it the download completes within moments of
 the browser naming the file, and nothing installs: with the default setting
 the browser refuses the file and deletes it; with "Download as regular file"
 it saves the file (after its Save dialog, when it asks where to save files).
-Extainium notices either about 12 seconds later, says so in a banner with the
-setting to change, and the card says that the browser saved the file instead
-of installing it. The background clean-up checks this too when the page that
-started the install was closed meanwhile; a copy it first finds gone more
-than a minute after the download says nothing, as anything may have removed
-it. An **Add** or **Cancel** answered within a second looks the same, so the
-hint disappears as soon as the browser reports that install. ungoogled-chromium does not update extensions by itself, so track
+Extainium notices that no **Add extension** prompt held the download and
+shows a banner and a card line with the setting to check if no prompt
+appeared, also when the page that started the install was closed meanwhile
+(the background notes when the browser named the file). It does not say
+which of the two happened: an **Add** or **Cancel** answered within a second
+looks the same, and the downloaded file says nothing (anything may remove
+it). The hint disappears when the browser reports an install, or when a
+later download waits for its prompt. ungoogled-chromium does not update extensions by itself, so track
 store and self-hosted extensions from the **Installed** list. Extainium tracks
 itself through its own update address there (remove its card to stop that for
 good); on Titanium the browser updates Extainium.

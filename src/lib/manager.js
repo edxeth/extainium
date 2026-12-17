@@ -158,8 +158,9 @@ const sourceLabelOf = (record) => {
 // (promptOrder: the newest prompt), or null; a prompted hand-off of the
 // build the browser runs (record.installed) is none; promptAt is when its "Add
 // extension?" prompt appeared (its download completed), null while it is
-// still downloading; noPrompt: the browser saved its CRX as a plain file
-// (judgeRefusal).
+// still downloading; noPrompt: no "Add extension?" prompt held its download
+// (readPromptHold), while no later hand-off of the record is in flight (its
+// prompt may be open now).
 // source: "github" | "gitlab" | "forgejo" | "cws" | "updateUrl"; GitLab and
 // Forgejo records are release records as GitHub's (state, latest, canInstall,
 // pendingInstall by tag); latest: latestFor(record) for
@@ -209,7 +210,8 @@ export async function trackedView() {
       .sort(promptOrder);
     const pending = open[0] || null;
     const pendingInstall = pending
-      ? { version: pending.version, tag: pending.installed && pending.installed.tag, promptAt: pending.downloadDone ? promptTime(pending) : null, noPrompt: !!pending.noPrompt }
+      ? { version: pending.version, tag: pending.installed && pending.installed.tag, promptAt: pending.downloadDone ? promptTime(pending) : null,
+        noPrompt: !!pending.noPrompt && !open.some((i) => !i.downloadDone) }
       : null;
     // The hold comes first: a pending hand-off of an update that is held now
     // (paused, or too young since) is not offered again; pendingInstall still explains it.
@@ -296,16 +298,14 @@ async function installNeedsFlag() {
 }
 
 // { platform: "android" | "desktop", browserVersion, installNeedsFlag,
-//   installBlocked: { at, hint: "flag" | "file", extensionId } | null }.
+//   installBlocked: { at, hint: "flag", extensionId } | null }.
 // installBlocked: a desktop hand-off whose download completed within
-// INSTALL_REFUSED_MS of the browser naming its file (no "Add extension?"
-// prompt held it, or it was answered at once), and then either its copy was
-// deleted without an install (hint "flag": the browser refused the off-store
-// install) or its copy stayed (hint "file": the browser saved it as a plain
-// file), so the flag is not set to "Always prompt for install" (judgeRefusal).
-// Retracted by any later evidence that an install worked (an install event of
-// that extension, or any install resolved by the browser's evidence) or by
-// dismissInstallBlocked.
+// INSTALL_REFUSED_MS of the browser naming its file: no "Add extension?"
+// prompt held it (or it was answered at once), so the flag may not be set to
+// "Always prompt for install" (readPromptHold). Retracted by any later
+// evidence that an install worked (an install event of that extension, or any
+// install resolved by the browser's evidence), by a later download a prompt
+// held, or by dismissInstallBlocked.
 export async function environment() {
   await ready();
   const [platform, version, needsFlag, { installBlocked = null }] = await Promise.all([
@@ -394,8 +394,8 @@ function isLatestBuild(installed, latest, releases) {
 
 // The state of the hand-off token returned (installFile's token): "confirmed"
 // (by the browser's evidence), "pending" (not applied yet, whatever happened
-// at the prompt), "no-prompt" (pending, and the browser saved the CRX as a plain
-// file instead of installing it: judgeRefusal's noPrompt) or null once the
+// at the prompt), "no-prompt" (pending, and no prompt held its download:
+// readPromptHold's noPrompt) or null once the
 // entry is gone or ended (resolved together with another build of its
 // version, or ruled out, see the hand-off entries).
 export async function handOffState(token) {
@@ -1202,7 +1202,7 @@ export const setPrereleases = operation(async (key, includePrereleases) => {
 //   { token, repoKey|null, extensionId, version|null, installed: {tag, digest, version},
 //     crxHash, fromVersion|null, signedWith|null, downloadId|null, blobUrl|null?, startedAt|null,
 //     downloadDone, promptAt|null, promptFrom?, promptTo?, promptSeq?, at, confirmedAt|null, fileGone, removeError|null,
-//     targetAt?, refusalCandidate?, noPrompt? }
+//     targetAt?, noPrompt? }
 // version: the manifest version while the entry is pending; null once it ended
 // without being confirmed (failed, detached, or resolved by another entry).
 // crxHash (sha256 hex of the CRX) names the build the entry stands for.
@@ -1230,13 +1230,12 @@ export const setPrereleases = operation(async (key, includePrereleases) => {
 // (1, 2, ...): those completions are serialized by the operation lock, so it
 // orders such prompts even at the same end time. A completion the sweep
 // recovered (its page went away) has none.
-// targetAt: when the hand-off's page first saw the browser name the
-// download's file (installCrx onTarget); absent when its page went away first.
-// refusalCandidate: a desktop hand-off (installNeedsFlag) whose download
-// completed within INSTALL_REFUSED_MS of its file being named (completedAtOnce):
-// true until judged (judgeRefusal), then false.
-// noPrompt: judgeRefusal found the copy of such a download still there: the
-// browser saved the CRX as a plain file and ran no installer.
+// targetAt: the earliest time the hand-off's page (installCrx onTarget) or the
+// service worker (noteDownloadNamed) saw the browser name the download's file
+// (namedAt); absent when neither did.
+// noPrompt: on desktop, no "Add extension?" prompt held the download
+// (readPromptHold). Entries of earlier versions may carry refusalCandidate
+// instead, which the sweep drops.
 // signedWith names the repo whose stored signing key signed the CRX, while the
 // install may still use that key (cleared once it is confirmed or ended); a
 // key removeRepo marked for deletion stays until no entry holds it
@@ -1297,11 +1296,6 @@ export const NO_DOWNLOAD_ID_MS = 10 * 60 * 1000;
 // milliseconds of the file being named; a person needs longer to read and
 // answer the prompt.
 export const INSTALL_REFUSED_MS = 1000;
-// A copy first found gone later than this after its download completed is no
-// evidence of a refusal: Chromium's installer deletes a refused copy as the
-// download completes (crx_installer.cc ReportFailureFromUIThread,
-// CleanupTempFiles), so later anything else may have removed it.
-export const REFUSAL_JUDGE_MS = 60 * 1000;
 
 const getInstall = async (token) => (await chrome.storage.local.get(INSTALL_PREFIX + token))[INSTALL_PREFIX + token] || null;
 
@@ -1469,19 +1463,18 @@ async function handOff(crx, { repoKey: key, extensionId, manifest, installed, cl
   });
   const onTarget = (seenAt) => withStateLock(async () => {
     const e = await getInstall(token);
-    if (e && e.targetAt == null) await putInstall({ ...e, targetAt: seenAt });
+    if (e) await putInstall(namedAt(e, seenAt));
   });
-  const needsFlag = await installNeedsFlag();
   // Armed before the download: if this page closes mid-download, only a sweep
-  // resolves the entry (sweepDownloads re-arms itself while entries remain);
-  // on desktop soon, so that it judges a refusal in time (REFUSAL_JUDGE_MS).
-  await armSweep(needsFlag);
+  // resolves the entry (sweepDownloads re-arms itself while entries remain).
+  await armSweep();
   let failure = null;
   try {
     await installCrx(crx, `${manifest.name}-${manifest.version}`, { onUrl, onStarted, onTarget });
   } catch (e) {
     failure = e;
   }
+  const needsFlag = !failure && (await installNeedsFlag());
   const end = await withStateLock(async () => {
     let e = await getInstall(token);
     if (!e) return null;
@@ -1498,7 +1491,7 @@ async function handOff(crx, { repoKey: key, extensionId, manifest, installed, cl
       const promptSeq = (await listInstalls()).reduce((max, x) => Math.max(max, x.promptSeq ?? 0), 0) + 1;
       const [item] = e.downloadId === null ? [] : await chrome.downloads.search({ id: e.downloadId });
       e = { ...e, promptAt: now, promptSeq, ...completionBounds(e, item, now) };
-      if (needsFlag && !e.confirmedAt && e.version && completedAtOnce(e, item)) e.refusalCandidate = true;
+      if (needsFlag) e = await readPromptHold(e, item);
     }
     e = { ...e, downloadDone: true };
     // management.onInstalled may have come first.
@@ -1510,57 +1503,80 @@ async function handOff(crx, { repoKey: key, extensionId, manifest, installed, cl
   });
   // Not awaited: the install result does not wait for the cleanup retry.
   if (end && end.confirmedAt && !end.fileGone) retryDeletes([token]).catch((e) => console.error("[Extainium] delete CRX copy:", e));
-  // A quick refusal while this page stays open; the sweep judges it otherwise.
-  if (end && end.refusalCandidate) watchRefusal(token).catch((e) => console.error("[Extainium] check refused install:", e));
-  await armSweep(!!(end && end.refusalCandidate));
+  await armSweep();
   await refreshBadge();
   if (failure) throw failure;
   return { token, promptAt: end ? end.promptAt : null, confirmed: !!(end && end.confirmedAt), fromVersion };
 }
 
-// Judges a refusal candidate (see the entry fields) inside the lock, item
-// being its download (downloads.search) and checkedAt when the search that
-// started the browser's file check ran (as in retryDeletes). The browser
-// checks at most every 10 s (downloads_api.cc CheckForHistoryFilesRemoval),
-// so a check started less than cleanupTiming.retryMs after the completion may
-// predate it: the candidate then waits for a later judgement. Otherwise, with
-// the install still unconfirmed, installBlocked is recorded (see environment)
-// with the extension's ID:
-// - the copy is still there: no installer ran (a refused or accepted install
-//   deletes it, crx_installer.cc), so the browser saved the CRX as a plain
-//   file ("Download as regular file"): hint "file", and the entry is marked
-//   noPrompt;
-// - the copy is gone, found within REFUSAL_JUDGE_MS of the completion: the
-//   installer refused it: hint "flag". Found later, anything may have removed
-//   it: nothing is recorded.
-// The rule cannot tell a refusal from an Add answered within
-// INSTALL_REFUSED_MS whose update Chromium delays, nor a saved file from a
-// prompt cancelled that fast, so any later evidence that an install of that
-// extension worked retracts it (settleInstalled, handleExtensionInstalled), and
-// a saved-as-file entry stays pending like any other. A confirmed or ended
-// install, a download item no longer listed, or any install evidence after the
-// candidate's prompt (installWorkedAt) ends the candidate. The first judgement
-// is final. Returns the entry.
-async function judgeRefusal(e, item, checkedAt) {
-  if (!e.refusalCandidate) return e;
-  const { installWorkedAt = 0 } = await chrome.storage.local.get("installWorkedAt");
-  if (e.confirmedAt || !e.version || !item || promptTime(e) <= installWorkedAt) return { ...e, refusalCandidate: false };
-  const since = checkedAt - completedAt(e, item);
-  if (since < cleanupTiming.retryMs) return e;
-  const saved = item.exists !== false;
-  if (!saved && since > REFUSAL_JUDGE_MS) return { ...e, refusalCandidate: false };
-  await chrome.storage.local.set({ installBlocked: { at: promptTime(e), hint: saved ? "file" : "flag", extensionId: e.extensionId } });
-  return saved ? { ...e, refusalCandidate: false, noPrompt: true } : { ...e, refusalCandidate: false };
+// Entry e with targetAt (see the entry fields) moved to seenAt when that is
+// earlier: the page and the service worker each note when they saw the browser
+// name the file (onTarget, noteDownloadNamed); each sees it at or after the
+// naming, so the earliest is the closest.
+const namedAt = (e, seenAt) => (e.targetAt != null && e.targetAt <= seenAt ? e : { ...e, targetAt: seenAt });
+
+// Whether an "Add extension?" prompt held the completed desktop download item
+// of entry e: "none" when it completed within INSTALL_REFUSED_MS of the
+// browser naming its file, "held" when it completed later, null when that is
+// not known. The naming time is targetAt, never earlier than the real naming,
+// so "held" is never read from a late note. Without targetAt the download's
+// startTime is used only to read "none" (it precedes the naming, maybe by a
+// Save dialog's time), never "held".
+function promptHold(e, item) {
+  if (!item || item.state !== "complete" || !item.endTime) return null;
+  const end = Date.parse(item.endTime);
+  if (e.targetAt != null) return end - e.targetAt < INSTALL_REFUSED_MS ? "none" : "held";
+  const start = item.startTime ? Date.parse(item.startTime) : NaN;
+  return end - start < INSTALL_REFUSED_MS ? "none" : null;
 }
 
-// True when the desktop download item of entry e completed within
-// INSTALL_REFUSED_MS of the browser naming its file (e.targetAt, else the
-// download's startTime): no prompt held it. Counting from the start would
-// include a Save dialog's time (a profile that asks where to save files).
-function completedAtOnce(e, item) {
-  if (!item || item.state !== "complete" || !item.endTime) return false;
-  const from = e.targetAt ?? (item.startTime ? Date.parse(item.startTime) : NaN);
-  return Date.parse(item.endTime) - from < INSTALL_REFUSED_MS;
+// Inside the lock, for a desktop hand-off (installNeedsFlag) whose completion
+// was just recorded, with item its download: reads promptHold. "none": no
+// prompt held the download, so the entry is marked noPrompt and installBlocked
+// is recorded (see environment). That reading says only that nothing waited
+// for an answer: "Download as regular file" (no installer runs, the copy
+// stays), the default setting (the installer refuses at once and deletes the
+// copy), and a Cancel or Add answered within INSTALL_REFUSED_MS look the same
+// through chrome.downloads, and the copy is no evidence (anyone may remove
+// it), so the UI says what to check if no prompt appeared. Any later evidence
+// that an install worked retracts installBlocked (settleInstalled,
+// handleExtensionInstalled), and a noPrompt entry stays pending like any
+// other. "held": a prompt appeared, so the setting works: installBlocked is
+// retracted. Returns the entry.
+async function readPromptHold(e, item) {
+  if (e.confirmedAt || !e.version) return e;
+  const hold = promptHold(e, item);
+  if (hold === "held") await chrome.storage.local.remove("installBlocked");
+  if (hold !== "none") return e;
+  const { installWorkedAt = 0 } = await chrome.storage.local.get("installWorkedAt");
+  if (promptTime(e) <= installWorkedAt) return e; // an install worked since: the setting works
+  await chrome.storage.local.set({ installBlocked: { at: promptTime(e), hint: "flag", extensionId: e.extensionId } });
+  return { ...e, noPrompt: true };
+}
+
+// downloads.onChanged in the service worker (background.js): when the browser
+// names the file of a hand-off's download (delta.filename), its entry records
+// when (targetAt, namedAt), so the time survives the hand-off's page (a Save
+// dialog can outlast it). The entry is found by its download ID, else by the
+// download's URL (its blob URL) while the ID is not recorded yet.
+export async function noteDownloadNamed(delta) {
+  const seenAt = Date.now();
+  if (!delta || !delta.filename || !delta.filename.current) return;
+  await ready();
+  const waiting = (await listInstalls()).filter((e) => !e.downloadDone);
+  if (!waiting.length) return;
+  let url = null;
+  if (!waiting.some((e) => e.downloadId === delta.id)) {
+    const [item] = await chrome.downloads.search({ id: delta.id });
+    url = item ? item.url : null;
+    if (!url || !waiting.some((e) => e.downloadId === null && e.blobUrl === url)) return;
+  }
+  await withStateLock(async () => {
+    for (const e of await listInstalls()) {
+      if (e.downloadDone) continue;
+      if (e.downloadId === delta.id || (url && e.downloadId === null && e.blobUrl === url)) await putInstall(namedAt(e, seenAt));
+    }
+  });
 }
 
 // When the prompt of a download whose completion the sweep found appeared:
@@ -1569,24 +1585,6 @@ function completedAtOnce(e, item) {
 function completedAt(e, item) {
   const end = item && item.endTime ? Date.parse(item.endTime) : NaN;
   return Number.isFinite(end) ? end : e.startedAt ?? e.at;
-}
-
-// In the hand-off's page on desktop, after the download of a refusal
-// candidate completed (there it completes once the prompt is answered): judges
-// it (judgeRefusal) once the browser's file check had time to notice a deleted
-// copy. The sweep judges it as well, for a page that went away.
-async function watchRefusal(token) {
-  await sleep(cleanupTiming.retryMs);
-  const checkedAt = Date.now();
-  await chrome.downloads.search({});
-  await sleep(cleanupTiming.settleMs);
-  await withStateLock(async () => {
-    const e = await getInstall(token);
-    if (!e || !e.refusalCandidate || e.downloadId === null) return;
-    const [item] = await chrome.downloads.search({ id: e.downloadId });
-    await storeInstall(await judgeRefusal(e, item, checkedAt));
-  });
-  await refreshBadge();
 }
 
 // management.onInstalled: the browser installed info.id at info.version. Its
@@ -1667,7 +1665,6 @@ async function settleInstalled(info, ofVersion, applied, now, retry) {
     const confirmed = installed === applied[0].installed ? resolved[0] : null;
     for (let e of resolved) {
       e = e === confirmed ? { ...e, confirmedAt: now, signedWith: null } : { ...e, version: null, signedWith: null };
-      if (e.refusalCandidate) e.refusalCandidate = false; // installs work (judgeRefusal)
       if (e.downloadDone && e.downloadId !== null && !e.fileGone) {
         e = await deleteCopy(e, { quiet: true });
         if (!e.fileGone) retry.push(e.token);
@@ -1745,23 +1742,14 @@ export async function reconcileInstalls({ startedAt = null } = {}) {
 // installs, retries failed deletions, and forgets finished entries. A
 // hand-off whose page went away before its download ended never records the
 // end; the sweep reads it from the browser (completedAt: the browser's
-// completion time is the prompt's). It also judges refusal candidates
-// (judgeRefusal), so that does not depend on the hand-off's page staying
-// open; a download whose end the sweep finds becomes a refusal candidate
-// when it completed at once on desktop. The platform and the candidates are
-// decided under the lock, on the entries read there (an entry may have
-// changed since the snapshot taken before it); the browser's file check is
-// started before the lock for the entries seen then, and a candidate whose
-// copy still shows waits for the next sweep. Pending entries are never ended
-// here (reconcileInstalls).
+// completion time is the prompt's), and on desktop reads whether a prompt
+// held it (readPromptHold), on the entry read under the lock. It drops the
+// refusalCandidate of entries stored by earlier versions (a 3 s rule from the
+// download's start, judged by the copy): read under today's rule it would
+// misreport a prompt cancelled after a second or two. Pending entries are
+// never ended here (reconcileInstalls).
 export async function sweepDownloads(now = Date.now()) {
   await ready();
-  const pending = (await listInstalls()).filter((e) => !e.fileGone && !e.confirmedAt && (e.downloadId !== null || !e.downloadDone));
-  if (pending.some((e) => e.refusalCandidate) || (pending.some((e) => !e.downloadDone) && (await installNeedsFlag()))) {
-    // Starts the browser's file check, so the searches below see a deleted copy.
-    await chrome.downloads.search({});
-    await sleep(cleanupTiming.settleMs);
-  }
   await withStateLock(async () => {
     let needsFlag = null; // installNeedsFlag(), read once when an entry's end is found
     for (let e of await listInstalls()) {
@@ -1795,12 +1783,14 @@ export async function sweepDownloads(now = Date.now()) {
         if (failed) e = { ...e, version: null, signedWith: null }; // installs nothing
         if (e.promptAt == null) e = { ...e, promptAt: completedAt(e, item), ...completionBounds(e, item, now) };
         e = { ...e, downloadDone: true };
-        if (!e.confirmedAt && e.version && completedAtOnce(e, item) && (needsFlag ??= await installNeedsFlag())) e.refusalCandidate = true;
+        if (!failed && (needsFlag ??= await installNeedsFlag())) e = await readPromptHold(e, item);
       }
-      if (!e.fileGone && e.refusalCandidate) e = await judgeRefusal(e, (await chrome.downloads.search({ id: e.downloadId }))[0], now);
+      if ("refusalCandidate" in e) {
+        const { refusalCandidate, ...rest } = e; // an earlier version's (see above)
+        e = rest;
+      }
       const due = e.confirmedAt || failed || now - promptTime(e) >= PENDING_GRACE_MS;
       if (!e.fileGone && due) e = await deleteCopy(e);
-      if (e.fileGone && e.refusalCandidate) e = { ...e, refusalCandidate: false }; // its copy outlived the prompt: not refused
       await storeInstall(e);
     }
     await deleteReleasedKeys(now);
@@ -1811,10 +1801,9 @@ export async function sweepDownloads(now = Date.now()) {
 }
 
 // Schedules the next sweepDownloads (the service worker runs it on SWEEP_ALARM);
-// re-creating the alarm moves it, so at most one is pending. soon: in 30 s
-// (the shortest alarm), for a refusal candidate whose page may go away.
-function armSweep(soon = false) {
-  return chrome.alarms.create(SWEEP_ALARM, { delayInMinutes: soon ? 0.5 : PENDING_GRACE_MS / 60000 + 0.5 });
+// re-creating the alarm moves it, so at most one is pending.
+function armSweep() {
+  return chrome.alarms.create(SWEEP_ALARM, { delayInMinutes: PENDING_GRACE_MS / 60000 + 0.5 });
 }
 
 // Turns a .crx or .zip into an installable CRX after checking the archive.

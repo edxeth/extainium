@@ -26,11 +26,13 @@ function crxFilename(base) {
 // shows its "Add extension?" prompt. onTarget(seenAt) is awaited before that
 // with the time (Date.now()) this page first saw the download's file named:
 // the browser reports filename "" while it waits for a Save dialog, and the
-// path once the target is set (seen on ungoogled-chromium 158).
+// path once the target is set (seen on ungoogled-chromium 158). Not called
+// when the download had completed before this page first saw it named.
 // onUrl(url) is awaited before the download starts with the blob URL it
 // starts from (unique per call), so the caller can find the download by it
-// (downloads.search { url }) should this page go away before it learns the id. onStarted(id) is awaited as soon as the download id
-// is known, so the caller can track the file before it completes. A failed
+// (downloads.search { url }) should this page go away before it learns the
+// id. onStarted(id) is awaited as soon as the download id is known, so the
+// caller can track the file before it completes. A failed
 // download rejects; deleting what it left is the caller's job.
 export async function installCrx(crxBytes, name, { onUrl = async () => {}, onStarted = async () => {}, onTarget = async () => {} } = {}) {
   const url = URL.createObjectURL(new Blob([crxBytes], { type: CRX_MIME }));
@@ -84,7 +86,10 @@ export async function installCrx(crxBytes, name, { onUrl = async () => {}, onSta
     chrome.downloads.search({ id }).then(([item]) => {
       if (!item) return finish(new Error(`download #${id} of ${filename} vanished`));
       accept(item.danger);
-      target(item.filename);
+      // A file named before this page listened is timed only while the
+      // download still runs; seen complete, when it was named is not known
+      // here (the service worker notes it, noteDownloadNamed).
+      if (item.state === "in_progress") target(item.filename);
       onState(item.state, item.error);
     });
   });
