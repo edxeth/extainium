@@ -213,6 +213,8 @@ body.checking .appbar::after { opacity: 1; animation: indeterminate 1.4s linear 
 }
 .tab:not(:disabled):active { transform: none; }
 
+/* The popup's Update all queue (options.js runUpdateAll), above the Add form. */
+#panelList > .notice { margin-block-end: 12px; }
 .add { margin-block-end: 8px; }
 #checkInfo { margin-block: 12px 12px; font-variant-numeric: tabular-nums; }
 

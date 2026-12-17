@@ -145,18 +145,73 @@ export function popupSummary(view) {
 // needsOrigins over the entries.
 export const popupUpdateOrigins = (entries) => [...new Set(entries.flatMap((v) => v.needsOrigins || []))];
 
-// The Extensions page URL fragment that has the page install the updates of
-// record keys one at a time (popup Update all), and back: updateAllKeys(hash)
-// gives the keys of such a fragment, null for any other fragment.
-export const updateAllHash = (keys) => `#update=${keys.map(encodeURIComponent).join(",")}`;
-export function updateAllKeys(hash) {
-  const m = /^#update=(.+)$/s.exec(hash);
-  if (!m) return null;
-  try {
-    return m[1].split(",").map(decodeURIComponent);
-  } catch (e) {
-    throw new Error(`update all ${hash}: ${e.message}`);
+// The Extensions page URL fragment that carries the token of the popup's
+// update request (the lib's requestUpdates; the keys stay in session
+// storage), and back: updateTabToken(hash) gives the token of such a
+// fragment, null for any other fragment.
+export const updateTabHash = (token) => `#update=${token}`;
+export const updateTabToken = (hash) => (hash.startsWith("#update=") ? hash.slice("#update=".length) : null);
+
+// The popup's update actions, without the DOM (popup.js renders from it):
+// install(key, onStep(text), onWait() -> onRun) runs one update in the popup
+// (the lib's installUpdate through whenQueued) and resolves with its result,
+// or null when nothing was left to update; openTab(entries) hands entries to
+// an Extensions tab and closes the popup; onChange() after every change.
+// A row whose record needs a host goes to the tab too: a permission prompt
+// would close the popup. Opening the tab closes the popup, so it waits while
+// an update runs in the popup, and once it is opening nothing else starts.
+// The guards read this state, never the rendered buttons (they lag behind).
+// row(key): { busy, text, error } of the row's last Update, or null.
+export function popupUpdates({ install, openTab, onChange = () => {} }) {
+  const rows = new Map();
+  let opening = false;
+  const running = () => [...rows.values()].some((s) => s.busy);
+  const inTab = (v) => (v.needsOrigins || []).length > 0;
+  const set = (key, s) => {
+    if (s) rows.set(key, s);
+    else rows.delete(key);
+    onChange();
+  };
+  async function toTab(entries) {
+    opening = true;
+    onChange();
+    try {
+      await openTab(entries);
+    } catch (e) {
+      opening = false;
+      onChange();
+      throw e;
+    }
   }
+  const api = {
+    row: (key) => rows.get(key) || null,
+    // True while Update all can not start: an update runs here, or the tab is opening.
+    allBlocked: () => opening || running(),
+    // True while v's Update can not start.
+    blocked: (v) => opening || !!(rows.get(v.key) || {}).busy || (inTab(v) && running()),
+    // v's Update. Resolves once it ended here, or the tab was opened.
+    async update(v) {
+      if (api.blocked(v)) return;
+      if (inTab(v)) return toTab([v]);
+      set(v.key, { busy: true, text: "" });
+      try {
+        const done = await install(v.key, (text) => set(v.key, { busy: true, text }),
+          () => {
+            set(v.key, { busy: true, text: "Waiting for another action…" });
+            return () => set(v.key, { busy: true, text: "" });
+          });
+        set(v.key, done ? null : { text: "Nothing to update any more." });
+      } catch (error) {
+        set(v.key, { error });
+      }
+    },
+    // Update all of entries (the updates listed now).
+    async updateAll(entries) {
+      if (api.allBlocked() || !entries.length) return;
+      return toTab(entries);
+    },
+  };
+  return api;
 }
 
 // The keys of the popup's update entries in the order Update all installs

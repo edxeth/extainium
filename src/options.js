@@ -1,7 +1,7 @@
 import {
   addRepo, checkAll, checkRepo, chooseAsset, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
-  handOffState, importBackup, installFile, installRelease, installedOverview, linkInstalledToGithub, previewAdd, refreshBadge,
-  removeRepo, saveBackup, setGithubToken, setPrereleases, setTemplate, trackInstalled, trackInstalledFile, trackedView,
+  handOffState, importBackup, installFile, installRelease, installUpdate, installedOverview, linkInstalledToGithub, previewAdd, refreshBadge,
+  removeRepo, saveBackup, setGithubToken, setPrereleases, setTemplate, takeUpdateRequest, trackInstalled, trackInstalledFile, trackedView,
   whenQueued,
 } from "./lib/manager.js";
 import { getRepo, getSettings } from "./lib/store.js";
@@ -9,7 +9,7 @@ import { isPackageAsset, matchAssets } from "./lib/releases.js";
 import { friendly } from "./friendly.js";
 import {
   addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, isFileInstallEvent, listGroups, lookupGate, notAppliedText,
-  offersInstall, plural, popupUpdateOrigins, updateAllKeys,
+  offersInstall, plural, popupUpdateOrigins, updateTabToken,
 } from "./ui-logic.js";
 import { setTheme, startTheme } from "./theme.js";
 import { pageListing } from "./lib/pages.js";
@@ -1424,42 +1424,52 @@ chrome.permissions.onRemoved.addListener(() => showPageButton());
 showPageButton().catch((e) => say("pageButtonStatus", e.message, true));
 
 // The popup's Update all (and a row's Update that needs host access) opens
-// this page at #update=<keys> (popup.js): the popup dies at a permission or
-// install prompt, this tab does not. Hosts the records still need are asked
-// for in a click here (Allow and update in the status strip; Dismiss cancels).
-// Installs the listed records one at a time like each card's Update,
-// progress and errors on the card; a record no longer offering an update
-// (installed meanwhile, identity change, removed) is skipped. The fragment is
-// dropped first, so a reload does not start the queue again.
+// this page at #update=<token> (popup.js): the popup dies at a permission or
+// install prompt, this tab does not. The token names the keys the popup's
+// click stored (the lib's requestUpdates/takeUpdateRequest, used once), so a
+// page opened with a fragment another extension made runs nothing. The
+// fragment is dropped first, so a reload does not start the queue again.
+// Hosts the records still need are asked for in a click here (Allow and
+// update; Cancel ends the queue; a decline still runs it, and a record that
+// needs the host fails on its card). Then the records are updated one at a
+// time through the cards with the lib's installUpdate, which skips, under the
+// operation lock, a record no longer offering its update (installed or handed
+// off meanwhile, also by another tab or the popup). The queue's own notice at
+// the top of the list holds its buttons and status, so no other action's
+// message replaces them.
 async function runUpdateAll() {
-  let keys;
-  try {
-    keys = updateAllKeys(location.hash);
-  } catch (e) {
-    const f = friendly(e);
-    return showMessage(f.text, true, f.detail);
-  } finally {
-    if (location.hash.startsWith("#update=")) history.replaceState(null, "", location.pathname + location.search);
-  }
-  if (!keys) return;
+  const token = updateTabToken(location.hash);
+  if (token === null) return;
+  history.replaceState(null, "", location.pathname + location.search);
+  const box = h("section", { className: "notice", "aria-live": "polite", "aria-label": "Update all" });
+  $("panelList").prepend(box);
+  const close = h("button", { "data-ctl": "update-all-close", onclick: () => box.remove() }, "Close");
+  const show = (text, ...buttons) => box.replaceChildren(h("p", {}, text), buttons.length ? h("div", { className: "card-actions" }, buttons) : "");
+  const keys = await takeUpdateRequest(token);
+  if (!keys) return show("This update request was already used or has expired. Use Update all in the toolbar popup again.", close);
   const missing = popupUpdateOrigins((await trackedView()).filter((v) => keys.includes(v.key)));
   if (missing.length) {
     // chrome.permissions.request needs a gesture: the popup's click is gone with the popup.
-    // Declined, the updates still run; a record that needs the host fails on its card.
-    await new Promise((resolve) => {
+    const go = await new Promise((resolve) => {
       const allow = h("button", {
         className: "primary", "data-ctl": "allow-update-all",
-        onclick: (e) => setBusy(e.currentTarget, true) || askOrigins((req) => chrome.permissions.request(req), missing, { required: false }).catch(console.error).then(resolve),
+        onclick: (e) => {
+          setBusy(e.currentTarget, true);
+          askOrigins((req) => chrome.permissions.request(req), missing, { required: false }).catch(console.error).then(() => resolve(true));
+        },
       }, "Allow and update");
-      showMessage(h("span", {},
-        `To update, Extainium needs access to ${missing.map(hostOf).join(", ")}. `, allow));
+      const cancel = h("button", { "data-ctl": "cancel-update-all", onclick: () => resolve(false) }, "Cancel");
+      show(`To update, Extainium needs access to ${missing.map(hostOf).join(", ")}.`, allow, cancel);
     });
+    if (!go) return show("Update all cancelled. Nothing was installed.", close);
   }
-  showMessage(`Updating ${plural(keys.length, "extension", "extensions")} one at a time. Each card shows its progress.`);
+  show(`Updating ${plural(keys.length, "extension", "extensions")} one at a time. Each card shows its progress.`);
+  let skipped = 0;
   for (const key of keys) {
-    const v = (await trackedView()).find((x) => x.key === key);
-    if (!v || v.state !== "update" || !offersInstall(v)) continue;
-    await cardAct(key, (progress) => installRelease(key, undefined, progress).then(() => null), "Update");
+    await cardAct(key, (progress) => installUpdate(key, progress).then((done) => {
+      if (!done) skipped++;
+      return null;
+    }), "Update");
   }
-  showMessage("Updates finished. A card that failed says why.");
+  show(`Updates finished${skipped ? `; ${plural(skipped, "extension had", "extensions had")} nothing to update any more` : ""}. A card that failed says why.`, close);
 }

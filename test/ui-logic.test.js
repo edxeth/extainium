@@ -11,7 +11,7 @@ import { CWS_ORIGINS } from "../src/lib/sources.js";
 import { updatesXml } from "../scripts/release-files.js";
 import {
   addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, isFileInstallEvent, listGroups, lookupGate, offersInstall, popupSummary,
-  popupUpdateOrigins, updateAllHash, updateAllKeys, updateQueue, waitingForBrowser,
+  popupUpdateOrigins, popupUpdates, updateQueue, updateTabHash, updateTabToken, waitingForBrowser,
 } from "../src/ui-logic.js";
 import { fakeChrome, fakeGithub } from "./helpers/fake-chrome.js";
 import { JUST_BLACK, REAL_APPS, fakeUpdateServers, fixtureText } from "./helpers/fake-update.js";
@@ -125,20 +125,83 @@ test("the popup asks once for every host its update actions need", () => {
   assert.deepEqual(popupUpdateOrigins([]), []);
 });
 
-// Requirement: Update all hands its list of record keys to an Extainium tab in the
-// URL fragment; the page reads back exactly those keys, in order, and nothing from
-// any other fragment.
-test("the Update all fragment gives back the keys it was made of, in order", () => {
-  const key = fc.oneof(
-    fc.tuple(fc.stringMatching(/^[a-z0-9-]{1,12}$/), fc.stringMatching(/^[A-Za-z0-9._-]{1,12}$/)).map(([o, r]) => `${o}/${r}`),
-    fc.stringMatching(/^[a-p]{32}$/).map((id) => `cws:${id}`),
-    fc.string({ minLength: 1, unit: "grapheme" }),
-  );
-  fc.assert(fc.property(fc.array(key, { minLength: 1 }), (keys) => {
-    assert.deepEqual(updateAllKeys(updateAllHash(keys)), keys);
-  }));
-  for (const hash of ["", "#", "#update", "#update=", "#other=a%2Fb", "#tab=tools"]) assert.equal(updateAllKeys(hash), null, hash);
-  assert.throws(() => updateAllKeys("#update=a%2"), /^Error: update all #update=a%2: /);
+// Requirement: the Extensions tab's URL carries only the request token; the keys
+// stay in session storage (update-all.test.js, review F1).
+test("the update tab fragment carries the request token and nothing else", () => {
+  fc.assert(fc.property(fc.uuid(), (token) => assert.equal(updateTabToken(updateTabHash(token)), token)));
+  for (const hash of ["", "#", "#update", "#other=x", "#tab=tools"]) assert.equal(updateTabToken(hash), null, hash);
+});
+
+// The popup's update actions with an install and a tab opener the test settles by hand.
+function popupFake() {
+  const installs = [];
+  const tabs = [];
+  const u = popupUpdates({
+    install: (key, onStep, onWait) => new Promise((resolve, reject) => installs.push({ key, onStep, onWait, resolve, reject })),
+    openTab: (entries) => new Promise((resolve, reject) => tabs.push({ keys: entries.map((v) => v.key), resolve, reject })),
+  });
+  return { u, installs, tabs };
+}
+const upd = (key, needsOrigins = []) => ({ key, needsOrigins });
+
+// Review F4: opening the tab closes the popup, so Update all (and a row that goes
+// to the tab) waits while a row's update runs in the popup, judged on the live
+// state at once after the row's click, not on rendered buttons.
+test("the popup's Update all and tab-bound rows wait while a row update runs, and nothing starts once the tab is opening", async () => {
+  const { u, installs, tabs } = popupFake();
+  const a = upd("a/b");
+  const cws = upd("cws:x", ["https://clients2.google.com/*"]);
+  const row = u.update(a);
+  assert.equal(installs.length, 1);
+  u.updateAll([a, cws]);
+  u.update(cws);
+  assert.deepEqual(tabs, [], "no tab while the row's update runs");
+  assert.equal(u.allBlocked(), true);
+  assert.equal(u.blocked(cws), true);
+  assert.equal(u.blocked(upd("c/d")), false, "another popup row may queue behind it");
+  u.update(a);
+  assert.equal(installs.length, 1, "a busy row does not start twice");
+  installs[0].resolve({ version: "2" });
+  await row;
+  assert.equal(u.row("a/b"), null);
+  u.updateAll([a, cws]);
+  assert.deepEqual(tabs.map((t) => t.keys), [["a/b", "cws:x"]]);
+  u.updateAll([a]);
+  u.update(upd("c/d"));
+  u.update(cws);
+  assert.equal(tabs.length, 1, "opening once");
+  assert.equal(installs.length, 1, "nothing starts in a closing popup");
+});
+
+// Requirement: a row whose record needs a host updates in the tab (a permission prompt closes the popup).
+test("a popup row that needs a host goes to the tab with that row only", async () => {
+  const { u, installs, tabs } = popupFake();
+  u.update(upd("cws:x", ["https://clients2.google.com/*"]));
+  assert.deepEqual([installs.length, tabs.map((t) => t.keys)], [0, [["cws:x"]]]);
+});
+
+// Requirement: a row's progress, wait, skip and failure stay on that row.
+test("a popup row shows its step, its wait, a skipped update and its error", async () => {
+  const { u, installs, tabs } = popupFake();
+  const done = u.update(upd("a/b"));
+  installs[0].onStep("Downloading x…");
+  assert.deepEqual(u.row("a/b"), { busy: true, text: "Downloading x…" });
+  const run = installs[0].onWait();
+  assert.deepEqual(u.row("a/b"), { busy: true, text: "Waiting for another action…" });
+  run();
+  installs[0].resolve(null);
+  await done;
+  assert.deepEqual(u.row("a/b"), { text: "Nothing to update any more." });
+  const failed = u.update(upd("a/b"));
+  const error = new Error("download x: HTTP 404");
+  installs[1].reject(error);
+  await failed;
+  assert.deepEqual(u.row("a/b"), { error });
+  // A tab that could not be opened re-enables Update all.
+  const opened = u.updateAll([upd("a/b"), upd("c/d")]);
+  tabs[0].reject(new Error("tabs.create failed"));
+  await assert.rejects(opened, /tabs\.create failed/);
+  assert.equal(u.allBlocked(), false);
 });
 
 // Requirement: Update all installs Extainium itself last: once its update applies,

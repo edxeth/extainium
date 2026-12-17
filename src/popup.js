@@ -1,6 +1,6 @@
-import { installRelease, trackedView, whenQueued } from "./lib/manager.js";
+import { installUpdate, requestUpdates, trackedView, whenQueued } from "./lib/manager.js";
 import { friendly } from "./friendly.js";
-import { cardId, checkLine, plural, popupSummary, updateAllHash, updateQueue, waitingForBrowser } from "./ui-logic.js";
+import { cardId, checkLine, plural, popupSummary, popupUpdates, updateQueue, updateTabHash, waitingForBrowser } from "./ui-logic.js";
 import { startTheme } from "./theme.js";
 import { githubListing, pageListing } from "./lib/pages.js";
 import { pageOptionsUrl } from "./page-button.js";
@@ -45,65 +45,40 @@ function avatar(v) {
 
 const titleOf = (v) => (v.ext ? v.ext.name : v.title || v.key);
 
-// A row's Update: key -> { busy, text (its step while busy), error: friendly() }.
-// It stays on the row after its record left the updates (the error of an
-// update that found an identity change shows on that attention row).
-const rowStatus = new Map();
-const anyBusy = () => [...rowStatus.values()].some((s) => s.busy);
-const WAITING = "Waiting for another action…";
+// The rows' Update and Update all (ui-logic popupUpdates): a row updates
+// here unless its record needs a host; Update all, and such a row, go to an
+// Extensions tab (openUpdateTab).
+const updates = popupUpdates({
+  install: (key, onStep, onWait) => whenQueued(onWait, () => installUpdate(key, onStep)),
+  openTab: openUpdateTab,
+  onChange: () => render(),
+});
 
+// A row's step, skip note or error (friendly()), also on the attention row its record moved to.
 function rowNote(key) {
-  const s = rowStatus.get(key);
+  const s = updates.row(key);
   if (!s) return null;
   if (s.error) {
-    return h("span", { className: "row-error error", id: `note-${cardId(key)}` }, s.error.text,
-      s.error.detail && s.error.detail !== s.error.text ? h("span", { className: "detail" }, s.error.detail) : null);
+    const f = friendly(s.error, { retry: "Update" });
+    return h("span", { className: "row-error error", id: `note-${cardId(key)}` }, f.text,
+      f.detail && f.detail !== f.text ? h("span", { className: "detail" }, f.detail) : null);
   }
   return s.text ? h("span", { className: "row-step", id: `note-${cardId(key)}` }, s.text) : null;
 }
 
-// Runs one update in this popup. The hand-off survives the popup closing (at
-// the browser's prompt or a tap elsewhere): the browser keeps the download and
-// the lib's sweep and install events resolve its entry; an update cut before
-// its hand-off installs nothing, and the row offers it again.
-async function updateOne(key) {
-  const set = (s) => {
-    rowStatus.set(key, s);
-    render();
-  };
-  set({ busy: true, text: "" });
-  try {
-    const wait = () => {
-      set({ busy: true, text: WAITING });
-      return () => set({ busy: true, text: "" });
-    };
-    await whenQueued(wait, () => installRelease(key, undefined, (step) => set({ busy: true, text: step })));
-    rowStatus.delete(key);
-  } catch (e) {
-    console.error(e);
-    rowStatus.set(key, { error: friendly(e, { retry: "Update" }) });
-  }
-  await render();
-}
-
+// A row updating here: the hand-off survives the popup closing (at the
+// browser's prompt or a tap elsewhere): the browser keeps the download and the
+// lib's sweep and install events resolve its entry; an update cut before its
+// hand-off installs nothing, and the row offers it again.
 function updateButton(v) {
-  const busy = !!(rowStatus.get(v.key) || {}).busy;
-  const inTab = (v.needsOrigins || []).length > 0;
-  // Opening the tab closes this popup: it waits while an update runs here.
-  const blocked = busy || (inTab && anyBusy());
+  const busy = !!(updates.row(v.key) || {}).busy;
   return h("button", {
     className: "row-action primary", "data-ctl": "update", "aria-label": `Update ${titleOf(v)}`,
     // The focused button reads its row's step or error.
     ...(rowNote(v.key) ? { "aria-describedby": `note-${cardId(v.key)}` } : {}),
     // aria-disabled, not disabled, so the button keeps focus while it runs.
-    "aria-disabled": String(blocked), "aria-busy": String(busy),
-    onclick: () => {
-      if ((rowStatus.get(v.key) || {}).busy || (inTab && anyBusy())) return;
-      // A permission prompt closes the popup (desktop: crbug 41452827), so a row that
-      // needs host access updates in a tab, which asks in its own click.
-      if (inTab) openUpdateTab([v]);
-      else updateOne(v.key);
-    },
+    "aria-disabled": String(updates.blocked(v)), "aria-busy": String(busy),
+    onclick: () => updates.update(v).catch((e) => showErrors([e.message], "Update failed")),
   }, busy ? "Updating…" : "Update");
 }
 
@@ -151,8 +126,8 @@ function render() {
 
 async function renderNow() {
   const view = await trackedView();
-  const { state, updates, attention, notApplied, headline: summary } = popupSummary(view);
-  currentUpdates = updates;
+  const { state, updates: listed, attention, notApplied, headline: summary } = popupSummary(view);
+  currentUpdates = listed;
   document.body.dataset.state = state;
   // A live region: write only a changed headline, so a check with the same result is not read twice.
   if ($("summary").textContent !== summary) $("summary").textContent = summary;
@@ -161,17 +136,17 @@ async function renderNow() {
   // Rows are rebuilt: focus goes back to the same control of the same row.
   const active = document.activeElement;
   const focusKey = active && active.dataset && active.dataset.ctl && active.closest("[data-key]")?.dataset.key;
-  $("updates").replaceChildren(...updates.map((v) => row(v, updateButton(v))), ...attention.map(attentionRow), ...notApplied.map((v) => row(v)));
+  $("updates").replaceChildren(...listed.map((v) => row(v, updateButton(v))), ...attention.map(attentionRow), ...notApplied.map((v) => row(v)));
   if (focusKey && !active.isConnected) {
     $("updates").querySelector(`[data-key="${CSS.escape(focusKey)}"] [data-ctl="${CSS.escape(active.dataset.ctl)}"]`)?.focus({ preventScroll: true });
   }
   // Update all from two updates on; with updates it is the primary action. While a
   // row's update runs here it waits: opening the tab closes this popup.
-  $("updateAll").hidden = updates.length < 2;
-  $("updateAll").setAttribute("aria-disabled", String(anyBusy()));
+  $("updateAll").hidden = listed.length < 2;
+  $("updateAll").setAttribute("aria-disabled", String(updates.allBlocked()));
   // One filled action: Update all with updates listed, else Add this page, else Open Extainium.
-  $("addPage").className = updates.length ? "" : "primary";
-  $("open").className = updates.length || !$("addPage").hidden ? "" : "primary";
+  $("addPage").className = listed.length ? "" : "primary";
+  $("open").className = listed.length || !$("addPage").hidden ? "" : "primary";
   const { lastCheck } = await chrome.storage.local.get("lastCheck");
   const tracked = state === "current" ? `${plural(view.length, "extension", "extensions")} tracked · ` : "";
   $("lastCheck").textContent = state === "empty" ? "" : tracked + checkLine(lastCheck, view, when);
@@ -215,17 +190,18 @@ $("open").addEventListener("click", () => chrome.runtime.openOptionsPage());
 // Update all runs in a new Extainium tab, not here: the popup closes at a
 // permission prompt (desktop: crbug 41452827), at an install prompt or a tap
 // elsewhere (Android), and its script with it, which would stop the queue
-// after the first update. The tab (options.js, #update=) asks for missing
-// hosts in its own click, then installs the keys one at a time, each card
-// showing its progress and error. Opened at once in the click, before any await.
-function openUpdateTab(entries) {
-  const url = chrome.runtime.getURL("options.html") + updateAllHash(updateQueue(entries, chrome.runtime.id));
-  chrome.tabs.create({ url }).then(() => window.close(), (e) => showErrors([e.message], "Update failed"));
+// after the first update. The keys go to the tab through the lib's
+// requestUpdates (session storage, one-time token in the URL), so only this
+// click starts a queue; the tab (options.js runUpdateAll) asks for missing
+// hosts in its own click, then installs the keys one at a time.
+async function openUpdateTab(entries) {
+  const token = await requestUpdates(updateQueue(entries, chrome.runtime.id));
+  await chrome.tabs.create({ url: chrome.runtime.getURL("options.html") + updateTabHash(token) });
+  window.close();
 }
 
 $("updateAll").addEventListener("click", () => {
-  if ($("updateAll").getAttribute("aria-disabled") === "true" || !currentUpdates.length) return;
-  openUpdateTab(currentUpdates);
+  updates.updateAll(currentUpdates).catch((e) => showErrors([e.message], "Update all failed"));
 });
 
 // Background changes (a check, an install the browser confirmed) show at once.
