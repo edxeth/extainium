@@ -228,6 +228,14 @@ test("the file install status says added only on the browser's evidence and repl
   for (const state of [null, "pending", "confirmed"]) assert.ok(fileInstallStatus(state, watch("1.0"), "1.0").text, String(state));
 });
 
+// Brief 2026-12-17: a CRX the desktop browser saved as a plain file says so, not "if you clicked Add".
+test("the file install status says when the browser saved the file instead of installing it", () => {
+  const watch = { id: ID, version: "1.0", name: "Example", fromVersion: null };
+  const saved = fileInstallStatus("saved", watch, null);
+  assert.equal(saved.kind, "saved");
+  assert.notEqual(saved.text, fileInstallStatus("pending", watch, null).text);
+});
+
 // The browser reports a file's manifest version "1.03" as "1.3" (Chromium's base::Version).
 test("the install from a file reads the browser's 1.3 as the file's 1.03", () => {
   const watch = { id: ID, version: "1.03", name: "Example", fromVersion: "1.2" };

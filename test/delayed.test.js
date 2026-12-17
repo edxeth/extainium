@@ -87,9 +87,13 @@ async function twoBuilds(opts = {}) {
 // The user answers the prompt a while after it appeared (a desktop download
 // completes once the prompt is answered); accept: the installer deletes the
 // copy (Chromium does this before it decides to delay the update).
+// The hand-off's start and the time its file was named move 10 s back.
 function answerPrompt(env, { accept }) {
   env.hooks.beforeSet = async (obj) => {
-    for (const v of Object.values(obj)) if (v && v.token && v.startedAt && !v.downloadDone) v.startedAt -= 10000;
+    for (const v of Object.values(obj)) {
+      if (v && v.token && v.startedAt && !v.downloadDone) v.startedAt -= 10000;
+      if (v && v.token && v.targetAt && !v.downloadDone) v.targetAt -= 10000;
+    }
   };
   env.onDownloadStarted = async (id) => { if (accept) env.files.get(id).exists = false; };
 }

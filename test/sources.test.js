@@ -528,10 +528,6 @@ test("installBlocked stays unset on Android, with Titanium's helper, when the co
   assert.equal((await environment()).installNeedsFlag, false);
   await quickRefusedInstall(titanium);
   assert.equal((await environment()).installBlocked, null, "Titanium's helper");
-  const kept = profile({ platform: "desktop" });
-  fakeGithub([]);
-  await quickRefusedInstall(kept, { fileGone: false });
-  assert.equal((await environment()).installBlocked, null, "the copy remains");
   const cleared = profile({ platform: "desktop" });
   fakeGithub([]);
   await quickRefusedInstall(cleared);
@@ -558,27 +554,162 @@ test("on desktop, a refused install whose page went away before its download end
   // and deleted the copy, and no page heard of it.
   const f = env.files.get(1);
   Object.assign(f, { state: "complete", endTime: new Date(Date.parse(f.startTime) + 15).toISOString(), exists: false });
-  await manager.sweepDownloads();
+  await manager.sweepDownloads(Date.now() + 1000); // the sweep armed for a desktop hand-off comes within REFUSAL_JUDGE_MS
   const { installBlocked } = await environment();
   assert.equal(installBlocked && installBlocked.hint, "flag");
 });
 
-test("on desktop, a refused install whose copy vanished after its page's check is detected by the sweep; a copy that stays is not", async () => {
+// ---- a CRX saved as a plain file (extension-mime-request-handling "Download as regular file") ----
+// Chromium 158 (ungoogled add-flag-to-configure-extension-downloading.patch):
+// with that setting extensions::util::IsExtensionDownload is false, so no
+// CrxInstaller runs: the download completes as soon as its file is written and
+// the copy stays (no prompt, no install event).
+
+// Brief 2026-12-17: the card and the banner say the browser saved the file.
+test("on desktop, a CRX that completed at once and whose copy stays was saved as a plain file: the hand-off and the banner say so", async () => {
   const env = profile({ platform: "desktop" });
   fakeGithub([]);
-  await quickRefusedInstall(env, { fileGone: false }); // the page's check still sees the copy
+  const res = await installFile(RSA_CRX, "x.crx"); // completes at once, the copy stays
+  assert.equal(await manager.handOffState(res.token), "pending", "not judged before the browser's file check");
+  await sleep(50); // the page's check (watchRefusal) after cleanupTiming
+  assert.equal(await manager.handOffState(res.token), "saved");
+  const { installBlocked } = await environment();
+  assert.equal(installBlocked && installBlocked.hint, "file");
+  assert.equal(installBlocked.extensionId, RSA_ID);
+  assert.deepEqual(env.removed, [], "the copy is Extainium's to delete only after the grace period");
+});
+
+// Brief 2026-12-17: a card of a tracked record says it too (trackedView pendingInstall).
+test("on desktop, a store install saved as a plain file marks the card's pending install", async () => {
+  const env = profile({ platform: "desktop" });
+  fakeGithub([]);
+  fakeUpdateServers({ cws: { [JUST_BLACK]: REAL_APPS.get(JUST_BLACK) }, files: { [JUST_BLACK_CODEBASE]: fixtureBytes("cws-just-black-3.crx") } });
+  await addRepo(JUST_BLACK);
+  await installRelease(JB_KEY);
+  await sleep(50);
+  const [view] = await trackedView();
+  assert.equal(view.state, "not-applied");
+  assert.equal(view.pendingInstall.savedAsFile, true);
+  assert.equal((await environment()).installBlocked?.hint, "file");
+  assert.equal(env.removed.length, 0);
+});
+
+// Brief 2026-12-17 + probe on ungoogled-chromium 158.0.8127.88: a fresh
+// profile asks where to save the plain download; the item has filename ""
+// until the user picks a place, then completes within milliseconds.
+test("on desktop, a plain download that waited for the browser's Save dialog counts from when its file was named", async () => {
+  const env = profile({ platform: "desktop" });
+  fakeGithub([]);
+  env.newDownloadState = "in_progress";
+  env.onDownloadStarted = async (id) => {
+    Object.assign(env.files.get(id), { filename: "", startTime: new Date(Date.now() - 30000).toISOString() }); // the Save dialog is open
+  };
+  const handing = installFile(RSA_CRX, "x.crx");
+  while (!env.changedListeners.size) await sleep(1);
+  await sleep(manager.INSTALL_REFUSED_MS + 100); // the user picks a place
+  const f = env.files.get(1);
+  f.filename = "/home/u/Downloads/Example-1_0";
+  env.emitChanged({ id: 1, filename: { previous: "", current: f.filename } });
+  await sleep(5);
+  Object.assign(f, { state: "complete", endTime: new Date().toISOString() });
+  env.emitChanged({ id: 1, state: { previous: "in_progress", current: "complete" } });
+  const res = await handing;
+  await sleep(50);
+  assert.equal(await manager.handOffState(res.token), "saved");
+  assert.equal((await environment()).installBlocked?.hint, "file");
+});
+
+// Brief 2026-12-17: not while the prompt waits, nor once it was answered.
+test("on desktop, a download held by the Add extension prompt is not read as saved or refused", async () => {
+  const env = profile({ platform: "desktop" });
+  fakeGithub([]);
+  env.newDownloadState = "in_progress"; // the file is named; the prompt holds the completion
+  const handing = installFile(RSA_CRX, "x.crx");
+  while (!env.changedListeners.size) await sleep(1);
+  await sleep(30);
+  await manager.sweepDownloads(Date.now() + 60000);
+  assert.equal((await environment()).installBlocked, null, "the prompt is not answered yet");
+  // Cancelled after a second and a half: the copy stays (crx_installer.cc OnInstallPromptDone deletes nothing).
+  const f = env.files.get(1);
+  Object.assign(f, { state: "complete", endTime: new Date(Date.now() + 1500).toISOString() });
+  env.emitChanged({ id: 1, state: { previous: "in_progress", current: "complete" } });
+  const res = await handing;
+  await sleep(50);
+  await manager.sweepDownloads(Date.now() + 60000);
+  assert.equal(await manager.handOffState(res.token), "pending");
   assert.equal((await environment()).installBlocked, null);
-  env.files.get(1).exists = false; // the installer deleted it later; the page is gone
+});
+
+// Worker report 2026-12-17 (Playwright's copies vanished later): a copy the
+// page's check saw is a saved file; removing it later is no refusal.
+test("on desktop, a saved copy removed later by other means does not raise the refusal banner", async () => {
+  const env = profile({ platform: "desktop" });
+  fakeGithub([]);
+  await quickRefusedInstall(env, { fileGone: false }); // the page's check sees the copy
+  assert.equal((await environment()).installBlocked?.hint, "file");
+  env.files.get(1).exists = false; // removed by something else
   await manager.sweepDownloads();
-  assert.equal((await environment()).installBlocked?.hint, "flag");
+  assert.equal((await environment()).installBlocked?.hint, "file");
 
   const kept = profile({ platform: "desktop" });
   fakeGithub([]);
   await quickRefusedInstall(kept, { fileGone: false });
   await manager.sweepDownloads(Date.now() + manager.PENDING_GRACE_MS + 1000);
   assert.deepEqual(kept.removed, [1], "the copy outlived the prompt's grace period and was deleted");
-  await manager.sweepDownloads(Date.now() + 2 * manager.PENDING_GRACE_MS);
+  assert.equal((await environment()).installBlocked?.hint, "file");
+});
+
+// Brief 2026-12-17: the installer deletes a refused copy as the download
+// completes (crx_installer.cc ReportFailureFromUIThread, CleanupTempFiles);
+// a copy first found gone long after that may have been removed by anyone.
+test("on desktop, a copy first found gone long after its download completed raises no banner", async () => {
+  const env = profile({ platform: "desktop" });
+  fakeGithub([]);
+  env.newDownloadState = "in_progress";
+  const { promise: started, resolve } = Promise.withResolvers();
+  env.onDownloadStarted = async () => resolve();
+  installFile(RSA_CRX, "x.crx"); // its page goes away below
+  await started;
+  while (!env.changedListeners.size) await sleep(1);
+  env.locks.abandon(OP);
+  const f = env.files.get(1);
+  Object.assign(f, { state: "complete", endTime: new Date(Date.parse(f.startTime) + 15).toISOString(), exists: false });
+  await manager.sweepDownloads(Date.now() + manager.REFUSAL_JUDGE_MS + 1000);
   assert.equal((await environment()).installBlocked, null);
+});
+
+// The browser checks files at most every 10 s (downloads_api.cc
+// CheckForHistoryFilesRemoval): a check right after the completion may
+// predate it, so the copy's presence then proves nothing.
+test("on desktop, a sweep right after the completion leaves the judgement to a later check", async () => {
+  const env = profile({ platform: "desktop" });
+  fakeGithub([]);
+  env.newDownloadState = "in_progress";
+  const { promise: started, resolve } = Promise.withResolvers();
+  env.onDownloadStarted = async () => resolve();
+  installFile(RSA_CRX, "x.crx");
+  await started;
+  while (!env.changedListeners.size) await sleep(1);
+  env.locks.abandon(OP);
+  const f = env.files.get(1);
+  const end = Date.now();
+  Object.assign(f, { state: "complete", endTime: new Date(end).toISOString() });
+  await manager.sweepDownloads(end);
+  assert.equal((await environment()).installBlocked, null, "too early to tell");
+  await manager.sweepDownloads(end + 20000);
+  assert.equal((await environment()).installBlocked?.hint, "file");
+});
+
+// The sweep judges a hand-off whose page went away; it must come within REFUSAL_JUDGE_MS.
+test("on desktop, a hand-off arms the sweep soon enough to judge a refusal after its page went away", async () => {
+  const env = profile({ platform: "desktop" });
+  fakeGithub([]);
+  env.newDownloadState = "in_progress";
+  installFile(RSA_CRX, "x.crx"); // its page goes away during the download
+  while (!env.changedListeners.size) await sleep(1);
+  env.locks.abandon(OP);
+  const { delayInMinutes } = env.alarms.get(manager.SWEEP_ALARM);
+  assert.ok(delayInMinutes * 60000 + 2 * manager.cleanupTiming.settleMs < manager.REFUSAL_JUDGE_MS, String(delayInMinutes));
 });
 
 // Closure review F9 (repro sweep-races.mjs, first case): a hand-off's
@@ -608,7 +739,7 @@ test("on desktop, a sweep judges a refused download whose start was recorded jus
   while ((await navigator.locks.query()).pending.filter((x) => x.name === STATE).length < 2) await sleep(1);
   release();
   await Promise.all([locker, started, sweeping]);
-  await manager.sweepDownloads();
+  await manager.sweepDownloads(Date.now() + 1000); // the next sweep, after the browser's file check could run
   assert.equal((await environment()).installBlocked?.hint, "flag");
 });
 

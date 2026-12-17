@@ -36,10 +36,10 @@
   </header>
 
   <main>
-    <!-- Desktop only: the first install was refused because of a browser flag. -->
+    <!-- Desktop only: an install was refused, or saved as a plain file, because of a browser flag. -->
     <section id="flagBanner" class="notice banner" aria-labelledby="flagTitle" hidden>
       <h2 id="flagTitle">Installs need one browser setting</h2>
-      <p>This browser refused the install. Open <code id="flagPath">chrome://flags/#extension-mime-request-handling</code>, set it to <strong>Always prompt for install</strong>, then relaunch the browser.</p>
+      <p><span id="flagWhy">This browser refused the install.</span> Open <code id="flagPath">chrome://flags/#extension-mime-request-handling</code>, set it to <strong>Always prompt for install</strong>, then relaunch the browser.</p>
       <div class="actions">
         <button id="flagCopy" class="btn">Copy flag address</button>
         <button id="flagDismiss" class="btn ghost">Dismiss</button>

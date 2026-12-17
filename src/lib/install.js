@@ -23,13 +23,16 @@ function crxFilename(base) {
 }
 
 // Resolves with the download id once the CRX is downloaded; the browser then
-// shows its "Add extension?" prompt. onUrl(url) is awaited before the download
-// starts with the blob URL it starts from (unique per call), so the caller can
-// find the download by it (downloads.search { url }) should this page go away
-// before it learns the id. onStarted(id) is awaited as soon as the download id
+// shows its "Add extension?" prompt. onTarget(seenAt) is awaited before that
+// with the time (Date.now()) this page first saw the download's file named:
+// the browser reports filename "" while it waits for a Save dialog, and the
+// path once the target is set (seen on ungoogled-chromium 158).
+// onUrl(url) is awaited before the download starts with the blob URL it
+// starts from (unique per call), so the caller can find the download by it
+// (downloads.search { url }) should this page go away before it learns the id. onStarted(id) is awaited as soon as the download id
 // is known, so the caller can track the file before it completes. A failed
 // download rejects; deleting what it left is the caller's job.
-export async function installCrx(crxBytes, name, { onUrl = async () => {}, onStarted = async () => {} } = {}) {
+export async function installCrx(crxBytes, name, { onUrl = async () => {}, onStarted = async () => {}, onTarget = async () => {} } = {}) {
   const url = URL.createObjectURL(new Blob([crxBytes], { type: CRX_MIME }));
   const filename = crxFilename(name);
   try {
@@ -48,13 +51,19 @@ export async function installCrx(crxBytes, name, { onUrl = async () => {}, onSta
   await onStarted(id);
   return new Promise((resolve, reject) => {
     let settled = false;
+    let targetSeen = null; // onTarget's promise, once called
+    const target = (filename) => {
+      if (filename && !targetSeen) targetSeen = onTarget(Date.now());
+    };
     const finish = (err) => {
       if (settled) return;
       settled = true;
       chrome.downloads.onChanged.removeListener(onChanged);
       URL.revokeObjectURL(url);
-      if (err) reject(err);
-      else resolve(id);
+      if (err) {
+        if (targetSeen) targetSeen.catch(() => {}); // the download's error is the one reported
+        reject(err);
+      } else Promise.resolve(targetSeen).then(() => resolve(id), reject);
     };
     const accept = (danger) => {
       if (danger && danger !== "safe" && danger !== "accepted") {
@@ -68,12 +77,14 @@ export async function installCrx(crxBytes, name, { onUrl = async () => {}, onSta
     const onChanged = (delta) => {
       if (delta.id !== id) return;
       accept(delta.danger && delta.danger.current);
+      target(delta.filename && delta.filename.current);
       onState(delta.state && delta.state.current, delta.error && delta.error.current);
     };
     chrome.downloads.onChanged.addListener(onChanged);
     chrome.downloads.search({ id }).then(([item]) => {
       if (!item) return finish(new Error(`download #${id} of ${filename} vanished`));
       accept(item.danger);
+      target(item.filename);
       onState(item.state, item.error);
     });
   });

@@ -220,11 +220,17 @@ stays dismissed across updates.
 
 The same hand-off installs on desktop ungoogled-chromium only with
 `chrome://flags/#extension-mime-request-handling` set to "Always prompt for
-install" (see Install). Without it the download completes and nothing
-installs; Extainium notices that (the browser deletes the copy at once) and
-says so, also when the page that started the install was closed meanwhile
-(the background clean-up checks it). An **Add** answered within moments looks
-the same, so the hint disappears as soon as the browser reports that install. ungoogled-chromium does not update extensions by itself, so track
+install" (see Install). Without it the download completes within moments of
+the browser naming the file, and nothing installs: with the default setting
+the browser refuses the file and deletes it; with "Download as regular file"
+it saves the file (after its Save dialog, when it asks where to save files).
+Extainium notices either about 12 seconds later, says so in a banner with the
+setting to change, and the card says that the browser saved the file instead
+of installing it. The background clean-up checks this too when the page that
+started the install was closed meanwhile; a copy it first finds gone more
+than a minute after the download says nothing, as anything may have removed
+it. An **Add** or **Cancel** answered within a second looks the same, so the
+hint disappears as soon as the browser reports that install. ungoogled-chromium does not update extensions by itself, so track
 store and self-hosted extensions from the **Installed** list. Extainium tracks
 itself through its own update address there (remove its card to stop that for
 good); on Titanium the browser updates Extainium.

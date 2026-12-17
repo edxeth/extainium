@@ -9,8 +9,8 @@ import { isPackageAsset, matchAssets } from "./lib/releases.js";
 import { isReleaseSource } from "./lib/forges.js";
 import { friendly } from "./friendly.js";
 import {
-  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, isFileInstallEvent, listGroups, lookupGate, notAppliedText,
-  offersInstall, plural, popupUpdateOrigins, updateTabToken, notesOf, noteSegments, nextHoldEnd,
+  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, flagBannerReason, hostOf, isConversionError, isFileInstallEvent, listGroups, lookupGate, notAppliedText,
+  offersInstall, plural, popupUpdateOrigins, savedAsFileText, updateTabToken, notesOf, noteSegments, nextHoldEnd,
 } from "./ui-logic.js";
 import { setTheme, startTheme } from "./theme.js";
 import { pageListing } from "./lib/pages.js";
@@ -427,14 +427,15 @@ function accessNotice(v, review, title, needs) {
 
 // Install handed to the browser and not confirmed yet: still downloading, or
 // after its prompt not applied yet (the lib cannot tell an accepted prompt
-// whose update Chromium delays from a cancelled one); the entry stays until
+// whose update Chromium delays from a cancelled one), unless the desktop
+// browser saved the CRX as a plain file (savedAsFile); the entry stays until
 // the browser's evidence resolves it or a browser start ends it.
 function pendingLine(pending, title) {
   if (pending.promptAt === null) {
     return h("p", { className: "card-status" }, h("span", { className: "spinner", "aria-hidden": "true" }),
       `Waiting for the browser to confirm ${pending.version}…`);
   }
-  return h("p", { className: "card-status" }, notAppliedText(title, pending.version));
+  return h("p", { className: "card-status" }, pending.savedAsFile ? savedAsFileText(pending.version) : notAppliedText(title, pending.version));
 }
 
 // "What's new": the release notes of the offered update (ui-logic notesOf),
@@ -943,10 +944,13 @@ $("installedList").addEventListener("focusin", (e) => {
 });
 
 // ---- desktop flag banner ----
-// Shown while installs need the browser flag and the lib recorded a refused install
-// (view.installBlocked). Dismiss makes the lib forget it; the next refusal shows it again.
+// Shown while installs need the browser flag and the lib recorded a refused
+// install or a CRX saved as a plain file (view.installBlocked, its hint).
+// Dismiss makes the lib forget it; the next one shows it again.
 function renderBanner(view) {
-  $("flagBanner").hidden = !(env.installNeedsFlag && view.installBlocked);
+  const blocked = env.installNeedsFlag ? view.installBlocked : null;
+  if (blocked) $("flagWhy").textContent = flagBannerReason(blocked.hint);
+  $("flagBanner").hidden = !blocked;
 }
 $("flagCopy").addEventListener("click", async () => {
   try {
@@ -1300,9 +1304,9 @@ async function followFileInstall() {
   const ext = state === null ? await chrome.management.get(watch.id).catch(() => null) : null;
   if (fileWatch !== watch) return;
   const next = fileInstallStatus(state, watch, ext && ext.version);
-  if (next.kind === "pending") {
-    if (watch.shown !== "pending") say("fileStatus", next.text);
-    watch.shown = "pending";
+  if (next.kind === "pending" || next.kind === "saved") {
+    if (watch.shown !== next.kind) say("fileStatus", next.text);
+    watch.shown = next.kind;
     return;
   }
   say("fileStatus", next.text);

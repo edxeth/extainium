@@ -277,19 +277,32 @@ export function updateQueue(entries, selfId) {
 export const notAppliedText = (name, version) =>
   `Chromium has not applied ${version} yet. If you clicked Add, it applies when ${name} restarts, at the latest after a browser restart. If you cancelled, install again.`;
 
+// The status line of a hand-off the desktop browser saved as a plain file
+// (the lib's savedAsFile; its setting for extension files is not "Always
+// prompt for install").
+export const savedAsFileText = (version) =>
+  `The browser saved ${version} as a file instead of installing it. Open chrome://flags/#extension-mime-request-handling, set it to Always prompt for install, relaunch the browser, then install again.`;
+
+// The desktop flag banner's first sentence for installBlocked.hint.
+export const flagBannerReason = (hint) => (hint === "file"
+  ? "This browser saved the extension as a file instead of installing it."
+  : "This browser refused the install.");
+
 // The install-from-file status after the lib's handOffState(token) state
-// ("confirmed" | "pending" | null) for watch { version, name, fromVersion: the
+// ("confirmed" | "pending" | "saved" | null) for watch { version, name, fromVersion: the
 // extension's version at the hand-off, or null }, extVersion: the version the
 // browser reports now, or null. Returns { kind, text }: "added" on the
 // browser's evidence (confirmed, or ended while the browser runs that version
 // and ran another at the hand-off; a same-version rebuild is added only by its
 // install event, which the page hears itself); "ended" when it ended without
-// that evidence; "pending" (notAppliedText) otherwise.
+// that evidence; "saved" (savedAsFileText) while the browser saved the file
+// instead of installing it; "pending" (notAppliedText) otherwise.
 // Versions compare by value (sameVersion): the browser reports a manifest's
 // "1.03" as "1.3".
 export function fileInstallStatus(state, watch, extVersion) {
   const what = `${watch.name} ${watch.version}`;
   if (state === "confirmed") return { kind: "added", text: `${what} added.` };
+  if (state === "saved") return { kind: "saved", text: savedAsFileText(watch.version) };
   if (state !== null) return { kind: "pending", text: notAppliedText(watch.name, watch.version) };
   if (sameVersion(extVersion, watch.version) && !sameVersion(watch.fromVersion, watch.version)) return { kind: "added", text: `${what} added.` };
   return { kind: "ended", text: `The browser has not reported ${what} as applied, and Extainium no longer follows it. If you still want it, install again.` };
