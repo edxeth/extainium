@@ -103,8 +103,13 @@ stays dismissed across updates.
   updates** under a card's **More** stops offering that extension's updates;
   it is still checked. A held update sits under **Held back**, its card says
   why (and when a waiting one is offered), and it counts nowhere as an
-  update: not in the badge, the popup or **Update all**. **Install a specific
-  release** still installs any release.
+  update: not in the badge, the popup or **Update all**, and an Update tapped
+  just before the pause or a longer wait took effect installs nothing.
+  **Install a specific release** still installs any release. A store or
+  self-hosted extension tracked before this setting existed counts from its
+  last check. **Backup** keeps Pause updates, first-seen times and the
+  release notes; importing onto an extension already tracked takes the
+  backup's Pause updates.
 - **Chrome Web Store and self-hosted extensions:** paste a Chrome Web Store link
   (or a 32-letter extension ID) into the same field (the preview shows the
   installed and the latest version before anything is tracked), or track an installed

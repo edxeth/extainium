@@ -9,7 +9,7 @@ import { isPackageAsset, matchAssets } from "./lib/releases.js";
 import { friendly } from "./friendly.js";
 import {
   addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, isFileInstallEvent, listGroups, lookupGate, notAppliedText,
-  offersInstall, plural, popupUpdateOrigins, updateTabToken, notesOf, noteSegments,
+  offersInstall, plural, popupUpdateOrigins, updateTabToken, notesOf, noteSegments, nextHoldEnd,
 } from "./ui-logic.js";
 import { setTheme, startTheme } from "./theme.js";
 import { pageListing } from "./lib/pages.js";
@@ -975,6 +975,9 @@ function render() {
 let rateTimer = 0;
 // Re-renders when the soonest minimum-release-age wait ends, so that card turns into an update.
 let holdTimer = 0;
+// True while the minimum-age field holds an edit not saved yet; otherwise each
+// render shows the stored setting (an import or another page may change it).
+let minAgeEdited = false;
 
 // "Sign a .zip with the key of": a new key, a tracked repo's key, or the key of an
 // extension installed from a file without a repo. The choice survives re-renders
@@ -1064,8 +1067,9 @@ async function renderNow() {
       : `GitHub API: the limit reset at ${resetAt}; ${rateLimit.limit} requests per hour are available again.`;
   if (rateLimit && rateLimit.reset > Date.now()) rateTimer = setTimeout(render, Math.min(rateLimit.reset - Date.now() + 1000, 2 ** 31 - 1));
   clearTimeout(holdTimer);
-  const holdEnds = view.filter((v) => v.state === "waiting").map((v) => v.hold.until);
-  if (holdEnds.length) holdTimer = setTimeout(render, Math.min(Math.min(...holdEnds) - Date.now() + 1000, 2 ** 31 - 1));
+  const holdEnd = nextHoldEnd(view);
+  if (holdEnd !== null) holdTimer = setTimeout(render, Math.min(Math.max(holdEnd - Date.now() + 1000, 0), 2 ** 31 - 1));
+  if (!minAgeEdited) $("minAge").value = String((await getSettings()).minReleaseAgeDays);
   await renderInstalledNow();
   await renderPicker();
 }
@@ -1379,13 +1383,14 @@ $("fileTrackForm").addEventListener("submit", (e) => {
 
 getSettings().then((s) => {
   $("token").value = s.githubToken;
-  $("minAge").value = String(s.minReleaseAgeDays);
 });
+$("minAge").addEventListener("input", () => { minAgeEdited = true; });
 $("minAgeForm").addEventListener("submit", (e) => {
   e.preventDefault();
   act(e.submitter, async () => {
     const days = $("minAge").valueAsNumber;
     await setMinReleaseAge(days);
+    minAgeEdited = false;
     return days ? `Saved. An update is offered once it is ${plural(days, "day", "days")} old.` : "Saved. Updates are offered at once.";
   }, "minAgeStatus");
 });

@@ -26,7 +26,8 @@ All notable changes to Extainium are listed here. Versions match the
 - Added **Pause updates** under a card's **More**: the extension is still
   checked, but no update is offered until you turn it off. Paused and waiting
   updates are listed under **Held back**. **Install a specific release**
-  still installs any release. Backups keep both settings.
+  still installs any release. Backups keep both settings and the release
+  notes; restoring onto a tracked store extension takes its pause too.
 - Added a check before every update: when the new version asks for more
   access than the installed one (new permissions, more sites, content scripts
   on more sites), Extainium does not hand it to the browser silently. The

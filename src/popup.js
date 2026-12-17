@@ -4,7 +4,7 @@ import { cardId, checkLine, plural, popupSummary, popupUpdates, updateQueue, upd
 import { startTheme } from "./theme.js";
 import { githubListing, pageListing } from "./lib/pages.js";
 import { pageOptionsUrl } from "./page-button.js";
-import { accessReviewOf, accessReviewText } from "./ui-logic.js";
+import { accessReviewOf, accessReviewText, nextHoldEnd } from "./ui-logic.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -128,8 +128,15 @@ function render() {
   return rendering;
 }
 
+// Renders again when the soonest minimum-release-age wait ends: the hold
+// alarm only refreshes the badge, which writes no storage to wake this page.
+let holdTimer = 0;
+
 async function renderNow() {
   const view = await trackedView();
+  clearTimeout(holdTimer);
+  const holdEnd = nextHoldEnd(view);
+  if (holdEnd !== null) holdTimer = setTimeout(render, Math.min(Math.max(holdEnd - Date.now() + 1000, 0), 2 ** 31 - 1));
   const { state, updates: listed, attention, notApplied, headline: summary } = popupSummary(view);
   currentUpdates = listed;
   document.body.dataset.state = state;
