@@ -146,6 +146,8 @@ async function renderNow() {
   $("updateAll").setAttribute("aria-disabled", String(updates.allBlocked()));
   // One filled action: Update all with updates listed, else Add this page, else Open Extainium.
   $("addPage").className = listed.length ? "" : "primary";
+  // Opening the Add tab closes the popup: it waits like Update all.
+  $("addPage").setAttribute("aria-disabled", String(updates.allBlocked()));
   $("open").className = listed.length || !$("addPage").hidden ? "" : "primary";
   const { lastCheck } = await chrome.storage.local.get("lastCheck");
   const tracked = state === "current" ? `${plural(view.length, "extension", "extensions")} tracked · ` : "";
@@ -225,6 +227,7 @@ async function offerPage() {
   button.hidden = false;
   if (!currentUpdates.length) $("open").className = "";
   button.addEventListener("click", () => {
+    if (updates.allBlocked()) return;
     chrome.tabs.create({ url: pageOptionsUrl(tab.url) }).then(() => window.close(), (e) => showErrors([e.message], "Could not open Extainium"));
   });
 }

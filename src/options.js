@@ -1375,8 +1375,10 @@ Promise.resolve(environment()).then((e) => {
   document.body.dataset.platform = e.platform;
   render();
 });
-runUpdateAll();
-openAddFromPage();
+// An Add handoff and an update request never run together, so a crafted URL
+// cannot pair an Add link with an update.
+if (new URLSearchParams(location.search).has("add")) openAddFromPage();
+else runUpdateAll();
 
 // The popup's Add this page and the page button open this page at
 // ?add=<canonical link> (page-button.js pageOptionsUrl): the link goes into the
@@ -1386,7 +1388,7 @@ openAddFromPage();
 function openAddFromPage() {
   const params = new URLSearchParams(location.search);
   if (!params.has("add")) return;
-  history.replaceState(null, "", location.pathname + location.hash);
+  history.replaceState(null, "", location.pathname);
   const input = pageListing(params.get("add"));
   if (!input) return say("addStatus", "That page is not a store listing or GitHub repository.", true);
   selectTab($("tabList"));
