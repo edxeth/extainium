@@ -60,6 +60,17 @@ function carries(entry, secrets) {
   return secrets.some((s) => texts.some((t) => t.includes(s)));
 }
 
+// key with every secret in it (in any case: record keys are lowercase)
+// replaced by "…", so naming the record left out never shows the secret.
+function redact(key, secrets) {
+  let out = key;
+  for (const x of secrets) {
+    const lower = x.toLowerCase();
+    for (let i = out.toLowerCase().indexOf(lower); i >= 0; i = out.toLowerCase().indexOf(lower)) out = out.slice(0, i) + "…" + out.slice(i + x.length);
+  }
+  return out;
+}
+
 // The list of records (store records of any source): { list, omitted }.
 // nameOf(record): the name shown for it (a string) or null; secrets: texts
 // that must never be in a list (the token, the signing keys); now: the export
@@ -76,7 +87,7 @@ export function makeShareList(records, { nameOf = () => null, secrets = [], now 
     const entry = entryOf(r, typeof name === "string" && name ? name.slice(0, NAME_MAX) : null);
     const key = repoKey(r);
     if (carries(entry, hidden)) {
-      omitted.push({ key, reason: "secret" });
+      omitted.push({ key: redact(key, hidden), reason: "secret" });
       continue;
     }
     if (entry.updateUrl && hasCredentials(entry.updateUrl)) {

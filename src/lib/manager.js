@@ -596,7 +596,9 @@ async function assetBytes(key, record, asset, { head = false } = {}) {
     throw Object.assign(new Error(`download ${asset.name}: no host permission for ${missing.join(", ")}`), { neededOrigins: missing });
   }
   try {
-    return await downloadForgeAsset(asset, { head });
+    const bytes = await downloadForgeAsset(asset, { head });
+    await rememberOrigins(key, []); // the fetch answered: no redirect needs a host now
+    return bytes;
   } catch (e) {
     await rememberOrigins(key, e.neededOrigins || []);
     throw e;

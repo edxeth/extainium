@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import * as manager from "../src/lib/manager.js";
 import { forgeLabel, parseForgeInput } from "../src/lib/forges.js";
 import { parseSourceInput } from "../src/lib/sources.js";
-import { parseShareList } from "../src/lib/sharelist.js";
+import { makeShareList, parseShareList } from "../src/lib/sharelist.js";
 import { newForgeRecord } from "../src/lib/store.js";
 import { redirectTiming } from "../src/lib/net.js";
 import { fakeChrome, fakeGithub } from "./helpers/fake-chrome.js";
@@ -97,4 +97,30 @@ test("a forge release file or API redirect to an unapproved host is never reques
   await assert.rejects(addRepo("https://codeberg.org/o/r"), /no host permission for https:\/\/api-mirror\.example\.org\/\*/);
   assert.ok(!log.requests.some((u) => u.startsWith(apiMirror)));
   assert.ok(env);
+});
+
+// Finding 4: every fetch result replaces the remembered redirect origins, also a successful download.
+test("a forge download that succeeds after a redirect failure no longer asks for the old redirect host", async () => {
+  const env = profile();
+  env.store["repo:" + KEY] = { ...newForgeRecord("forgejo", "codeberg.org", "o/r"), template: "x-{version}.crx",
+    releases: [{ tag: "1.0", name: "1.0", prerelease: false, publishedAt: "2026-01-01T00:00:00Z", updatedAt: null, htmlUrl: "https://codeberg.org/o/r", assets: [{ name: "x-1.0.crx", url: ASSET, size: null, digest: null }] }] };
+  fakeUpdateServers({ redirects: { [ASSET]: MIRROR }, files: { [MIRROR]: CRX } });
+  await assert.rejects(manager.installRelease(KEY), /no host permission/);
+  assert.deepEqual(env.store["repo:" + KEY].redirectOrigins, ["https://mirror.example.org/*"]);
+  fakeUpdateServers({ files: { [ASSET]: CRX } });
+  await manager.installRelease(KEY);
+  assert.deepEqual(env.store["repo:" + KEY].redirectOrigins, []);
+  assert.deepEqual((await trackedView())[0].needsOrigins, []);
+});
+
+// Share-list review finding 2: the record left out for holding a secret is named without it.
+test("Export list names a record left out for a secret without that secret, in any case", () => {
+  const token = "ghp_AbCdEf0123456789XyZ";
+  const rec = { ...newForgeRecord("forgejo", "codeberg.org", `o/${token}`), template: null };
+  const { list, omitted } = makeShareList([rec], { secrets: [token] });
+  assert.deepEqual(list.entries, []);
+  assert.deepEqual(omitted.map((o) => o.reason), ["secret"]);
+  const shown = JSON.stringify(omitted);
+  assert.ok(!shown.toLowerCase().includes(token.toLowerCase()), shown);
+  assert.match(omitted[0].key, /^forgejo:codeberg\.org\/o\//, "still says which record");
 });

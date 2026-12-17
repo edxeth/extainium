@@ -409,7 +409,8 @@ test("a forge record holding the token in its path is left out of the list, name
   const records = [newForgeRecord("gitlab", "gitlab.com", `g/${token}`), newForgeRecord("forgejo", "codeberg.org", "o/r")];
   const { list, omitted } = makeShareList(records, { secrets: [token] });
   assert.ok(!JSON.stringify(list).includes(token));
-  assert.deepEqual(omitted, [{ key: `gitlab:gitlab.com/g/${token.toLowerCase()}`, reason: "secret" }]);
+  // named without the secret (share-list review finding 2): the lowercased token is replaced too
+  assert.deepEqual(omitted, [{ key: "gitlab:gitlab.com/g/…", reason: "secret" }]);
   assert.deepEqual(list.entries.map((e) => e.path), ["o/r"]);
   // A record restored with a host the import would refuse is left out as invalid.
   assert.deepEqual(makeShareList([newForgeRecord("gitlab", "u@gitlab.com", "g/p")]).omitted.map((o) => o.reason), ["invalid"]);
