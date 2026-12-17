@@ -60,8 +60,12 @@ stays dismissed across updates.
   store does not offer, a new extension ID) and Up to date. The chips above
   it show one section at a time.
 - **Updates:** a check runs every 6 hours and on demand (**Check all**); the
-  toolbar badge counts available updates. Tap **Update** on a card; Titanium
-  asks once to add the extension.
+  toolbar badge counts available updates. Tap **Update** on a card, or on a
+  row of the toolbar popup; Titanium asks once to add each extension. With two
+  or more updates the popup offers **Update all**, which opens Extainium in a
+  new tab and installs them there one at a time (the popup closes at the
+  browser's Add prompt, so it cannot run the whole list itself); a failed
+  update says why on its card.
 - **Pre-releases:** off by default; turn on **Include pre-releases** per repo under
   **More**. **Install a specific release** there installs any listed release.
 - **Chrome Web Store and self-hosted extensions:** paste a Chrome Web Store link

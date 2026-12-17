@@ -12,6 +12,7 @@ import {
   offersInstall, plural,
 } from "./ui-logic.js";
 import { setTheme, startTheme } from "./theme.js";
+import { updateAllKeys } from "./ui-logic.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -1352,3 +1353,30 @@ Promise.resolve(environment()).then((e) => {
   document.body.dataset.platform = e.platform;
   render();
 });
+runUpdateAll();
+
+// The popup's Update all opens this page at #update=<keys> (popup.js): the
+// popup dies at the first install prompt, this tab does not. Installs the
+// listed records one at a time like each card's Update, progress and errors
+// on the card; a record no longer offering an update (installed meanwhile,
+// identity change, removed) is skipped. The fragment is dropped first, so a
+// reload does not start the queue again.
+async function runUpdateAll() {
+  let keys;
+  try {
+    keys = updateAllKeys(location.hash);
+  } catch (e) {
+    const f = friendly(e);
+    return showMessage(f.text, true, f.detail);
+  } finally {
+    if (location.hash.startsWith("#update=")) history.replaceState(null, "", location.pathname + location.search);
+  }
+  if (!keys) return;
+  showMessage(`Updating ${plural(keys.length, "extension", "extensions")} one at a time. Each card shows its progress.`);
+  for (const key of keys) {
+    const v = (await trackedView()).find((x) => x.key === key);
+    if (!v || v.state !== "update" || !offersInstall(v)) continue;
+    await cardAct(key, (progress) => installRelease(key, undefined, progress).then(() => null), "Update");
+  }
+  showMessage("Update all finished. A card that failed says why.");
+}

@@ -7,6 +7,11 @@ All notable changes to Extainium are listed here. Versions match the
 
 ### Added
 
+- Added update buttons to the toolbar popup: each listed update has an
+  **Update** button, and with two or more updates **Update all** opens
+  Extainium in a new tab and installs them there one at a time, so the list
+  keeps going when the browser's Add prompt closes the popup. A failed update
+  says why on its row or card.
 - Added Microsoft Edge Add-ons: paste an Edge Add-ons listing link into the
   Add field to install and update that extension from Microsoft's update
   service. A bare extension ID still means the Chrome Web Store.

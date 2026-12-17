@@ -10,7 +10,8 @@ import { newRecord, newSourceRecord } from "../src/lib/store.js";
 import { CWS_ORIGINS } from "../src/lib/sources.js";
 import { updatesXml } from "../scripts/release-files.js";
 import {
-  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, isFileInstallEvent, listGroups, offersInstall, popupSummary, waitingForBrowser,
+  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, isFileInstallEvent, listGroups, offersInstall, popupSummary,
+  popupUpdateOrigins, updateAllHash, updateAllKeys, updateQueue, waitingForBrowser,
 } from "../src/ui-logic.js";
 import { fakeChrome, fakeGithub } from "./helpers/fake-chrome.js";
 import { JUST_BLACK, REAL_APPS, fakeUpdateServers, fixtureText } from "./helpers/fake-update.js";
@@ -111,6 +112,43 @@ test("the popup summary lists updates not applied yet apart from updates", () =>
   assert.notEqual(only.headline, popupSummary([v("b", "current")]).headline);
   const mixed = popupSummary([v("a", "not-applied"), v("c", "update")]);
   assert.deepEqual([mixed.state, mixed.updates.map((x) => x.key), mixed.notApplied.map((x) => x.key)], ["update", ["c"], ["a"]]);
+});
+
+// Requirement: the popup's Update and Update all ask, in their click, once for every host the entries need.
+test("the popup asks once for every host its update actions need", () => {
+  const entry = (key, needsOrigins) => ({ key, needsOrigins });
+  assert.deepEqual(popupUpdateOrigins([
+    entry("a/b", []),
+    entry(`cws:${ID}`, CWS_ORIGINS),
+    entry("url:x", ["https://clients2.google.com/*", "https://example.org/*"]),
+  ]), [...CWS_ORIGINS, "https://example.org/*"]);
+  assert.deepEqual(popupUpdateOrigins([]), []);
+});
+
+// Requirement: Update all hands its list of record keys to an Extainium tab in the
+// URL fragment; the page reads back exactly those keys, in order, and nothing from
+// any other fragment.
+test("the Update all fragment gives back the keys it was made of, in order", () => {
+  const key = fc.oneof(
+    fc.tuple(fc.stringMatching(/^[a-z0-9-]{1,12}$/), fc.stringMatching(/^[A-Za-z0-9._-]{1,12}$/)).map(([o, r]) => `${o}/${r}`),
+    fc.stringMatching(/^[a-p]{32}$/).map((id) => `cws:${id}`),
+    fc.string({ minLength: 1, unit: "grapheme" }),
+  );
+  fc.assert(fc.property(fc.array(key, { minLength: 1 }), (keys) => {
+    assert.deepEqual(updateAllKeys(updateAllHash(keys)), keys);
+  }));
+  for (const hash of ["", "#", "#update", "#update=", "#other=a%2Fb", "#tab=tools"]) assert.equal(updateAllKeys(hash), null, hash);
+  assert.throws(() => updateAllKeys("#update=a%2"), /^Error: update all #update=a%2: /);
+});
+
+// Requirement: Update all installs Extainium itself last: once its update applies,
+// the page running the queue is gone.
+test("the Update all queue keeps the popup's order and puts Extainium itself last", () => {
+  const SELF = "s".repeat(32);
+  const v = (key, extensionId, id) => ({ key, record: { extensionId, id } });
+  const queue = updateQueue([v(`url:${SELF}`, SELF, SELF), v("a/b", ID), v(`cws:${"c".repeat(32)}`, null, "c".repeat(32))], SELF);
+  assert.deepEqual(queue, ["a/b", `cws:${"c".repeat(32)}`, `url:${SELF}`]);
+  assert.deepEqual(updateQueue([v("x/y", SELF), v("a/b", ID)], SELF), ["a/b", "x/y"], "a GitHub record of Extainium");
 });
 
 // F12 (closure repros file-ui.test.mjs): the install-from-file status follows the lib's

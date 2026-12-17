@@ -118,6 +118,32 @@ export function popupSummary(view) {
   return { state, updates, attention, notApplied, headline };
 }
 
+// The host permissions (origin patterns) the popup's Update and Update all
+// request in their click: the union of needsOrigins over the entries.
+export const popupUpdateOrigins = (entries) => [...new Set(entries.flatMap((v) => v.needsOrigins || []))];
+
+// The Extensions page URL fragment that has the page install the updates of
+// record keys one at a time (popup Update all), and back: updateAllKeys(hash)
+// gives the keys of such a fragment, null for any other fragment.
+export const updateAllHash = (keys) => `#update=${keys.map(encodeURIComponent).join(",")}`;
+export function updateAllKeys(hash) {
+  const m = /^#update=(.+)$/s.exec(hash);
+  if (!m) return null;
+  try {
+    return m[1].split(",").map(decodeURIComponent);
+  } catch (e) {
+    throw new Error(`update all ${hash}: ${e.message}`);
+  }
+}
+
+// The keys of the popup's update entries in the order Update all installs
+// them: as listed, but Extainium itself (selfId: chrome.runtime.id) last,
+// since its applied update ends the page that runs the queue.
+export function updateQueue(entries, selfId) {
+  const isSelf = (v) => (v.record.extensionId || v.record.id) === selfId;
+  return [...entries.filter((v) => !isSelf(v)), ...entries.filter(isSelf)].map((v) => v.key);
+}
+
 // The status line of a hand-off the browser has not confirmed (cards and the
 // install from a file): whether the prompt was accepted is not known.
 export const notAppliedText = (name, version) =>
