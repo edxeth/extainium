@@ -9,7 +9,7 @@ import * as manager from "../src/lib/manager.js";
 import { newRecord, newSourceRecord } from "../src/lib/store.js";
 import { CWS_ORIGINS } from "../src/lib/sources.js";
 import { updatesXml } from "../scripts/release-files.js";
-import { addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, offersInstall, popupSummary } from "../src/ui-logic.js";
+import { addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, listGroups, offersInstall, popupSummary } from "../src/ui-logic.js";
 import { fakeChrome, fakeGithub } from "./helpers/fake-chrome.js";
 import { JUST_BLACK, REAL_APPS, fakeUpdateServers, fixtureText } from "./helpers/fake-update.js";
 
@@ -149,4 +149,32 @@ test("the last-check line counts the records' current errors after a card's chec
   await removeRepo(`cws:${DARK_READER}`);
   assert.equal(checkLine(env.store.lastCheck, await trackedView(), when), `Last checked at ${lastCheck.at}`);
   assert.equal(checkLine(null, [], when), "Not checked yet. Checks run every 6 hours.");
+});
+
+// DESIGN.md Build decisions, Extensions list: action-first sections, each entry in exactly one.
+test("the Extensions list puts updates first, then new entries, entries that need attention, and up to date ones", () => {
+  const ext = { id: "x", version: "1" };
+  const v = (key, state, { error = null, installed = false } = {}) => ({ key, state, ext: installed ? ext : null, record: { error } });
+  const view = [
+    v("cur", "current", { installed: true }),
+    v("up", "update", { installed: true }),
+    v("new", "not-installed"),
+    v("err", "current", { error: "check cws:abc: HTTP 503 from clients2.google.com", installed: true }),
+    v("off", "not-offered"),
+    v("na", "not-applied", { installed: true }),
+    v("amb", "ambiguous"),
+    v("amb-installed", "ambiguous", { installed: true }),
+    v("id", "identity-change", { installed: true }),
+    v("conv", "no-asset", { error: "The asset pattern bad could not be converted to a file name template; choose the asset again." }),
+    v("unk", "unknown"),
+    v("new-failed", "not-installed", { error: "check cws:abc: HTTP 503 from clients2.google.com" }),
+  ];
+  assert.deepEqual(listGroups(view).map((g) => [g.id, g.label, g.items.map((x) => x.key)]), [
+    ["updates", "Updates", ["up", "na"]],
+    ["new", "New", ["new", "amb", "conv", "new-failed"]],
+    ["attention", "Needs attention", ["err", "off", "amb-installed", "id", "unk"]],
+    ["current", "Up to date", ["cur"]],
+  ]);
+  assert.deepEqual(listGroups(view.filter((x) => x.key === "cur")).map((g) => g.id), ["current"], "only non-empty sections");
+  assert.deepEqual(listGroups([]), []);
 });

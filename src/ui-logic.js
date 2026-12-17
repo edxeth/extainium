@@ -9,7 +9,7 @@ export const hostOf = (origin) => origin.replace(/^[a-z]+:\/\//, "").replace(/\/
 // The host permissions the Add form requests in its submit gesture for input:
 // a Chrome Web Store link or ID is checked at once and needs the store's
 // hosts, an Edge Add-ons link its update service's host; anything else needs
-// none (input that does not parse fails in addRepo).
+// none (input that does not parse fails in previewAdd).
 export function addOrigins(input) {
   let parsed;
   try {
@@ -63,6 +63,36 @@ export function checkLine(lastCheck, view, when) {
   if (!lastCheck) return "Not checked yet. Checks run every 6 hours.";
   const errors = checkErrorCount(view);
   return `Last checked ${when(lastCheck.at)}${errors ? ` · ${plural(errors, "error", "errors")}` : ""}`;
+}
+
+// The Extensions list's sections, in display order: [id, label].
+export const LIST_GROUPS = [
+  ["updates", "Updates"],
+  ["new", "New"],
+  ["attention", "Needs attention"],
+  ["current", "Up to date"],
+];
+
+// The section of trackedView entry v: "updates" (an update, or one not
+// applied yet), "new" (not installed yet, or an asset to choose before the
+// first install), "attention" (an identity change, a server that offers no
+// build, versions that do not compare, an asset to choose again for an
+// installed extension, or a failed check of an entry that would otherwise be
+// up to date) or "current".
+export function listGroupOf(v) {
+  if (v.state === "update" || v.state === "not-applied") return "updates";
+  if (v.state === "not-installed") return "new";
+  if (v.state === "no-asset" || v.state === "ambiguous") return v.ext ? "attention" : "new";
+  if (v.state === "identity-change" || v.state === "not-offered" || v.state === "unknown") return "attention";
+  return checkErrorCount([v]) ? "attention" : "current";
+}
+
+// The non-empty sections of view in display order: [{ id, label, items }],
+// items in view order.
+export function listGroups(view) {
+  return LIST_GROUPS
+    .map(([id, label]) => ({ id, label, items: view.filter((v) => listGroupOf(v) === id) }))
+    .filter((g) => g.items.length);
 }
 
 // The popup's headline for trackedView's view: { state: "empty" | "update" |
