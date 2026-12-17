@@ -37,29 +37,29 @@ const records = (env) => Object.keys(env.store).filter((k) => k.startsWith("repo
 
 // ---- F10: the https boundary holds for every hop, also when the fetch succeeds ----
 
-// Without webRequest the destination is unknown: unless every https host is
-// approved (https://*/*), nothing is followed; with it, the browser follows
-// and the answer's URL is judged.
-test("a check whose redirect to http succeeds through permissive CORS is refused before its answer is read, with and without webRequest", async () => {
-  for (const [webRequest, anyHttps] of [[true, false], [false, true]]) {
+// Without webRequest the destination is unknown, and a chain the browser
+// follows itself could pass an http hop unseen: it is not followed, also
+// while every https host is approved (https://*/*), and no permission helps.
+test("a check whose redirect to http succeeds through permissive CORS is refused before its answer is read; without webRequest no redirect is followed", async () => {
+  {
     const env = profile();
-    if (!webRequest) delete globalThis.chrome.webRequest;
-    if (anyHttps) env.granted.add("https://*/*");
     const insecure = "http://example.org/ext/update.xml";
     const log = fakeUpdateServers({ redirects: { [SELF_URL]: insecure }, cors: [insecure], files: { [insecure]: feed() } });
     await assert.rejects(trackInstalled(RSA_ID),
-      new RegExp(`^Error: check ${KEY}: example\\.org redirects to http://example\\.org/ext/update\\.xml, which is not an https URL$`), `webRequest ${webRequest}`);
+      new RegExp(`^Error: check ${KEY}: example\\.org redirects to http://example\\.org/ext/update\\.xml, which is not an https URL$`));
     assert.deepEqual(records(env), [], "no permission helps: the new record goes");
-    if (webRequest) assert.ok(!log.requests.includes(insecure), "the http hop is never requested");
+    assert.ok(!log.requests.includes(insecure), "the http hop is never requested");
   }
-  const env = profile();
-  delete globalThis.chrome.webRequest;
-  const log = fakeUpdateServers({ redirects: { [SELF_URL]: "https://cdn.example.net/u.xml" }, cors: ["https://cdn.example.net/u.xml"], files: { "https://cdn.example.net/u.xml": feed() } });
-  await assert.rejects(trackInstalled(RSA_ID),
-    new RegExp(`^Error: check ${KEY}: example\\.org redirects to a host the browser does not name; there is no host permission for https://\\*/\\*$`));
-  assert.ok(!log.requests.includes("https://cdn.example.net/u.xml"), "an unknown destination is not requested");
-  assert.deepEqual((await trackedView())[0].needsOrigins, ["https://*/*"]);
-  assert.ok(env);
+  for (const dest of ["http://example.org/ext/update.xml", "https://cdn.example.net/u.xml"]) {
+    const env = profile();
+    delete globalThis.chrome.webRequest;
+    env.granted.add("https://*/*");
+    const log = fakeUpdateServers({ redirects: { [SELF_URL]: dest }, cors: [dest], files: { [dest]: feed() } });
+    await assert.rejects(trackInstalled(RSA_ID),
+      new RegExp(`^Error: check ${KEY}: example\\.org redirects, and the browser does not say where, so it is not followed$`), dest);
+    assert.ok(!log.requests.includes(dest), `an unknown destination is not requested: ${dest}`);
+    assert.deepEqual(records(env), [], "no permission helps: the new record goes");
+  }
 });
 
 // A redirecting server as Chromium answers fetchFrom's redirect: "manual"
@@ -110,14 +110,15 @@ test("a redirect chain whose ungranted last hop is reported after the fetch fail
   assert.deepEqual(view.needsOrigins, ["https://last.example.net/*"]);
 });
 
-test("a redirect whose failing hop is never reported asks for https://*/* and keeps the new record (a permission may be missing)", async () => {
+test("a redirect whose hop is never reported is not followed, and no permission is asked for", async () => {
   const env = profile();
   env.granted.add("https://mid.example.net/*");
-  manualRedirects({ [SELF_URL]: { to: "https://mid.example.net/feed" }, "https://mid.example.net/feed": { to: "https://far.example.net/feed", report: false } });
+  env.granted.add("https://*/*");
+  const log = manualRedirects({ [SELF_URL]: { to: "https://mid.example.net/feed" }, "https://mid.example.net/feed": { to: "https://far.example.net/feed", report: false } });
   await assert.rejects(trackInstalled(RSA_ID),
-    new RegExp(`^Error: check ${KEY}: example\\.org redirects to a host the browser does not name; there is no host permission for https://\\*/\\*$`));
-  assert.deepEqual(records(env), [`repo:${KEY}`]);
-  assert.deepEqual((await trackedView())[0].needsOrigins, ["https://*/*"]);
+    new RegExp(`^Error: check ${KEY}: mid\\.example\\.net redirects, and the browser does not say where, so it is not followed$`));
+  assert.deepEqual(log.map((u) => u.replace(/\?.*/, "")), [SELF_URL, "https://mid.example.net/feed"], "the unreported destination is never requested");
+  assert.deepEqual(records(env), [], "no permission helps: the new record goes");
 });
 
 // ---- F12: the remembered redirect origins are the last result's only ----

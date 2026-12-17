@@ -69,8 +69,8 @@ const RULES = [
   [/^grant access: (.+) was not granted/, (m) =>
     `Extainium was not allowed to reach ${m[1]}, so nothing changed. Try again and choose Allow.`],
   // net.js fetchFrom: the server redirects somewhere Extainium may not go.
-  [/(\S+) redirects to a host the browser does not name; there is no host permission for/, (m) =>
-    `${ServerName(m[1])} forwards to another site this browser does not name. Allow Extainium to reach all sites when the browser asks, then check again.`],
+  [/(\S+) redirects, and the browser does not say where, so it is not followed/, (m) =>
+    `${ServerName(m[1])} forwards to an address this browser does not report, so Extainium does not follow it. Try again later.`],
   [/(\S+) redirects to (\S+), and there is no host permission for (\S+(?:, \S+)*)$/, (m) =>
     `${ServerName(m[1])} forwards to ${m[2]}. Allow Extainium to reach ${m[3].split(", ").map(hostOf).join(" and ")} when the browser asks, then check again.`],
   [/(\S+) redirects to (\S+), which is not an https URL/, (m) =>

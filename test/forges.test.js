@@ -124,7 +124,8 @@ test("drafts are dropped and an answer that is not a list of tagged releases is 
 // ---- fetching: pages, rate limits, errors ----
 
 test("the release list follows rel=next on the same API only, and stops once enough is read", async () => {
-  profile();
+  const env = profile();
+  env.granted.add("https://codeberg.org/*"); // fetchForgeReleases' callers ask for it first (forgeOrigins)
   const r = { source: "forgejo", host: "codeberg.org", path: "o/r" };
   const api = "https://codeberg.org/api/v1/repos/o/r/releases";
   const log = fakeForge({ api, pages: [[forgejoApiRelease({ tag: "v3", prerelease: true })], [forgejoApiRelease({ tag: "v2" })], [forgejoApiRelease({ tag: "v1" })]] });

@@ -349,21 +349,20 @@ test("a CRX download redirected to a host without a permission names that origin
   assert.deepEqual(env.handedOff, [RSA_CRX]);
 });
 
-test("without the webRequest API a redirect that fails asks for https://*/*; a redirect to http is refused as not https", async () => {
+test("without the webRequest API a redirect is not followed, even with https://*/*; a redirect to http is refused as not https", async () => {
   const env = profile({ extensions: [selfHosted(RSA_ID, "0.9")] });
   env.granted.add("https://example.org/*");
+  env.granted.add("https://*/*");
   delete globalThis.chrome.webRequest;
   fakeGithub([]);
-  fakeUpdateServers({
+  const log = fakeUpdateServers({
     redirects: { [SELF_URL]: MIRROR },
     files: { [MIRROR]: updatesXml({ appid: RSA_ID, version: "1.0", codebase: "https://example.org/ext/x.crx" }) },
   });
   await assert.rejects(trackInstalled(RSA_ID),
-    new RegExp(`^Error: check url:${RSA_ID}: example\\.org redirects to a host the browser does not name; there is no host permission for https://\\*/\\*$`));
-  assert.deepEqual((await trackedView())[0].needsOrigins, ["https://*/*"]);
-  env.granted.add("https://*/*");
-  await checkRepo(`url:${RSA_ID}`);
-  assert.deepEqual((await trackedView())[0].needsOrigins, []);
+    new RegExp(`^Error: check url:${RSA_ID}: example\\.org redirects, and the browser does not say where, so it is not followed$`));
+  assert.ok(!log.requests.some((u) => u.startsWith(MIRROR)), "the unknown destination is not requested");
+  assert.deepEqual(Object.keys(env.store).filter((k) => k.startsWith("repo:")), [], "no permission can help: the record goes");
 
   const http = profile({ extensions: [selfHosted(RSA_ID, "0.9")] });
   http.granted.add("https://example.org/*");

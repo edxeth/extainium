@@ -226,13 +226,14 @@ export function parseReleaseFeed(text) {
 }
 
 // Reads https://github.com/<owner>/<repo>/releases.atom (no API quota, no token).
+// A fetch failure carries neededOrigins (fetchFrom's).
 export async function fetchReleaseFeed(owner, repo) {
   const url = `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases.atom`;
   let res;
   try {
     res = await fetchFrom(url, { credentials: "omit", cache: "no-store" });
   } catch (e) {
-    throw new Error(`fetch releases feed ${url}: ${e.message}`);
+    throw Object.assign(new Error(`fetch releases feed ${url}: ${e.message}`), { neededOrigins: e.neededOrigins || [] });
   }
   return parseReleaseFeed(await res.text());
 }

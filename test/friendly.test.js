@@ -33,8 +33,8 @@ const CASES = [
     "example.org forwards to mirror.example.net. Allow Extainium to reach mirror.example.net when the browser asks, then check again."],
   [`download url:${ID} 1.0: example.org redirects to objects.example.net, and there is no host permission for https://objects.example.net/*`,
     "example.org forwards to objects.example.net. Allow Extainium to reach objects.example.net when the browser asks, then check again."],
-  [`check url:${ID}: example.org redirects to a host the browser does not name; there is no host permission for https://*/*`,
-    "example.org forwards to another site this browser does not name. Allow Extainium to reach all sites when the browser asks, then check again."],
+  [`check url:${ID}: example.org redirects, and the browser does not say where, so it is not followed`,
+    "example.org forwards to an address this browser does not report, so Extainium does not follow it. Try again later."],
   [`check url:${ID}: example.org redirects to http://example.org/ext/update.xml, which is not an https URL`,
     "example.org forwards to an address that is not https, so Extainium does not follow it."],
   // permissions

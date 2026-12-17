@@ -95,7 +95,7 @@ async function idOfKey(pkcs8) {
 function neededOrigins(record) {
   const redirects = record.redirectOrigins || [];
   if (isForgeSource(record.source)) return forgeNeededOrigins(record);
-  if (sourceOf(record) === "github") return redirects;
+  if (sourceOf(record) === "github") return githubNeededOrigins(record);
   if (record.source === "cws") return [...CWS_ORIGINS, ...redirects];
   if (record.source !== "updateUrl") return [];
   return [originOf(record.updateUrl), ...(record.latest && record.latest.codebase ? [originOf(record.latest.codebase)] : []), ...redirects];
@@ -128,6 +128,16 @@ function orderOrNull(a, b) {
   } catch {
     return null; // a version outside the grammar, e.g. "2024-01"
   }
+}
+
+// A GitHub record's hosts beyond the required ones: the host of the file its
+// template selects in the latest release (GitHub's API names a github.com URL,
+// a required host, but nothing checks that) and its last fetch's redirect
+// destinations (redirectOrigins).
+function githubNeededOrigins(record) {
+  const latest = record.template && record.releases ? latestFor(record) : null;
+  const file = latest && latest.asset ? assetOrigin(latest.asset) : null;
+  return [...new Set([...(file ? [file] : []), ...(record.redirectOrigins || [])])];
 }
 
 // A GitLab or Forgejo record's hosts: its instance (API and release pages),
@@ -463,13 +473,15 @@ function cachedPages(record) {
   });
 }
 
-// The releases.atom entries of owner/repo, or null when the feed is
-// unavailable or not understood (any failure: the check then uses the API).
+// The releases.atom of owner/repo: { entries, needed }. entries: null when the
+// feed is unavailable or not understood (any failure: the check then uses the
+// API); needed: the origins its failed fetch names (a redirect to a host
+// without a permission), which the check remembers with the API's.
 async function readFeed(record) {
   try {
-    return await fetchReleaseFeed(record.owner, record.repo);
-  } catch {
-    return null;
+    return { entries: await fetchReleaseFeed(record.owner, record.repo), needed: [] };
+  } catch (e) {
+    return { entries: null, needed: e.neededOrigins || [] };
   }
 }
 
@@ -508,8 +520,9 @@ function feedCovers(record, feed, now) {
 // unless the repo's releases.atom feed (not rate-limited) covers the release
 // selected last time (feedCovers). The feed is read before the API, so a
 // release published in between shows as a newer entry next time. As a forge
-// check: the origins a failed API fetch names replace redirectOrigins, []
-// after a successful check (a feed that fails is not a result: the API is read).
+// check, redirectOrigins become the origins this check's fetches name: the
+// feed's (a redirect to a host without a permission; the API is read then)
+// and, when the API fails, its error's ([] for any failure after an answer).
 export const checkRepo = operation(checkRepoNow);
 
 async function checkRepoNow(key) {
@@ -522,8 +535,8 @@ async function checkRepoNow(key) {
   }
   const { githubToken } = await getSettings();
   const checkedAt = Date.now();
-  const feed = await readFeed(record);
-  if (feedCovers(record, feed, checkedAt)) return patchRepo(key, { error: null, checkedAt, redirectOrigins: [] });
+  const { entries: feed, needed: feedNeeds } = await readFeed(record);
+  if (feedCovers(record, feed, checkedAt)) return patchRepo(key, { error: null, checkedAt, redirectOrigins: feedNeeds });
   let res;
   try {
     res = await fetchReleases(record.owner, record.repo, {
@@ -533,7 +546,7 @@ async function checkRepoNow(key) {
     });
   } catch (e) {
     await patchRepo(key, { error: e.message, checkedAt });
-    if (e.neededOrigins) await rememberOrigins(key, e.neededOrigins);
+    await rememberOrigins(key, [...new Set([...feedNeeds, ...(e.neededOrigins || [])])]);
     throw e;
   }
   if (res.rate) await chrome.storage.local.set({ rateLimit: res.rate });
@@ -544,7 +557,7 @@ async function checkRepoNow(key) {
     feed: feed && feedSnapshot(feed),
     checkedCriteria: criteriaOf(record),
     fullCheckAt: checkedAt,
-    redirectOrigins: [],
+    redirectOrigins: feedNeeds,
     error: null,
     checkedAt,
   });
@@ -596,7 +609,8 @@ async function checkForgeNow(key, record) {
 
 // A release file of record key (asset: { name, url, ... }; head: the first
 // 64 KiB), through fetchFrom: GitHub's with downloadAsset / downloadAssetHead
-// (its file host is a required one); a forge record's first asking for no host
+// (fetchFrom refuses a file URL that is not https or whose host has no
+// permission, naming it, before any request); a forge record's first asking for no host
 // the extension lacks: without the file host's permission it throws naming it
 // (error.neededOrigins) and remembers it (redirectOrigins). Both remember the
 // origins a failed fetch names, [] after an answer, so the card asks for them.

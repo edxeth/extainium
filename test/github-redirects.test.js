@@ -10,8 +10,9 @@ import { redirectTiming } from "../src/lib/net.js";
 import { friendly } from "../src/friendly.js";
 import { fakeChrome, fakeGithub } from "./helpers/fake-chrome.js";
 import { fakeUpdateServers, fixtureBytes, fixtureText } from "./helpers/fake-update.js";
+import { downloadAsset } from "../src/lib/github.js";
 
-const { addRepo, checkRepo, installRelease, previewAdd, trackedView } = manager;
+const { addRepo, checkRepo, installRelease, previewAdd, setTemplate, trackedView } = manager;
 redirectTiming.waitMs = 300;
 
 const RSA_CRX = fixtureBytes("signed-rsa.crx");
@@ -145,14 +146,14 @@ test("the GitHub token is sent to api.github.com, also after a redirect there, a
     [[API, `Bearer ${TOKEN}`], [mirror, null]]);
   assert.deepEqual(atMirror.filter((r) => r.url === mirror).map((r) => r.headers.authorization ?? null), [null]);
 
-  // Without webRequest the browser follows (https://*/* held): the followed request carries no token.
+  // Without webRequest the redirect is not followed (also with https://*/* held): nothing reaches the mirror.
   delete globalThis.chrome.webRequest;
   env.granted.add("https://*/*");
   sent.length = 0;
   atMirror.length = 0;
-  await checkRepo("o/r");
-  assert.deepEqual(sent.filter((r) => r.url === API).map((r) => r.headers.authorization ?? null), [`Bearer ${TOKEN}`, null], "the manual try, then the followed request");
-  assert.deepEqual(atMirror.filter((r) => r.url === mirror).map((r) => r.headers.authorization ?? null), [null]);
+  await assert.rejects(checkRepo("o/r"), /api\.github\.com redirects, and the browser does not say where, so it is not followed$/);
+  assert.deepEqual(sent.filter((r) => r.url === API || r.url === mirror).map((r) => [r.url, r.headers.authorization ?? null]), [[API, `Bearer ${TOKEN}`]]);
+  assert.deepEqual(atMirror.filter((r) => r.url === mirror), []);
 });
 
 // Requirement: rate-limit headers still reach the check through fetchFrom (an answer it treats as an HTTP error).
@@ -176,4 +177,100 @@ test("GitHub's rate-limit headers are stored after a check, and an exhausted lim
   assert.equal(err.constructor.name, "RateLimitError");
   assert.match(err.message, /^GitHub API rate limit exhausted until .+ \(fetching o\/r releases\)$/);
   assert.deepEqual((await trackedView())[0].needsOrigins, []);
+});
+
+// The API's answer names each release file's URL; serve it with the files' URLs replaced.
+function assetUrlsBecome(url) {
+  const inner = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const res = await inner(input, init);
+    if (!String(input).startsWith("https://api.github.com/") || res.status !== 200) return res;
+    const body = await res.json();
+    for (const r of body) for (const a of r.assets) a.browser_download_url = url;
+    return new Response(JSON.stringify(body), { status: 200, headers: res.headers });
+  };
+}
+
+// Review F1: the first URL of a GitHub download is held to the same rules as a redirect's.
+test("a GitHub release file on a host without a permission is not requested; Add fails naming it and the card asks for it", async () => {
+  const env = profile();
+  const gh = fakeGithub([{ tag: "v1.0", assets: [{ name: "ext.crx", bytes: RSA_CRX }] }]);
+  const external = "https://unapproved.example.net/ext.crx";
+  const served = fakeUpdateServers({ cors: [external], files: { [external]: RSA_CRX } });
+  assetUrlsBecome(external);
+  const err = await addRepo("o/r", { name: "ext.crx", tag: "v1.0" }).catch((e) => e);
+  assert.match(err.message, /^download ext\.crx: no host permission for https:\/\/unapproved\.example\.net\/\*$/);
+  assert.deepEqual(err.neededOrigins, ["https://unapproved.example.net/*"]);
+  assert.deepEqual(served.requests, [], "the file host is never requested");
+  assert.deepEqual(Object.keys(env.store).filter((k) => k.startsWith("repo:")), [], "nothing tracked");
+  // Tracked without a file first: once the template selects that file, the card asks for its host.
+  await addRepo("o/r");
+  await setTemplate("o/r", "ext.crx").catch(() => {});
+  assert.deepEqual((await trackedView())[0].needsOrigins, ["https://unapproved.example.net/*"]);
+  assert.deepEqual(served.requests, []);
+  env.granted.add("https://unapproved.example.net/*");
+  await setTemplate("o/r", "ext.crx");
+  const [view] = await trackedView();
+  assert.deepEqual([view.record.extensionId, view.needsOrigins], [RSA_ID, []]);
+  assert.ok(gh);
+});
+
+test("a GitHub release file URL that is not https is never requested", async () => {
+  profile();
+  const plain = "http://plain.example.net/ext.crx";
+  let requested = 0;
+  globalThis.fetch = async () => { requested++; return new Response(RSA_CRX); };
+  await assert.rejects(downloadAsset({ name: "ext.crx", url: plain }), /^Error: download ext\.crx: not an https URL: http:\/\/plain\.example\.net\/ext\.crx$/);
+  assert.equal(requested, 0);
+  assert.equal(friendly("download ext.crx: not an https URL: http://plain.example.net/ext.crx").text, "This release file is not offered over https, so Extainium does not download it.");
+});
+
+// Review F2: without webRequest a chain the browser would follow itself (https -> http -> https) is not followed.
+test("without webRequest a GitHub download whose redirect chain passes an http hop is not followed, also with every https host approved", async () => {
+  const env = profile();
+  delete globalThis.chrome.webRequest;
+  env.granted.add("https://*/*");
+  const http = "http://plain.example.net/bridge";
+  const last = "https://last.example.net/ext.crx";
+  const served = fakeUpdateServers({ redirects: { [ASSET]: http, [http]: last }, cors: [http], files: { [last]: RSA_CRX } });
+  const err = await downloadAsset({ name: "ext.crx", url: ASSET }).catch((e) => e);
+  assert.match(err.message, /^download ext\.crx: github\.com redirects, and the browser does not say where, so it is not followed$/);
+  assert.deepEqual(err.neededOrigins, [], "no permission helps");
+  assert.deepEqual(served.requests, [ASSET], "neither the http hop nor its destination is requested");
+});
+
+// Review F4: a feed redirect to a host without a permission is a fetch result the card shows.
+test("a releases feed redirected to a host without a permission is checked through the API, and the card asks for the feed's host", async () => {
+  const env = profile();
+  fakeGithub([{ tag: "v1.0", assets: [{ name: "ext.crx", bytes: RSA_CRX }] }], { feed: true });
+  await addRepo("o/r", { name: "ext.crx", tag: "v1.0" });
+  const feedUrl = "https://github.com/o/r/releases.atom";
+  const dest = "https://feed-mirror.example.net/releases.atom";
+  const served = fakeUpdateServers({ redirects: { [feedUrl]: dest }, cors: [dest] });
+  await checkRepo("o/r");
+  let [view] = await trackedView();
+  assert.deepEqual([view.record.error, view.needsOrigins], [null, ["https://feed-mirror.example.net/*"]]);
+  assert.ok(!served.requests.includes(dest));
+  fakeGithub([{ tag: "v1.0", assets: [{ name: "ext.crx", bytes: RSA_CRX }] }], { feed: true });
+  await checkRepo("o/r");
+  [view] = await trackedView();
+  assert.deepEqual([view.record.error, view.needsOrigins, view.record.redirectOrigins], [null, [], []], "the next answered feed replaces it");
+  assert.ok(env);
+});
+
+// Review F5: any failure after GitHub answered replaces the remembered redirect hosts.
+test("a check whose API answer cannot be read replaces the redirect host an earlier check asked for", async () => {
+  profile();
+  const releases = [{ tag: "v1.0", assets: [{ name: "ext.crx", bytes: RSA_CRX }] }];
+  fakeGithub(releases);
+  await addRepo("o/r", { name: "ext.crx", tag: "v1.0" });
+  fakeUpdateServers({ redirects: { [API]: "https://mirror.example.net/releases" } });
+  await assert.rejects(checkRepo("o/r"), /redirects to mirror\.example\.net/);
+  assert.deepEqual((await trackedView())[0].needsOrigins, ["https://mirror.example.net/*"]);
+  fakeGithub(releases);
+  const inner = globalThis.fetch;
+  globalThis.fetch = async (input, init) => (String(input).startsWith("https://api.github.com/") ? new Response("{bad json", { status: 200 }) : inner(input, init));
+  await assert.rejects(checkRepo("o/r"), SyntaxError);
+  const [view] = await trackedView();
+  assert.deepEqual([view.needsOrigins, view.record.redirectOrigins], [[], []]);
 });
