@@ -7,6 +7,22 @@ All notable changes to Extainium are listed here. Versions match the
 
 ### Added
 
+- On desktop, a card or an Install from file line that says Chromium has not
+  applied an update yet now adds how to apply it at once: restart the browser
+  with `chrome://restart`, which reopens your tabs. The Developer-mode
+  **Update** button in `chrome://extensions` does not apply waiting updates
+  in ungoogled-chromium 158, so the tip does not suggest it. Not shown on
+  Android.
+
+### Fixed
+
+- An update started from the toolbar popup (or from any Extainium page that
+  closed before the download finished) no longer shows "Waiting for the
+  browser to confirm…" and counts in the toolbar badge for minutes after you
+  answered the browser's prompt. The service worker now records the end of
+  the download as soon as the browser reports it, instead of waiting for the
+  next periodic sweep.
+
 - Added a shareable list under **Files & settings** > **Share list**:
   **Export list** saves the tracked extensions (sources, file name
   templates, pre-release settings, names) without signing keys, token or

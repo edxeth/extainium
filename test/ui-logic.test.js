@@ -10,7 +10,7 @@ import { newRecord, newSourceRecord } from "../src/lib/store.js";
 import { CWS_ORIGINS } from "../src/lib/sources.js";
 import { updatesXml } from "../scripts/release-files.js";
 import {
-  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, isFileInstallEvent, listGroups, lookupGate, offersInstall, popupSummary,
+  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, restartTip, isFileInstallEvent, listGroups, lookupGate, offersInstall, popupSummary,
   popupUpdateOrigins, popupUpdates, updateQueue, updateTabHash, updateTabToken, waitingForBrowser,
 } from "../src/ui-logic.js";
 import { fakeChrome, fakeGithub } from "./helpers/fake-chrome.js";
@@ -348,3 +348,13 @@ test("an Add lookup stays current until the field's text changes, a newer lookup
   gate.cancel();
   assert.equal(gate.isCurrent(third), false);
 });
+
+// Brief 2026-12-17: a desktop Not applied yet line says how to apply the update now; not on
+// Android (Titanium has no such page), nor while nothing waits for a restart.
+test("the tip on applying a waiting update now shows only on desktop, for a hand-off that is not applied yet", () => {
+  assert.ok(restartTip("desktop", true));
+  assert.equal(restartTip("android", true), null);
+  assert.equal(restartTip("desktop", false), null);
+  assert.equal(restartTip("android", false), null);
+});
+

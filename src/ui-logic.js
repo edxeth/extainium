@@ -303,6 +303,19 @@ export const notAppliedText = (name, version) =>
 export const noPromptText = (version) =>
   `Chromium has not applied ${version}. If no "Add extension" prompt appeared, the browser saved or refused the file instead of installing it: open chrome://flags/#extension-mime-request-handling, set it to Always prompt for install, relaunch the browser, then install again. If you cancelled the prompt, install again.`;
 
+// The tip under a desktop hand-off that is Not applied yet (notApplied: after
+// its prompt, and not read as unprompted), or null: on Android (Titanium)
+// there is no such page, and nothing waits for a restart while the download
+// runs or when no prompt held it. ungoogled-chromium 158 (checked
+// 2026-12-17) applies an update it delayed for a running extension at its
+// next start, and chrome://restart reopens the tabs; Developer mode's Update
+// button in chrome://extensions does not apply it there (ungoogled's
+// disable-webstore-urls.patch stops ExtensionDownloader's update checks, and
+// the store check never finished), though upstream Chromium's would.
+export const restartTip = (platform, notApplied) => (platform === "desktop" && notApplied
+  ? "To apply it now, restart the browser: open chrome://restart, which reopens your tabs."
+  : null);
+
 // The install-from-file status after the lib's handOffState(token) state
 // ("confirmed" | "pending" | "no-prompt" | null) for watch { version, name, fromVersion: the
 // extension's version at the hand-off, or null }, extVersion: the version the

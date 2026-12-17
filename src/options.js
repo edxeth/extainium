@@ -10,7 +10,7 @@ import { isReleaseSource } from "./lib/forges.js";
 import { friendly } from "./friendly.js";
 import {
   addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, isFileInstallEvent, listGroups, lookupGate, notAppliedText,
-  offersInstall, plural, popupUpdateOrigins, noPromptText, updateTabToken, notesOf, noteSegments, nextHoldEnd, previewAfterLookup,
+  offersInstall, plural, popupUpdateOrigins, noPromptText, restartTip, updateTabToken, notesOf, noteSegments, nextHoldEnd, previewAfterLookup,
 } from "./ui-logic.js";
 import { setTheme, startTheme } from "./theme.js";
 import { pageListing } from "./lib/pages.js";
@@ -430,13 +430,18 @@ function accessNotice(v, review, title, needs) {
 // whose update Chromium delays from a cancelled one); on desktop, when no
 // prompt held the download (noPrompt), it says which setting to check if no
 // prompt appeared; the entry stays until
-// the browser's evidence resolves it or a browser start ends it.
+// the browser's evidence resolves it or a browser start ends it. On desktop
+// a Not applied yet line has a tip on applying it now (restartTip).
 function pendingLine(pending, title) {
   if (pending.promptAt === null) {
     return h("p", { className: "card-status" }, h("span", { className: "spinner", "aria-hidden": "true" }),
       `Waiting for the browser to confirm ${pending.version}…`);
   }
-  return h("p", { className: "card-status" }, pending.noPrompt ? noPromptText(pending.version) : notAppliedText(title, pending.version));
+  const tip = restartTip(env.platform, !pending.noPrompt);
+  return [
+    h("p", { className: "card-status" }, pending.noPrompt ? noPromptText(pending.version) : notAppliedText(title, pending.version)),
+    tip ? h("p", { className: "hint" }, tip) : null,
+  ];
 }
 
 // "What's new": the release notes of the offered update (ui-logic notesOf),
@@ -1300,6 +1305,8 @@ let fileWatch = null;
 function watchFileInstall(next) {
   fileWatch = next;
 }
+// The text of fileInstallStatus's status, with the desktop tip on applying a pending install now.
+const fileStatusText = (status) => [status.text, restartTip(env.platform, status.kind === "pending")].filter(Boolean).join(" ");
 async function followFileInstall() {
   const watch = fileWatch;
   if (!watch) return;
@@ -1308,7 +1315,7 @@ async function followFileInstall() {
   if (fileWatch !== watch) return;
   const next = fileInstallStatus(state, watch, ext && ext.version);
   if (next.kind === "pending" || next.kind === "no-prompt") {
-    if (watch.shown !== next.kind) say("fileStatus", next.text);
+    if (watch.shown !== next.kind) say("fileStatus", fileStatusText(next));
     watch.shown = next.kind;
     return;
   }
@@ -1341,7 +1348,7 @@ $("fileInstall").addEventListener("click", (e) =>
     const watch = { id: res.extensionId, version: res.installed.version, name, token: res.token, fromVersion: res.fromVersion, shown: "pending" };
     if (res.confirmed) return fileInstallStatus("confirmed", watch, null).text;
     watchFileInstall(watch);
-    return fileInstallStatus("pending", watch, null).text;
+    return fileStatusText(fileInstallStatus("pending", watch, null));
   }, "fileStatus")
 );
 
