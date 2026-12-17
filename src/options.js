@@ -6,6 +6,7 @@ import {
 } from "./lib/manager.js";
 import { getRepo, getSettings } from "./lib/store.js";
 import { isPackageAsset, matchAssets } from "./lib/releases.js";
+import { isReleaseSource } from "./lib/forges.js";
 import { friendly } from "./friendly.js";
 import {
   addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, isFileInstallEvent, listGroups, lookupGate, notAppliedText,
@@ -196,6 +197,8 @@ async function act(button, fn, where) {
 const dateFormat = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
 const formatDate = (iso) => (iso ? dateFormat.format(new Date(iso)) : "");
 const formatSize = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.ceil(n / 1024) + " KB");
+// " · <size>", or nothing for a file of unknown size (GitLab's release links have none).
+const sizeSuffix = (n) => (Number.isFinite(n) ? ` · ${formatSize(n)}` : "");
 
 const STATE_LABEL = {
   "no-asset": "No asset",
@@ -294,7 +297,8 @@ async function renderPicker() {
   }
   const record = await getRepo(picker.key);
   const release = pickerRelease(record);
-  $("pickerTitle").textContent = `Choose asset · ${record.owner}/${record.repo}`;
+  // A GitLab or Forgejo record names its project by path.
+  $("pickerTitle").textContent = `Choose asset · ${record.path || `${record.owner}/${record.repo}`}`;
   if (!release) {
     $("pickerRelease").textContent = "No release with assets found.";
     $("pickerAssets").replaceChildren();
@@ -314,7 +318,7 @@ async function renderPicker() {
           picker = null;
         }),
       }, h("span", { className: "name" }, extOf(a.name) ? h("span", { className: "kind" }, extOf(a.name)) : null, a.name),
-        h("span", { className: "muted" }, formatSize(a.size)))
+        Number.isFinite(a.size) ? h("span", { className: "muted" }, formatSize(a.size)) : null)
     ),
     ...(visible.length ? [] : [h("p", { className: "hint" }, "No .crx or .zip assets in this release.")])
   );
@@ -478,10 +482,11 @@ const checkedAt = (record) => (record.checkedAt ? new Date(record.checkedAt).toL
 function card(v) {
   const { key, record, latest, ext, state, pendingInstall } = v;
   const status = cardStatus.get(key) || {};
-  // github: a release asset with a template; cws, updateUrl: one CRX per version, no asset controls.
+  // github, gitlab, forgejo: a release asset with a template; cws, updateUrl: one CRX per version, no asset controls.
   const github = (v.source || "github") === "github";
+  const releases = isReleaseSource(v.source);
   const title = ext ? ext.name : github ? record.repo : v.title;
-  const name = github ? `${record.owner}/${record.repo}` : title;
+  const name = v.repoName || title;
   const needs = v.needsOrigins || [];
   const titleId = `title-${key}`;
   const installLabel = state === "update" ? "Update" : state === "not-installed" ? "Install" : state === "not-applied" ? "Install again" : "Reinstall";
@@ -501,7 +506,7 @@ function card(v) {
   const installed = ext
     ? h("dd", {}, ext.version, ext.enabled ? null : h("span", { className: "sub" }, "disabled"))
     : h("dd", {}, record.extensionId ? "Not installed" : "Not linked yet");
-  const latestDd = !github
+  const latestDd = !releases
     ? latest
       ? h("dd", {}, latest.version, latest.size ? h("span", { className: "sub" }, formatSize(latest.size)) : null)
       : h("dd", {}, "—", h("span", { className: "sub" },
@@ -543,7 +548,7 @@ function card(v) {
     ontoggle: (e) => (e.target.open ? openDetails.add(key) : openDetails.delete(key)),
   };
 
-  const details = !github
+  const details = !releases
     ? h("details", detailsProps, summary,
         h("div", { className: "more" },
           h("div", { className: "card-actions" }, checkButton),
@@ -581,6 +586,7 @@ function card(v) {
       pauseSwitch(key, record),
       identity ? null : olderReleases(key, record, title),
       h("dl", { className: "facts" },
+        github ? null : [h("dt", {}, "Source"), h("dd", {}, v.sourceLabel)],
         h("dt", {}, "Extension ID"), h("dd", {}, record.extensionId || "unknown"),
         h("dt", {}, "Signing"), h("dd", {}, v.hasKey ? "own key (zip assets)" : "author's key (crx assets)"),
         latest && latest.asset ? [h("dt", {}, "Asset"), h("dd", {}, latest.asset.name)] : null,
@@ -596,7 +602,7 @@ function card(v) {
         h("p", { className: "source-line" },
           h("span", { className: "source" }, v.sourceLabel || "GitHub"),
           h("a", { href: github ? `https://github.com/${name}` : v.sourceUrl, target: "_blank", rel: "noopener", "data-ctl": "repo",
-            "aria-label": github ? null : `${STORE_LINK[v.source]} of ${title}` }, github ? name : STORE_LINK[v.source])),
+            "aria-label": releases ? null : `${STORE_LINK[v.source]} of ${title}` }, releases ? name : STORE_LINK[v.source])),
         h("span", { className: `state ${state}${failed ? " failed" : ""}` }, failed ? "Error" : STATE_LABEL[state]))),
     h("dl", { className: "versions" },
       h("div", { className: "installed" }, h("dt", {}, "Installed"), installed),
@@ -607,7 +613,7 @@ function card(v) {
       ? h("div", { className: "candidates" }, h("p", { className: "meta" }, "Several assets match. Pick the one to install:"),
           latest.candidates.map((a) => h("button", { className: "asset", "data-ctl": `asset-${a.name}`, onclick: (e) => act(e.currentTarget, () => chooseAsset(key, a.name, latest.tag), { card: key }) },
             h("span", { className: "name" }, extOf(a.name) ? h("span", { className: "kind" }, extOf(a.name)) : null, a.name),
-            h("span", { className: "muted" }, formatSize(a.size)))))
+            Number.isFinite(a.size) ? h("span", { className: "muted" }, formatSize(a.size)) : null)))
       : null,
     converted && !record.template ? h("p", { className: "notice" }, record.error) : null,
     identity ? identityNotice(key, record.identityChange, title) : null,
@@ -622,9 +628,9 @@ function card(v) {
     !status.busy && !status.text && pendingInstall ? pendingLine(pendingInstall, title) : null,
     status.error ? errorLine("card-error", status.error) : null,
     review && !status.busy ? accessNotice(v, review, title, needs) : null,
-    (github && !record.template) || (canInstall && !review)
+    (releases && !record.template) || (canInstall && !review)
       ? h("div", { className: "card-actions" },
-          github && !record.template ? h("button", { className: "primary", "data-ctl": "choose-main", "aria-label": `Choose asset for ${title}`, onclick: () => openPicker(key) }, "Choose asset") : null,
+          releases && !record.template ? h("button", { className: "primary", "data-ctl": "choose-main", "aria-label": `Choose asset for ${title}`, onclick: () => openPicker(key) }, "Choose asset") : null,
           canInstall && !review
             ? h("button", {
                 className: state === "update" || state === "not-installed" ? "primary" : "",
@@ -985,7 +991,7 @@ let minAgeEdited = false;
 function renderKeyChoice(view, fileKeys) {
   const select = $("fileKey");
   const chosen = select.value;
-  const repoKeys = view.filter((v) => v.hasKey && v.record.owner).map((v) => h("option", { value: v.key }, `${v.record.owner}/${v.record.repo}`));
+  const repoKeys = view.filter((v) => v.hasKey && v.repoName).map((v) => h("option", { value: v.key }, v.repoName));
   const files = fileKeys.map((f) => h("option", { value: f.value },
     f.name ? `${f.name} ${f.version} · ${f.extensionId}` : `Not installed · ${f.extensionId}`));
   select.replaceChildren(
@@ -1117,13 +1123,14 @@ function cancelPreview() {
 
 // The preview's Installed / Latest tiles, as on a card.
 function previewVersions(d) {
-  if (d.kind === "github") {
+  // GitHub, GitLab and Forgejo: the release; a forge preview waiting for host access has none yet.
+  if (d.kind === "github" || d.kind === "forge") {
     const r = d.release;
     return h("dl", { className: "versions" },
       h("div", { className: "latest" }, h("dt", {}, "Latest release"), r
         ? h("dd", {}, r.tag, h("span", { className: "sub" }, formatDate(r.publishedAt), r.prerelease ? " · pre-release" : "", " · ",
             h("a", { className: "notes", href: r.htmlUrl, target: "_blank", rel: "noopener", "aria-label": `notes for ${r.tag}` }, "notes")))
-        : h("dd", {}, "—", h("span", { className: "sub" }, "No release with files found"))));
+        : h("dd", {}, "—", h("span", { className: "sub" }, d.kind === "forge" && d.needsOrigins.length ? "Not checked yet" : "No release with files found"))));
   }
   const latest = d.needsOrigins.length ? h("dd", {}, "—", h("span", { className: "sub" }, "Not checked yet"))
     : d.latest ? h("dd", {}, d.latest.version, d.latest.size ? h("span", { className: "sub" }, formatSize(d.latest.size)) : null)
@@ -1142,7 +1149,7 @@ function previewAssets(state) {
     return state.data.release ? h("p", { className: "hint" }, "No .crx or .zip file in this release. After adding, choose a file under Choose asset.") : null;
   }
   const select = h("select", { id: "previewAsset", onchange: () => { state.assetName = select.value; } },
-    files.map((a) => h("option", { value: a.name }, `${a.name} · ${formatSize(a.size)}`)));
+    files.map((a) => h("option", { value: a.name }, `${a.name}${sizeSuffix(a.size)}`)));
   select.value = state.assetName;
   return h("div", {},
     h("label", { className: "label", htmlFor: "previewAsset" }, "Release file to follow"),
@@ -1162,8 +1169,9 @@ function renderPreview() {
   }
   const d = state.data;
   const github = d.kind === "github";
-  const title = github ? `${d.owner}/${d.repo}` : (d.installed && d.installed.name) || d.id;
-  const icon = github ? `https://github.com/${encodeURIComponent(d.owner)}.png?size=96` : d.installed && d.installed.icon;
+  const forge = d.kind === "forge"; // GitLab or Forgejo: a release preview as GitHub's, with host access first
+  const title = github ? `${d.owner}/${d.repo}` : forge ? d.path : (d.installed && d.installed.name) || d.id;
+  const icon = github ? `https://github.com/${encodeURIComponent(d.owner)}.png?size=96` : forge ? null : d.installed && d.installed.icon;
   const initial = h("span", { className: "fallback", hidden: !!icon, "aria-hidden": "true" }, (github ? d.owner : title).slice(0, 1));
   const img = icon ? h("img", { className: "owner", alt: "", width: 48, height: 48, decoding: "async", src: icon, onerror: () => { img.hidden = true; initial.hidden = false; } }) : null;
   const needs = github ? [] : d.needsOrigins;
@@ -1183,11 +1191,12 @@ function renderPreview() {
           h("span", { className: "source" }, github ? "GitHub" : d.sourceLabel),
           github
             ? h("a", { href: `https://github.com/${d.owner}/${d.repo}`, target: "_blank", rel: "noopener" }, title)
+            : forge ? h("a", { href: d.sourceUrl, target: "_blank", rel: "noopener" }, title)
             : title !== d.id ? h("span", { className: "preview-id" }, d.id) : null),
-        !github && !needs.length ? h("span", { className: `state ${d.state}` }, STATE_LABEL[d.state]) : null)),
+        !github && !forge && !needs.length ? h("span", { className: `state ${d.state}` }, STATE_LABEL[d.state]) : null)),
     previewVersions(d),
-    needs.length ? h("p", { className: "notice" }, `Extainium needs access to ${needs.map(hostOf).join(", ")} to look this extension up.`) : null,
-    github ? previewAssets(state) : null,
+    needs.length ? h("p", { className: "notice" }, `Extainium needs access to ${needs.map(hostOf).join(", ")} to look ${forge ? "this project" : "this extension"} up.`) : null,
+    github || forge ? previewAssets(state) : null,
     h("div", { className: "card-actions" },
       primary,
       h("button", { "data-ctl": "preview-cancel", onclick: cancelPreview }, "Cancel")),
@@ -1215,9 +1224,9 @@ async function runPreview(button, input, asked) {
       setPreview(null);
       return null;
     }
-    const first = data.kind === "github" && data.release && data.release.assets.find((a) => a.package);
+    const first = (data.kind === "github" || data.kind === "forge") && data.release && data.release.assets.find((a) => a.package);
     setPreview({ input, token: run, data, assetName: first ? first.name : null });
-    announce(data.kind === "source" && data.needsOrigins.length ? "Allow access to look this extension up." : "Check what was found, then add it to Extainium.");
+    announce((data.kind === "source" || data.kind === "forge") && data.needsOrigins.length ? "Allow access to look this up." : "Check what was found, then add it to Extainium.");
     return null;
   }, "addStatus");
   if (existing && lookups.isCurrent(run)) {
@@ -1229,7 +1238,8 @@ async function runPreview(button, input, asked) {
 
 function confirmPreview(e) {
   const { input, data, assetName } = preview;
-  const asset = data.kind === "github" && assetName ? { name: assetName, tag: data.release.tag } : null;
+  const releases = data.kind === "github" || data.kind === "forge";
+  const asset = releases && assetName ? { name: assetName, tag: data.release.tag } : null;
   let added = null;
   let existing = null;
   act(e.currentTarget, async () => {
@@ -1242,9 +1252,10 @@ function confirmPreview(e) {
         lookups.cancel();
         setPreview(null);
         $("addInput").value = "";
-      } else if (err.neededOrigins && err.neededOrigins.length && preview && preview.data === data && data.kind === "source") {
-        // A host became necessary since the lookup: the preview asks for it.
-        setPreview({ ...preview, data: { ...data, needsOrigins: err.neededOrigins } });
+      } else if (err.neededOrigins && err.neededOrigins.length && preview && preview.data === data && data.kind !== "github") {
+        // A host became necessary since the lookup (a forge's file on another host, or a
+        // redirect): the preview asks for it, and its Allow access looks the input up again.
+        setPreview({ ...preview, data: { ...data, needsOrigins: err.neededOrigins, ...(data.kind === "forge" ? { release: null } : {}) } });
       }
       throw err;
     }
@@ -1252,11 +1263,11 @@ function confirmPreview(e) {
     setPreview(null);
     $("addInput").value = "";
     // Without a package file in the release, the asset is chosen next, as before the preview.
-    if (data.kind === "github" && !asset) {
+    if (releases && !asset) {
       queuePicker(added, $("addInput"));
       added = null;
     }
-    return `Added ${data.kind === "github" ? `${data.owner}/${data.repo}` : (data.installed && data.installed.name) || data.sourceLabel}.`;
+    return `Added ${data.kind === "github" ? `${data.owner}/${data.repo}` : data.kind === "forge" ? data.path : (data.installed && data.installed.name) || data.sourceLabel}.`;
   }, "addStatus").then(() => (added || existing) && showCard(added || existing));
 }
 
@@ -1445,7 +1456,7 @@ function importWarning(w) {
 
 async function showImportResult({ count, errors, conflicts, warnings }) {
   // Conflicts carry the lowercase storage key; show owner/repo as written.
-  const names = new Map((await trackedView()).map((v) => [v.key, v.record.owner ? `${v.record.owner}/${v.record.repo}` : v.title]));
+  const names = new Map((await trackedView()).map((v) => [v.key, v.repoName || v.title]));
   const box = (title, items, className = "notice") =>
     h("div", { className }, h("strong", {}, title), h("ul", {}, items.map((t) => h("li", {}, t))));
   const errorItem = (e) => {
