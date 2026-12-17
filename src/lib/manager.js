@@ -480,11 +480,12 @@ function foundOf(result, installedVersion) {
 async function checkSourcesNow(records) {
   const results = new Map();
   const checkedAt = Date.now();
-  for (const [key, answer] of await querySources(records)) {
+  // Each result is stored as it arrives, so a slow server holds back no other record's.
+  await querySources(records, async (key, answer) => {
     if (answer.found) {
       await patchRepo(key, { ...answer.found, error: null, checkedAt, redirectOrigins: [] });
       results.set(key, null);
-      continue;
+      return;
     }
     const error = `check ${key}: ${answer.error.message}`;
     results.set(key, error);
@@ -493,7 +494,7 @@ async function checkSourcesNow(records) {
     // an answer, replace the remembered ones; a failure before any fetch leaves them.
     const origins = answer.error.neededOrigins || (answer.fetched ? [] : null);
     if (origins) await rememberOrigins(key, origins);
-  }
+  });
   return results;
 }
 
@@ -503,16 +504,22 @@ async function checkSourcesNow(records) {
 // with its own request, sending the installed version when there is one. One
 // failure does not stop the others. Returns Map(repoKey -> { found } (foundOf)
 // or { error, fetched }: the failure, and whether the server answered).
+// onResult(key, answer) is awaited for each source as soon as its answer is
+// read, before the next request.
 // checkSourcesNow and previewAdd both read the servers through this, so a
 // preview shows what the first check will store.
-async function querySources(records) {
+async function querySources(records, onResult = async () => {}) {
   const results = new Map();
-  const fail = (key, error, fetched = false) => results.set(key, { error, fetched });
+  const settle = async (key, answer) => {
+    results.set(key, answer);
+    await onResult(key, answer);
+  };
+  const fail = (key, error, fetched = false) => settle(key, { error, fetched });
   const cws = records.filter((r) => r.source === "cws");
   if (cws.length) {
     const missing = await missingOriginsOf([CWS_ORIGINS[0]]);
     if (missing.length) {
-      for (const r of cws) fail(repoKey(r), new Error(`no host permission for ${missing.join(", ")}`));
+      for (const r of cws) await fail(repoKey(r), new Error(`no host permission for ${missing.join(", ")}`));
     } else {
       const version = await browserVersion();
       for (const batch of cwsCheckBatches(cws.map((r) => r.id), version)) {
@@ -534,9 +541,9 @@ async function querySources(records) {
             if (batchError) throw batchError;
             const app = apps.find((a) => a.appid === id);
             if (!app) throw new Error("the update server's answer has no entry for this extension");
-            results.set(key, { found: foundOf(readUpdatecheck(app, { needHashAndSize: true }), null) });
+            await settle(key, { found: foundOf(readUpdatecheck(app, { needHashAndSize: true }), null) });
           } catch (e) {
-            fail(key, e, fetched);
+            await fail(key, e, fetched);
           }
         }
       }
@@ -557,9 +564,9 @@ async function querySources(records) {
       const app = apps.find((a) => a.appid === record.id);
       // Microsoft's update service answers error-unknownApplication for an ID it does not list.
       if (!app || app.status === "error-unknownApplication") throw new Error(`${new URL(record.updateUrl).host} lists no update for this extension`);
-      results.set(key, { found: foundOf(readUpdatecheck(edgeUpdatecheck(app, record.updateUrl)), version) });
+      await settle(key, { found: foundOf(readUpdatecheck(edgeUpdatecheck(app, record.updateUrl)), version) });
     } catch (e) {
-      fail(key, e, fetched);
+      await fail(key, e, fetched);
     }
   }
   return results;
@@ -567,11 +574,12 @@ async function querySources(records) {
 
 // Adds a record and runs its first check. When that fails, the record is
 // removed again, unless it still needs host permissions (needsOrigins: a
-// missing permission or a redirect to a host without one): then it stays with
-// its error, so the UI can request them in a gesture and check again; the
-// error is thrown in both cases. The record must not follow an extension
-// another record follows.
-async function addSourceRecordNow(record, what) {
+// missing permission or a redirect to a host without one) and
+// keepForPermissions is set: then it stays with its error, so the UI can
+// request them in a gesture and check again. The error is thrown in both
+// cases, with error.neededOrigins: the host permissions the record still
+// needs. The record must not follow an extension another record follows.
+async function addSourceRecordNow(record, what, { keepForPermissions = true } = {}) {
   const key = repoKey(record);
   await withStateLock(async () => {
     for (const r of await listRepos()) {
@@ -585,7 +593,8 @@ async function addSourceRecordNow(record, what) {
   } catch (e) {
     await withStateLock(async () => {
       const r = await findRepo(key);
-      if (r && !(await missingOriginsOf(neededOrigins(r))).length) await removeRepoRecord(key);
+      e.neededOrigins = r ? await missingOriginsOf(neededOrigins(r)) : [];
+      if (r && (!keepForPermissions || !e.neededOrigins.length)) await removeRepoRecord(key);
     });
     await refreshBadge();
     throw e;
@@ -613,7 +622,9 @@ export const addRepo = operation(async (input, assetChoice = null) => {
   const parsed = parseSourceInput(input);
   if (parsed.source === "cws" || parsed.source === "updateUrl") {
     if (assetChoice) throw new Error(`add repo: ${input} is not a GitHub repo, so it has no release asset to choose`);
-    return addSourceRecordNow(sourceRecordOf(parsed, (await installedExtensions()).get(parsed.id) || null), "add repo");
+    // Confirmed from the preview: a failure tracks nothing; its neededOrigins
+    // let the preview ask for a host that became necessary since.
+    return addSourceRecordNow(sourceRecordOf(parsed, (await installedExtensions()).get(parsed.id) || null), "add repo", { keepForPermissions: false });
   }
   const { owner, repo } = parsed;
   const key = repoKey({ owner, repo });
@@ -625,11 +636,26 @@ export const addRepo = operation(async (input, assetChoice = null) => {
     template = deriveTemplate(assetChoice.name, assetChoice.tag);
     validateTemplate(template);
   }
+  const hadKey = !!(await getSigningKey(key));
   await withStateLock(async () => {
     if (await findRepo(key)) throw new Error(`add repo: ${key} is already tracked`);
     await putRepo(newRecord(owner, repo));
   });
-  await checkNewRepo(key, null, template && (() => setTemplateNow(key, template)));
+  // The chosen file must still be in its release, and the template must
+  // select one file to link, else the add fails as a whole: then a signing
+  // key this add generated (for a .zip) goes with the record.
+  const choose = async () => {
+    const record = await setTemplateNow(key, template);
+    const release = (record.releases || []).find((r) => r.tag === assetChoice.tag);
+    if (!release || !release.assets.some((a) => a.name === assetChoice.name)) {
+      throw new Error(`add repo: release ${assetChoice.tag} of ${key} has no file ${JSON.stringify(assetChoice.name)}`);
+    }
+    const latest = latestFor(record);
+    if (!latest || !latest.asset || !record.extensionId) {
+      throw new Error(`add repo: the file name template ${template} of ${key} does not select exactly one file to install`);
+    }
+  };
+  await checkNewRepo(key, hadKey ? null : () => removeSigningKey(key), template && choose);
   return key;
 });
 
@@ -669,7 +695,7 @@ export async function previewAdd(input) {
     const key = repoKey({ owner, repo });
     if (records.some((r) => repoKey(r) === key)) return { kind: "existing", key };
     const { githubToken } = await getSettings();
-    const res = await fetchReleases(owner, repo, { token: githubToken, enough: (releases) => previewReleaseOf(releases) !== null });
+    const res = await fetchReleases(owner, repo, { token: githubToken, enough: (releases) => releases.some((r) => !r.prerelease && r.assets.some((a) => isPackageAsset(a.name))) });
     const release = previewReleaseOf(res.releases);
     return {
       kind: "github", key, owner, repo,
@@ -745,9 +771,21 @@ async function linkNow(key) {
   const isCrxAsset = /\.crx$/i.test(latest.asset.name);
   const newId = isCrxAsset ? await extensionIdFromCrx(await downloadAssetHead(latest.asset)) : await idOfKey(await ensureSigningKey(key));
   const exts = await installedExtensions();
-  return updateRepo(key, (r) => (r.extensionId && r.extensionId !== newId && exts.has(r.extensionId)
-    ? { ...r, identityChange: { from: r.extensionId, to: newId, tag: latest.tag, asset: latest.asset.name } }
-    : { ...r, extensionId: newId, identityChange: null }));
+  return withStateLock(async () => {
+    // One record per extension ID: error.trackedKey names the record that follows it.
+    const other = (await listRepos()).find((o) => repoKey(o) !== key && o.extensionId === newId);
+    if (other) {
+      const e = new Error(`link ${key}: extension ${newId} is already tracked as ${repoKey(other)}`);
+      e.trackedKey = repoKey(other);
+      throw e;
+    }
+    const r = await getRepo(key);
+    const next = r.extensionId && r.extensionId !== newId && exts.has(r.extensionId)
+      ? { ...r, identityChange: { from: r.extensionId, to: newId, tag: latest.tag, asset: latest.asset.name } }
+      : { ...r, extensionId: newId, identityChange: null };
+    await putRepo(next);
+    return next;
+  });
 }
 
 // Accepts a pending identity change: the repo now tracks the new extension ID.
@@ -771,9 +809,16 @@ async function requireGithub(key, what) {
 async function setTemplateNow(key, template) {
   await requireGithub(key, `set template of ${key}`);
   validateTemplate(template);
+  const before = (await getRepo(key)).template;
   // A new template replaces whatever made the old one fail (e.g. a migration error).
   await patchRepo(key, { template, error: null });
-  return relink(key);
+  try {
+    return await relink(key);
+  } catch (e) {
+    // e.g. the new file installs as an extension another record follows
+    await patchRepo(key, { template: before });
+    throw e;
+  }
 }
 
 // Links after a change of the selection criteria. When the cached releases

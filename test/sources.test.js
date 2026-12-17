@@ -8,7 +8,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import nodeCrypto from "node:crypto";
 import { readFileSync } from "node:fs";
-import { extensionIdFromSpki, packCrx3 } from "../src/lib/crx.js";
+import { base64Encode, extensionIdFromSpki, generateSigningKey, packCrx3 } from "../src/lib/crx.js";
+import { redirectTiming } from "../src/lib/net.js";
 import * as manager from "../src/lib/manager.js";
 import { newRecord, newSourceRecord } from "../src/lib/store.js";
 import { CWS_ORIGINS, EDGE_UPDATE_URL } from "../src/lib/sources.js";
@@ -953,4 +954,108 @@ test("addRepo with an asset choice it cannot use tracks nothing", async () => {
   fakeGithub([{ tag: "v1.0", assets: [{ name: "ext.crx", bytes: new Uint8Array(64) }] }]);
   await assert.rejects(addRepo("o/r", { name: "ext.crx", tag: "v1.0" }));
   assert.equal(Object.keys(env.store).filter((k) => k.startsWith("repo:")).length, 0);
+});
+
+// ---- review round 1 of the Add preview: one record per ID, a usable choice, full rollback, pagination, isolated checks ----
+
+const repoKeys = (env) => Object.keys(env.store).filter((k) => k.startsWith("repo:")).sort();
+
+// AGENTS.md: one record per extension ID. A GitHub CRX whose ID another record follows is refused, naming that record.
+test("adding a GitHub repo whose chosen CRX installs as an already tracked extension is refused and names the existing record", async () => {
+  const env = profile();
+  env.store[`repo:cws:${RSA_ID}`] = newSourceRecord("cws", RSA_ID);
+  fakeGithub([{ tag: "v1.0", assets: [{ name: "ext.crx", bytes: RSA_CRX }] }]);
+  const e = await addRepo("o/r", { name: "ext.crx", tag: "v1.0" }).catch((x) => x);
+  assert.match(e.message, new RegExp(`^link o/r: extension ${RSA_ID} is already tracked as cws:${RSA_ID}$`));
+  assert.equal(e.trackedKey, `cws:${RSA_ID}`);
+  assert.deepEqual(repoKeys(env), [`repo:cws:${RSA_ID}`]);
+  // GitHub repo against GitHub repo, also through Choose asset on a repo already tracked.
+  delete env.store[`repo:cws:${RSA_ID}`];
+  fakeGithub([{ tag: "v1.0", assets: [{ name: "ext.crx", bytes: RSA_CRX }] }], { owner: "a", repo: "b" });
+  await addRepo("a/b", { name: "ext.crx", tag: "v1.0" });
+  fakeGithub([{ tag: "v1.0", assets: [{ name: "ext.crx", bytes: RSA_CRX }] }]);
+  await assert.rejects(addRepo("o/r", { name: "ext.crx", tag: "v1.0" }), /already tracked as a\/b$/);
+  await addRepo("o/r");
+  await assert.rejects(manager.chooseAsset("o/r", "ext.crx", "v1.0"), /^Error: link o\/r: extension \w+ is already tracked as a\/b$/);
+  assert.equal(env.store["repo:o/r"].extensionId, null);
+});
+
+test("an asset choice that no longer names one file of the release is refused and tracks nothing", async () => {
+  const env = profile();
+  // The file was replaced after the preview.
+  const gh = fakeGithub([{ tag: "v1.0", assets: [{ name: "ext-1.0.crx", bytes: RSA_CRX }] }]);
+  gh.releases = [{ tag: "v1.0", assets: [{ name: "different.crx", bytes: RSA_CRX }] }];
+  await assert.rejects(addRepo("o/r", { name: "ext-1.0.crx", tag: "v1.0" }), /^Error: add repo: release v1\.0 of o\/r has no file "ext-1\.0\.crx"$/);
+  assert.deepEqual(repoKeys(env), []);
+  // Its template matches two files of the release.
+  fakeGithub([{ tag: "v1.0", assets: [{ name: "ext-1.0.crx", bytes: RSA_CRX }, { name: "ext-2.0.crx", bytes: RSA_CRX }] }]);
+  await assert.rejects(addRepo("o/r", { name: "ext-1.0.crx", tag: "v1.0" }), /^Error: add repo: the file name template ext-\{version\}\.crx of o\/r does not select exactly one file/);
+  assert.deepEqual(repoKeys(env), []);
+});
+
+test("a failed add removes the signing key it generated and keeps one that was there before", async () => {
+  const env = profile();
+  fakeGithub([{ tag: "v1.0", assets: [{ name: "ext.zip", bytes: new Uint8Array([0]) }] }]);
+  const setBadgeText = chrome.action.setBadgeText;
+  chrome.action.setBadgeText = async () => { throw new Error("badge unavailable"); };
+  try {
+    await assert.rejects(addRepo("o/r", { name: "ext.zip", tag: "v1.0" }), /badge unavailable/);
+    assert.deepEqual(Object.keys(env.store).filter((k) => /^(?:repo|key):/.test(k)), [], "no record, no new key");
+    const kept = base64Encode((await generateSigningKey()).pkcs8);
+    env.store["key:o/r"] = kept;
+    await assert.rejects(addRepo("o/r", { name: "ext.zip", tag: "v1.0" }), /badge unavailable/);
+    assert.equal(env.store["key:o/r"], kept, "a key kept from before stays");
+    assert.deepEqual(repoKeys(env), []);
+  } finally {
+    chrome.action.setBadgeText = setBadgeText;
+  }
+});
+
+// The preview showed no missing host; at Add the server redirects to a new one: nothing stays tracked, and the error names the host to allow.
+test("a store add that fails for a newly needed host tracks nothing and names that host", async () => {
+  const env = profile();
+  env.granted.add("https://edge.microsoft.com/*");
+  fakeGithub([]);
+  const waitMs = redirectTiming.waitMs;
+  redirectTiming.waitMs = 100;
+  try {
+    fakeUpdateServers({ redirects: { [EDGE_UPDATE_URL]: "https://mirror.example.net/feed" } });
+    const e = await addRepo(`https://microsoftedge.microsoft.com/addons/detail/${RSA_ID}`).catch((x) => x);
+    assert.match(e.message, /mirror\.example\.net/);
+    assert.deepEqual(e.neededOrigins, ["https://mirror.example.net/*"]);
+    assert.deepEqual(repoKeys(env), []);
+  } finally {
+    redirectTiming.waitMs = waitMs;
+  }
+});
+
+// The first check pages on until a package file; the preview must find the same one.
+test("previewAdd pages on past releases without a package file", async () => {
+  profile();
+  fakeGithub([
+    { tag: "v2", publishedAt: "2026-02-01T00:00:00Z", assets: [{ name: "notes.txt", bytes: new Uint8Array([1]) }] },
+    { tag: "v1", publishedAt: "2026-01-01T00:00:00Z", assets: [{ name: "ext.crx", bytes: RSA_CRX }] },
+  ], { pageSize: 1 });
+  const p = await previewAdd("o/r");
+  assert.deepEqual([p.release.tag, p.release.assets.map((a) => a.package)], ["v1", [true]]);
+});
+
+// Each source's check result is stored when it arrives, not after the slowest server (as before querySources).
+test("a stalled update server does not hold back storing the store's check results", async () => {
+  const env = profile({ extensions: [uboExt()] });
+  env.granted.add("https://cdn.jsdelivr.net/*");
+  fakeGithub([]);
+  fakeUpdateServers({ cws: { [JUST_BLACK]: REAL_APPS.get(JUST_BLACK) }, files: { [UBO_UPDATE_URL]: fixtureText("ublock-jsdelivr-update.xml") } });
+  await addRepo(JUST_BLACK);
+  await trackInstalled(UBO);
+  env.store[`repo:${JB_KEY}`].latest = null;
+  let release;
+  const stalled = new Promise((resolve) => { release = resolve; });
+  fakeUpdateServers({ cws: { [JUST_BLACK]: REAL_APPS.get(JUST_BLACK) }, files: { [UBO_UPDATE_URL]: () => stalled } });
+  const done = checkAll();
+  for (let i = 0; i < 100 && !env.store[`repo:${JB_KEY}`].latest; i++) await sleep(10);
+  const stored = env.store[`repo:${JB_KEY}`].latest;
+  release(new Response(fixtureText("ublock-jsdelivr-update.xml")));
+  await done;
+  assert.equal(stored && stored.version, "3", "stored while the other server was still silent");
 });

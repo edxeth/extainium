@@ -80,6 +80,10 @@ const CASES = [
     "The download holds version 1, not the announced 2, so it was not installed. Try again later."],
   // tracking and linking
   [`add repo: extension ${ID} is already tracked as o/r`, "This extension is already tracked as o/r. Its card is on the Extensions tab."],
+  // a GitHub file whose extension another record follows (manager.js linkNow), and a preview's file choice that no longer fits
+  [`link a/b: extension ${ID} is already tracked as cws:${ID}`, "This extension is already tracked. Its card is on the Extensions tab."],
+  [`add repo: release v1.0 of o/r has no file "ext.crx"`, "That release file is no longer there. Tap Add again to see the current files."],
+  ["add repo: the file name template ext-{version}.crx of o/r does not select exactly one file to install", "That file can no longer be told apart from the release's other files. Tap Add again and choose a file."],
   [`track ${ID}: no installed extension has this ID`, "This extension is no longer installed, so nothing was tracked."],
   [`link ${ID}: not a GitHub repository: "abc"`, "Enter the extension's GitHub repository as owner/repo or a github.com link."],
 ];

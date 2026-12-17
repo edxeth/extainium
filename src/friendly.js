@@ -87,10 +87,15 @@ const RULES = [
   [/^(?:set template|set pre-releases) of \S+: \S+ is not a GitHub repo/, () =>
     "Store and self-hosted extensions have no release files to choose from."],
   // tracking and linking installed extensions (Installed tab, Add)
-  [/^(?:add repo|track \S+|link \S+ to \S+): extension \S+ is already tracked as (\S+)/, (m) =>
+  [/^(?:add repo|track \S+|link \S+(?: to \S+)?): extension \S+ is already tracked as (\S+)/, (m) =>
     `This extension is already tracked${/^(?:cws|url):/.test(m[1]) ? "" : ` as ${m[1]}`}. Its card is on the Extensions tab.`],
   [/^(?:add repo|track \S+|link \S+ to \S+): (?:cws|url):\S+ is already tracked/, () =>
     "This extension is already tracked. Its card is on the Extensions tab."],
+  // manager.js addRepo with the Add preview's file choice
+  [/^add repo: release \S+ of \S+ has no file /, () =>
+    "That release file is no longer there. Tap Add again to see the current files."],
+  [/^add repo: the file name template .* does not select exactly one file to install/, () =>
+    "That file can no longer be told apart from the release's other files. Tap Add again and choose a file."],
   [/^track \S+: no installed extension has this ID/, () =>
     "This extension is no longer installed, so nothing was tracked."],
   [/^link \S+ to \S+: no installed extension has this ID/, () =>
