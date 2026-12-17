@@ -675,7 +675,7 @@ test("on desktop, a plain save after a Save dialog is read as unprompted also wh
   env.changedListeners.clear(); // the page is gone
   const f = env.files.get(1);
   f.filename = "/home/u/Downloads/Example-1_0";
-  await manager.noteDownloadNamed?.({ id: 1, filename: { previous: "", current: f.filename } }); // background.js
+  await manager.noteDownloadChanged({ id: 1, filename: { previous: "", current: f.filename } }); // background.js
   Object.assign(f, { state: "complete", endTime: new Date(Date.now() + 5).toISOString() });
   await manager.sweepDownloads(Date.now() + 60000);
   assert.equal((await environment()).installBlocked?.hint, "flag");

@@ -3,7 +3,7 @@ import {
   fromOwnPage, handlePageMessage, notifyPageButton, notifyPageButtons, queueButton, syncPageButton,
 } from "./page-button.js";
 import {
-  HOLD_ALARM, SWEEP_ALARM, checkAll, confirmOwnInstall, handleExtensionInstalled, handleExtensionUninstalled, noteDownloadNamed, reconcileInstalls, refreshBadge,
+  HOLD_ALARM, SWEEP_ALARM, checkAll, confirmOwnInstall, handleExtensionInstalled, handleExtensionUninstalled, noteDownloadChanged, reconcileInstalls, refreshBadge,
   releaseUnusedOrigins, sweepDownloads, trackSelf,
 } from "./lib/manager.js";
 
@@ -65,10 +65,12 @@ chrome.management.onInstalled.addListener((info) => {
 chrome.management.onUninstalled.addListener((id) => {
   handleExtensionUninstalled(id).catch((e) => console.error("[Extainium] note uninstall:", e)).finally(() => refreshBadge());
 });
-// When the browser names a hand-off's file, also after its page went away
-// (a Save dialog can outlast a popup): the desktop prompt reading needs it.
+// When the browser names a hand-off's file (the desktop prompt reading needs
+// it) and when its download ends, whichever page started it and also after
+// that page went away (a popup closes at the browser's prompt, a Save dialog
+// can outlast it): the card and the badge follow at once, not at the next sweep.
 chrome.downloads.onChanged.addListener((delta) => {
-  if (delta.filename) noteDownloadNamed(delta).catch((e) => console.error("[Extainium] note download name:", e));
+  noteDownloadChanged(delta).catch((e) => console.error("[Extainium] note download change:", e));
 });
 
 // ---- page handoff: discovery badge and page button ----

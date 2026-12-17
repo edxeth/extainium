@@ -88,7 +88,7 @@ export async function installCrx(crxBytes, name, { onUrl = async () => {}, onSta
       accept(item.danger);
       // A file named before this page listened is timed only while the
       // download still runs; seen complete, when it was named is not known
-      // here (the service worker notes it, noteDownloadNamed).
+      // here (the service worker notes it, noteDownloadChanged).
       if (item.state === "in_progress") target(item.filename);
       onState(item.state, item.error);
     });

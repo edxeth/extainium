@@ -1273,10 +1273,11 @@ export const setPrereleases = operation(async (key, includePrereleases) => {
 // order is unknown.
 // promptSeq: the order in which hand-offs saw their own downloads complete
 // (1, 2, ...): those completions are serialized by the operation lock, so it
-// orders such prompts even at the same end time. A completion the sweep
-// recovered (its page went away) has none.
+// orders such prompts even at the same end time. A completion the service
+// worker (noteDownloadChanged) or the sweep recorded first has none (its
+// promptFrom and promptTo are the browser's end time).
 // targetAt: the earliest time the hand-off's page (installCrx onTarget) or the
-// service worker (noteDownloadNamed) saw the browser name the download's file
+// service worker (noteDownloadChanged) saw the browser name the download's file
 // (namedAt); absent when neither did.
 // noPrompt: on desktop, no "Add extension?" prompt held the download
 // (readPromptHold). Entries of earlier versions may carry refusalCandidate
@@ -1314,7 +1315,10 @@ export const setPrereleases = operation(async (key, includePrereleases) => {
 // A hand-off runs inside its operation up to its download's completion, so the
 // next hand-off starts only after that. An entry stays in flight after its
 // operation only when its page went away meanwhile (the browser then releases
-// the operation lock). With a download ID, the sweep reads the download's end
+// the operation lock). The service worker records the end of a hand-off's
+// download as soon as the browser reports it (noteDownloadChanged), whichever
+// page started it and whether it is still open; the sweep is the fallback.
+// With a download ID, the sweep reads the download's end
 // from the browser. Without one, the sweep looks for a download from the
 // entry's blob URL (blobUrl, unique per hand-off): the browser keeps a
 // download that reached it before the page died, so one found is adopted (its
@@ -1557,7 +1561,7 @@ async function handOff(crx, { repoKey: key, extensionId, manifest, installed, cl
 
 // Entry e with targetAt (see the entry fields) moved to seenAt when that is
 // earlier: the page and the service worker each note when they saw the browser
-// name the file (onTarget, noteDownloadNamed); each sees it at or after the
+// name the file (onTarget, noteDownloadChanged); each sees it at or after the
 // naming, so the earliest is the closest.
 const namedAt = (e, seenAt) => (e.targetAt != null && e.targetAt <= seenAt ? e : { ...e, targetAt: seenAt });
 
@@ -1600,29 +1604,81 @@ async function readPromptHold(e, item) {
   return { ...e, noPrompt: true };
 }
 
-// downloads.onChanged in the service worker (background.js): when the browser
-// names the file of a hand-off's download (delta.filename), its entry records
-// when (targetAt, namedAt), so the time survives the hand-off's page (a Save
-// dialog can outlast it). The entry is found by its download ID, else by the
-// download's URL (its blob URL) while the ID is not recorded yet.
-export async function noteDownloadNamed(delta) {
+// downloads.onChanged in the service worker (background.js), registered at
+// the top level so the event also wakes a sleeping worker. The entry of a
+// hand-off's download (found by its download ID, else by the download's URL,
+// its blob URL, while the ID is not recorded yet) records:
+// - when the browser names the download's file (delta.filename): when that
+//   was seen (targetAt, namedAt), so the time survives the hand-off's page (a
+//   Save dialog can outlast it);
+// - when the download completes or is interrupted (delta.state): its end, at
+//   once, as the sweep reads it (downloadEnded), so the card and the badge
+//   need not wait for the hand-off's page, which a popup closes at the
+//   browser's prompt, or for the next sweep. An adopted ID is recorded.
+// Both only for entries whose download has not been seen ending, so the first
+// observation (the page's, the sweep's or this) stands and a repeat changes
+// nothing. Copies are deleted by the hand-off, the sweep and the browser's
+// evidence, not here, so the hand-off's page still finds its entry.
+// Nothing is awaited before the lock is requested but ready(), so the events
+// take the lock in the order they came (a name before the end it precedes).
+export async function noteDownloadChanged(delta) {
   const seenAt = Date.now();
-  if (!delta || !delta.filename || !delta.filename.current) return;
+  if (!delta) return;
+  const named = !!(delta.filename && delta.filename.current);
+  const ended = !!delta.state && (delta.state.current === "complete" || delta.state.current === "interrupted");
+  if (!named && !ended) return;
   await ready();
-  const waiting = (await listInstalls()).filter((e) => !e.downloadDone);
-  if (!waiting.length) return;
-  let url = null;
-  if (!waiting.some((e) => e.downloadId === delta.id)) {
-    const [item] = await chrome.downloads.search({ id: delta.id });
-    url = item ? item.url : null;
-    if (!url || !waiting.some((e) => e.downloadId === null && e.blobUrl === url)) return;
-  }
-  await withStateLock(async () => {
-    for (const e of await listInstalls()) {
-      if (e.downloadDone) continue;
-      if (e.downloadId === delta.id || (url && e.downloadId === null && e.blobUrl === url)) await putInstall(namedAt(e, seenAt));
+  const endedAny = await withStateLock(async () => {
+    const waiting = (await listInstalls()).filter((e) => !e.downloadDone && !e.fileGone);
+    if (!waiting.length) return false;
+    let item; // the download, read once when needed (null: erased)
+    const itemNow = async () => (item !== undefined ? item : (item = (await chrome.downloads.search({ id: delta.id }))[0] || null));
+    const needsFlag = flagReader();
+    const now = Date.now();
+    let any = false;
+    for (let e of waiting) {
+      if (e.downloadId !== delta.id) {
+        if (e.downloadId !== null || !e.blobUrl) continue;
+        const found = await itemNow();
+        if (!found || found.url !== e.blobUrl) continue;
+        e = adopted(e, found);
+      }
+      if (named) e = namedAt(e, seenAt);
+      if (ended && (await itemNow())?.state !== "in_progress") {
+        e = (await downloadEnded(e, item, now, needsFlag)).entry;
+        any = true;
+      }
+      await putInstall(e);
     }
+    if (any) await deleteReleasedKeys(now);
+    return any;
   });
+  if (endedAny) await refreshBadge();
+}
+
+// Entry e with the browser's download item (found by its blob URL) recorded as its download.
+const adopted = (e, item) => ({ ...e, downloadId: item.id, startedAt: e.startedAt ?? (item.startTime ? Date.parse(item.startTime) : e.at) });
+
+// A reader of installNeedsFlag() that reads it once, on its first call (inside the lock).
+function flagReader() {
+  let needsFlag = null;
+  return async () => (needsFlag ??= await installNeedsFlag());
+}
+
+// Inside the lock: pending entry e's download ended, item being the download
+// (null: erased), no longer in progress, as the sweep and the service worker
+// (noteDownloadChanged) read it from the browser. An interrupted download
+// installs nothing (failed: version and signedWith cleared); the prompt time
+// is the browser's completion time (completedAt) unless already known; on
+// desktop (needsFlag: flagReader's) a completion is read for whether a prompt
+// held it (readPromptHold). Returns { entry, failed }.
+async function downloadEnded(e, item, now, needsFlag) {
+  const failed = !!item && item.state === "interrupted";
+  if (failed) e = { ...e, version: null, signedWith: null }; // installs nothing
+  if (e.promptAt == null) e = { ...e, promptAt: completedAt(e, item), ...completionBounds(e, item, now) };
+  e = { ...e, downloadDone: true };
+  if (!failed && (await needsFlag())) e = await readPromptHold(e, item);
+  return { entry: e, failed };
 }
 
 // When the prompt of a download whose completion the sweep found appeared:
@@ -1865,7 +1921,7 @@ export async function reconcileInstalls({ startedAt = null } = {}) {
 export async function sweepDownloads(now = Date.now()) {
   await ready();
   await withStateLock(async () => {
-    let needsFlag = null; // installNeedsFlag(), read once when an entry's end is found
+    const needsFlag = flagReader(); // read once when an entry's end is found
     for (let e of await listInstalls()) {
       // A pending install of a repo that is no longer tracked.
       if (e.repoKey && !(await findRepo(e.repoKey))) e = detached(e);
@@ -1875,7 +1931,7 @@ export async function sweepDownloads(now = Date.now()) {
         // browser started the download and before onStarted recorded the ID:
         // the browser's download from its blob URL is the entry's.
         const [item] = await chrome.downloads.search({ url: e.blobUrl });
-        if (item) e = { ...e, downloadId: item.id, startedAt: e.startedAt ?? (item.startTime ? Date.parse(item.startTime) : e.at) };
+        if (item) e = adopted(e, item);
       }
       if (e.downloadId === null) {
         // Its hand-off may still wait for its download ID (onStarted records
@@ -1893,11 +1949,7 @@ export async function sweepDownloads(now = Date.now()) {
           await putInstall(e); // in flight: its copy stays, and it holds its key
           continue;
         }
-        failed = !!item && item.state === "interrupted";
-        if (failed) e = { ...e, version: null, signedWith: null }; // installs nothing
-        if (e.promptAt == null) e = { ...e, promptAt: completedAt(e, item), ...completionBounds(e, item, now) };
-        e = { ...e, downloadDone: true };
-        if (!failed && (needsFlag ??= await installNeedsFlag())) e = await readPromptHold(e, item);
+        ({ entry: e, failed } = await downloadEnded(e, item || null, now, needsFlag));
       }
       if ("refusalCandidate" in e) {
         const { refusalCandidate, ...rest } = e; // an earlier version's (see above)
