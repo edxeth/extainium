@@ -10,7 +10,7 @@ import { newRecord, newSourceRecord } from "../src/lib/store.js";
 import { CWS_ORIGINS } from "../src/lib/sources.js";
 import { updatesXml } from "../scripts/release-files.js";
 import {
-  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, isFileInstallEvent, listGroups, offersInstall, popupSummary,
+  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, isFileInstallEvent, listGroups, lookupGate, offersInstall, popupSummary,
   popupUpdateOrigins, updateAllHash, updateAllKeys, updateQueue, waitingForBrowser,
 } from "../src/ui-logic.js";
 import { fakeChrome, fakeGithub } from "./helpers/fake-chrome.js";
@@ -245,4 +245,21 @@ test("the Extensions list puts updates first, then new entries, entries that nee
   ]);
   assert.deepEqual(listGroups(view.filter((x) => x.key === "cur")).map((g) => g.id), ["current"], "only non-empty sections");
   assert.deepEqual(listGroups([]), []);
+});
+
+// Review round 1, F3: a lookup's result shows only while the Add field still holds its text and nothing newer started.
+test("an Add lookup stays current until the field's text changes, a newer lookup starts or Cancel", () => {
+  const gate = lookupGate();
+  const first = gate.start("o/r");
+  gate.edit(" o/r ");
+  assert.equal(gate.isCurrent(first), true, "the same text, spaces aside");
+  gate.edit("other/repo");
+  assert.equal(gate.isCurrent(first), false, "edited while the lookup ran");
+  gate.edit("o/r");
+  assert.equal(gate.isCurrent(first), false, "typing the text again does not revive it");
+  const second = gate.start("o/r");
+  const third = gate.start("a/b");
+  assert.deepEqual([gate.isCurrent(second), gate.isCurrent(third)], [false, true]);
+  gate.cancel();
+  assert.equal(gate.isCurrent(third), false);
 });

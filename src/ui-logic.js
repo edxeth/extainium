@@ -66,6 +66,28 @@ export function checkLine(lastCheck, view, when) {
   return `Last checked ${when(lastCheck.at)}${errors ? ` · ${plural(errors, "error", "errors")}` : ""}`;
 }
 
+// The Add field's lookups (previewAdd runs while the user may type on):
+// start(input) returns a token for a lookup of input; its result may show
+// only while isCurrent(token): no newer lookup started, the field's text was
+// not changed to another text (edit(text) on every input event), and no
+// cancel() came since. A token once dropped stays dropped.
+export function lookupGate() {
+  let current = null;
+  return {
+    start(input) {
+      current = { input: String(input).trim() };
+      return current;
+    },
+    edit(text) {
+      if (current && String(text).trim() !== current.input) current = null;
+    },
+    cancel() {
+      current = null;
+    },
+    isCurrent: (token) => token !== null && token === current,
+  };
+}
+
 // The Extensions list's sections, in display order: [id, label].
 export const LIST_GROUPS = [
   ["updates", "Updates"],

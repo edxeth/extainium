@@ -8,7 +8,7 @@ import { getRepo, getSettings } from "./lib/store.js";
 import { isPackageAsset, matchAssets } from "./lib/releases.js";
 import { friendly } from "./friendly.js";
 import {
-  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, isFileInstallEvent, listGroups, notAppliedText,
+  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, isFileInstallEvent, listGroups, lookupGate, notAppliedText,
   offersInstall, plural, popupUpdateOrigins, updateAllKeys,
 } from "./ui-logic.js";
 import { setTheme, startTheme } from "./theme.js";
@@ -938,6 +938,8 @@ async function renderNow() {
   // Cards are rebuilt; focus goes back to the same control of the same card.
   const active = document.activeElement;
   const memo = ctlOf(active) || (!active || active === document.body ? focusMemo : null);
+  // A focused card itself (showCard) is focused again once rebuilt.
+  const focusedCard = active && active.matches && active.matches("#list .card[data-key]") ? active.dataset.key : null;
   renderList(view);
   renderBanner(view);
   // Busy cards keep their buttons focusable; the click guard ignores them.
@@ -945,6 +947,10 @@ async function renderNow() {
   if (memo && !(active && active.isConnected)) {
     const el = $("list").querySelector(`[data-key="${CSS.escape(memo.key)}"] [data-ctl="${CSS.escape(memo.ctl)}"]`);
     if (el) el.focus({ preventScroll: true });
+  }
+  if (focusedCard && !active.isConnected) {
+    const again = $("list").querySelector(`.card[data-key="${CSS.escape(focusedCard)}"]`);
+    if (again) again.focus({ preventScroll: true });
   }
   await followFileInstall();
   $("empty").hidden = view.length > 0;
@@ -992,9 +998,10 @@ $("checkAll").addEventListener("click", (e) =>
 // ---- Add preview ----
 // Add looks the input up (the lib's previewAdd) without tracking anything; the
 // preview's Add to Extainium tracks it (addRepo, with the chosen release asset).
-// preview: { input, data: previewAdd's result, assetName } while one shows.
+// preview: { input, token, data: previewAdd's result, assetName } while one shows.
 let preview = null;
-let previewRun = 0; // the latest lookup; an older one's result is dropped
+// A lookup's result shows only while the field holds its text and no newer lookup or Cancel came.
+const lookups = lookupGate();
 
 function setPreview(next) {
   preview = next;
@@ -1002,6 +1009,7 @@ function setPreview(next) {
 }
 
 function cancelPreview() {
+  lookups.cancel();
   setPreview(null);
   $("addInput").value = "";
   say("addStatus", "");
@@ -1090,7 +1098,7 @@ function renderPreview() {
 
 // Looks input up; asked: the promise of the permission request made in the click.
 async function runPreview(button, input, asked) {
-  const run = ++previewRun;
+  const run = lookups.start(input);
   let existing = null;
   await act(button, async () => {
     await asked; // declined: the preview names the hosts it still needs
@@ -1098,22 +1106,22 @@ async function runPreview(button, input, asked) {
     try {
       data = await previewAdd(input);
     } catch (e) {
-      if (run !== previewRun) return null; // the text changed meanwhile
+      if (!lookups.isCurrent(run)) return null; // the text changed meanwhile
       setPreview(null);
       throw e;
     }
-    if (run !== previewRun) return null;
+    if (!lookups.isCurrent(run)) return null;
     if (data.kind === "existing") {
       existing = data.key;
       setPreview(null);
       return null;
     }
     const first = data.kind === "github" && data.release && data.release.assets.find((a) => a.package);
-    setPreview({ input, data, assetName: first ? first.name : null });
+    setPreview({ input, token: run, data, assetName: first ? first.name : null });
     announce(data.kind === "source" && data.needsOrigins.length ? "Allow access to look this extension up." : "Check what was found, then add it to Extainium.");
     return null;
   }, "addStatus");
-  if (existing && run === previewRun) {
+  if (existing && lookups.isCurrent(run)) {
     $("addInput").value = "";
     await showCard(existing);
     say("addStatus", "This is tracked already. Its card is shown below.");
@@ -1124,9 +1132,24 @@ function confirmPreview(e) {
   const { input, data, assetName } = preview;
   const asset = data.kind === "github" && assetName ? { name: assetName, tag: data.release.tag } : null;
   let added = null;
+  let existing = null;
   act(e.currentTarget, async () => {
-    added = await addRepo(input, asset);
-    previewRun++;
+    try {
+      added = await addRepo(input, asset);
+    } catch (err) {
+      if (err.trackedKey) {
+        // The chosen file installs as an extension another card follows: show that card.
+        existing = err.trackedKey;
+        lookups.cancel();
+        setPreview(null);
+        $("addInput").value = "";
+      } else if (err.neededOrigins && err.neededOrigins.length && preview && preview.data === data && data.kind === "source") {
+        // A host became necessary since the lookup: the preview asks for it.
+        setPreview({ ...preview, data: { ...data, needsOrigins: err.neededOrigins } });
+      }
+      throw err;
+    }
+    lookups.cancel();
     setPreview(null);
     $("addInput").value = "";
     // Without a package file in the release, the asset is chosen next, as before the preview.
@@ -1135,7 +1158,7 @@ function confirmPreview(e) {
       added = null;
     }
     return `Added ${data.kind === "github" ? `${data.owner}/${data.repo}` : (data.installed && data.installed.name) || data.sourceLabel}.`;
-  }, "addStatus").then(() => added && showCard(added));
+  }, "addStatus").then(() => (added || existing) && showCard(added || existing));
 }
 
 $("addForm").addEventListener("submit", (e) => {
@@ -1147,10 +1170,8 @@ $("addForm").addEventListener("submit", (e) => {
 });
 // A preview belongs to the text it was made for.
 $("addInput").addEventListener("input", () => {
-  if (preview && $("addInput").value.trim() !== preview.input) {
-    previewRun++;
-    setPreview(null);
-  }
+  lookups.edit($("addInput").value);
+  if (preview && !lookups.isCurrent(preview.token)) setPreview(null);
 });
 
 // The install from a file handed to the browser: { id, version, name, token,
