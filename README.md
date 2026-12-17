@@ -53,8 +53,9 @@ stays dismissed across updates.
   name template such as `uBlock0_{version}.chromium.crx` (`{version}` for the
   version, `*` for any text) to find the same file in later releases.
 - **Updates:** a check runs every 6 hours and on demand (**Check all**); the
-  toolbar badge counts available updates. Tap **Update** on a card; Titanium
-  asks once to add the extension.
+  toolbar badge counts available updates. Tap **Update** on a card, or update
+  from the toolbar popup with **Update** on a row or **Update all**; Titanium
+  asks once to add each extension.
 - **Pre-releases:** off by default; turn on **Include pre-releases** per repo under
   **More**. **Install a specific release** there installs any listed release.
 - **Chrome Web Store and self-hosted extensions:** paste a Chrome Web Store link

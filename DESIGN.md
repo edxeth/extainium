@@ -39,5 +39,5 @@ Phone: single column, max 720px (desktop: see Build decisions), fluid padding cl
 
 ## Popup and icon
 
-- Popup: brand row, a status circle with the headline (update count / N updates not applied yet (neutral circle) / All up to date / No tracked extensions), a last-check line, one card listing the repos with updates (48px avatar, installed → latest), an inline error box, then Check now and Open Extainium.
+- Popup: brand row, a status circle with the headline (update count / N updates not applied yet (neutral circle) / All up to date / No tracked extensions), a last-check line, one compact list of the repos with updates (36px avatar, installed → latest, one Update button per row), an inline error box, then Update all (when updates are available), Check all and Open Extainium. Update all and each row's Update install in the popup itself without opening Extainium: the click asks the needed hosts in its gesture, installs run one at a time, and a failure stays as an error line on that row. With updates available Update all is the primary action and Open Extainium is secondary.
 - Icon: an accent-blue block with one connector knob and a white up arrow. Source `src/icons/icon.svg`; the PNGs are made with `rsvg-convert -w N -h N src/icons/icon.svg -o src/icons/icon-N.png` for N = 16, 32, 48, 128.
