@@ -70,8 +70,14 @@ All notable changes to Extainium are listed here. Versions match the
   GitLab or Forgejo works with `gitlab:` or `forgejo:` before its https
   link. The browser asks once for access to the instance (and to a host a
   release file is served from). Their APIs are used without an account; a
-  used-up request limit says until when. Backups now use format 5, which
-  older Extainium versions do not import.
+  used-up request limit says until when. Pause updates, the minimum release
+  age (counted from the release date), What's new (the release description)
+  and the access review work for them as for GitHub repos. A backup that
+  holds GitLab or Codeberg projects (or their signing keys) uses format 5,
+  which older Extainium versions do not import; any other backup stays
+  format 4. The popup's Add this page, the **+** badge and the page button
+  also work on gitlab.com project and codeberg.org repository pages (the
+  badge and the button once Extainium has access to that site).
 
 ### Fixed
 

@@ -103,14 +103,14 @@ stays dismissed across updates.
   compared until it is offered.
 - **Pre-releases:** off by default; turn on **Include pre-releases** per repo under
   **More**. **Install a specific release** there installs any listed release.
-- **Release notes:** when a GitHub release is offered, its card shows **What's
-  new in <tag>** with the release's notes as plain text (links open on
-  GitHub). Extainium keeps at most 2000 characters of one release's notes per
+- **Release notes:** when a GitHub, GitLab or Codeberg release is offered,
+  its card shows **What's new in <tag>** with the release's notes as plain
+  text (links open in a new tab). Extainium keeps at most 2000 characters of one release's notes per
   repo; the **notes** link shows the rest. Store and self-hosted extensions
   have no notes.
 - **Holding updates back:** **Files & settings** > **Updates** > **Wait before
   offering an update** (0 days, off, by default) offers a new version only
-  once it is that many days old: a GitHub release from its release date, a
+  once it is that many days old: a GitHub, GitLab or Codeberg release from its release date, a
   store or self-hosted version from when Extainium first found it. **Pause
   updates** under a card's **More** stops offering that extension's updates;
   it is still checked. A held update sits under **Held back**, its card says
@@ -140,9 +140,12 @@ stays dismissed across updates.
   flagged) is shown as not offered. Unmanaged installed extensions can be
   linked to a GitHub repo.
 - **Add from the page you are on:** on a Chrome Web Store or Edge Add-ons
-  listing, or a GitHub repository or releases page, the toolbar icon shows
-  **+** (on GitHub always; on the store sites once Extainium has access to
-  them, see the page button). Open the popup there and tap **Add this
+  listing, or a GitHub, gitlab.com or codeberg.org repository or releases
+  page, the toolbar icon shows **+** (on GitHub always; on the store sites
+  once Extainium has access to them, see the page button; on gitlab.com and
+  codeberg.org once you track a project there). A gitlab.com subgroup page
+  looks like a project page, so it shows **+** too; its preview then finds
+  no project. Open the popup there and tap **Add this
   extension to Extainium** (or **Add this repository…**): Extainium opens with
   the page's link filled in and runs the preview; when the item needs access to
   an update host, the preview asks for it (**Allow access**). Reading the
@@ -150,14 +153,17 @@ stays dismissed across updates.
   no install warning.
 - **Page button (optional):** **Files & settings** > **Page button** adds an
   **Add to Extainium** button to Edge Add-ons listings and GitHub repository
-  and release pages; it opens the same preview. Turning it on asks for the
+  and release pages, and to gitlab.com and codeberg.org ones once Extainium
+  has access to that site; it opens the same preview. Turning it on asks for the
   optional `scripting` permission and access to the two store sites;
   turning it off gives both back. Chromium lets no extension change Chrome
   Web Store pages, so there the toolbar **+** and the popup are the way.
 - **Install from file:** install a local `.crx` or `.zip` and optionally track it
   with a repo afterwards.
 - **Backup:** **Files & settings** > **Export** saves the list and signing keys;
-  **Import** restores it. An imported entry for an extension that another
+  **Import** restores it. A backup with GitLab or Codeberg projects is
+  format 5, which Extainium versions without those sources cannot import;
+  other backups stay format 4. An imported entry for an extension that another
   entry already follows is skipped, with a note.
 - **Share list:** **Files & settings** > **Share list** > **Export list**
   saves only what tracking needs (each extension's source, file name
@@ -273,7 +279,8 @@ Add-ons' update and download hosts (`edge.microsoft.com`,
 own update address, or to a GitLab or Forgejo instance you track a project
 on (`gitlab.com`, `codeberg.org` or your own) and the hosts its release
 files are served from, without cookies or a token. The page handoff reads the address of the tab you are on
-(GitHub, and the store sites when the page button is on) only to show the
+(GitHub, the store sites when the page button is on, and gitlab.com and
+codeberg.org when you track a project there) only to show the
 **+** badge and fill in the Add field. It sends no data anywhere else. The optional token is kept in
 `chrome.storage.local` and sent only to `api.github.com`. The backup file
 contains the signing keys of your `.zip`-based extensions: keep it private.
