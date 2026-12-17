@@ -17,7 +17,7 @@ import { normalizeExtensionZip, parseZip, readManifest, verifyZip } from "./zip.
 import { MAX_RELEASE_PAGES, downloadAsset, downloadAssetHead, fetchReleaseFeed, fetchReleases, sha256Hex } from "./github.js";
 import {
   compareVersions, deriveTemplate, isPackageAsset, latestFor, matchAssets, parseRepo, sameVersion, selectRelease, updateState,
-  validateTemplate,
+  validateTemplate, versionFromTag,
 } from "./releases.js";
 import {
   INSTALL_PREFIX, findRepo, getFileKey, getRepo, getSettings, getSigningKey, listFileKeys, listInstalls,
@@ -212,18 +212,32 @@ export async function trackedView() {
     const latest = releases ? latestFor(record) : record.latest;
     const ext = (record.extensionId && exts.get(record.extensionId)) || null;
     let state = record.identityChange ? "identity-change" : releases ? updateState({ latest, installed: record.installed }, ext) : sourceState(record, ext);
+    // After a browser start that may have applied another build of the running
+    // version (buildUnknown), record.installed is only the last build
+    // confirmed, no evidence of the running one: the latest is then current
+    // only when its release is older than that confirmed release of the
+    // running version (tag with tag, as updateState; a tag says nothing
+    // against a manifest version).
+    const unknownBuild = !!ext && buildUnknown(runningCrx[record.extensionId], ext);
+    if (unknownBuild && state === "current" && releases) {
+      const mine = record.installed && sameVersion(record.installed.version, ext.version) && record.installed.tag
+        ? versionFromTag(record.installed.tag) : null;
+      const v = versionFromTag(latest.tag);
+      if (!(v && mine && orderOrNull(v, mine) < 0)) state = "update";
+    }
     // A prompted hand-off of the build the browser runs has nothing left to
     // apply, whatever its prompt's answer: no pending install. That is its very
     // CRX (runsItsCrx) of the release record.installed names (another
     // release's hand-off of the same bytes stays Not applied yet until
     // evidence names that release, so the card never offers it as an
     // update), or the asset digest record.installed names, at the version the
-    // browser reports (a tag alone names no build). Its entry stays until the
+    // browser reports (a tag alone names no build), unless the build it runs
+    // is unknown (buildUnknown). Its entry stays until the
     // browser's evidence or a browser start ends it (its prompt may still be
     // open, or it was handed off after that evidence).
     const sameRelease = (i) => !!record.installed && (i.installed.tag ?? null) === (record.installed.tag ?? null);
     const runsBuild = (i) => i.downloadDone && ((sameRelease(i) && runsItsCrx(i, runningCrx[i.extensionId], ext))
-      || (!!ext && sameVersion(ext.version, i.version) && i.installed.digest != null && isBuild(i.installed, record.installed)));
+      || (!unknownBuild && !!ext && sameVersion(ext.version, i.version) && i.installed.digest != null && isBuild(i.installed, record.installed)));
     const open = installs
       .filter((i) => i.repoKey === key && i.extensionId === record.extensionId && !i.confirmedAt && i.version && !runsBuild(i))
       .sort(promptOrder);
@@ -1798,8 +1812,14 @@ function appliedCrx(applied) {
 // Storage key runningCrx: { [extensionId]: { version, crxHash } }: the CRX
 // the browser runs, set by its evidence when that names one CRX
 // (settleInstalled, appliedCrx), removed by any evidence that names none and
-// by an uninstall (handleExtensionUninstalled). Read only while the browser
-// still reports the extension at that version (runsItsCrx).
+// by an uninstall (handleExtensionUninstalled). A browser start that ends a
+// pending entry of another build of the running version (it may have applied
+// that one without an event: reconcileInstalls) sets crxHash null: the build
+// that runs is unknown (buildUnknown), and the record's installed is then only
+// the last build confirmed, not evidence of the running one. An install event
+// that names no entry keeps that, and drops the record's lastAccess of that
+// version (the build it installed may come from outside Extainium). Read only while the browser still reports
+// the extension at that version (runsItsCrx, buildUnknown).
 
 // Inside the lock: records value ({ version, crxHash }) or null for extension id.
 async function setRunningCrxLocked(id, value) {
@@ -1825,6 +1845,11 @@ async function runningCrxOf(id) {
 // build's); only the card and the Install from file line read it as installed.
 const runsItsCrx = (e, running, ext) => !!e.version && !e.confirmedAt && !!e.crxHash && !!running && running.crxHash === e.crxHash
   && !!ext && sameVersion(ext.version, running.version);
+
+// True when a browser start may have applied another build of the version
+// ext runs (running: runningCrx's value for its extension, or null), so no
+// build is known to run.
+const buildUnknown = (running, ext) => !!running && running.crxHash === null && !!ext && sameVersion(ext.version, running.version);
 
 // runsItsCrx for entry e, read now.
 async function runsCrxNow(e) {
@@ -1863,7 +1888,17 @@ export async function handleExtensionUninstalled(id) {
 async function settleInstalled(info, ofVersion, applied, now, retry) {
   let resolved = [];
   const crxHash = applied.length ? appliedCrx(applied) : null;
-  await setRunningCrxLocked(info.id, crxHash ? { version: info.version, crxHash } : null);
+  // An event that names no entry says nothing about which build of its version runs.
+  const unknown = !applied.length && buildUnknown(await runningCrxOf(info.id), info);
+  if (!unknown) await setRunningCrxLocked(info.id, crxHash ? { version: info.version, crxHash } : null);
+  // It may be a build of that version from outside Extainium, so the access
+  // recorded for that version no longer says what runs.
+  if (!applied.length) {
+    for (const record of await listRepos()) {
+      const last = record.extensionId === info.id && record.lastAccess;
+      if (last && last.extensionId === info.id && sameVersion(last.version, info.version)) await putRepo({ ...record, lastAccess: null });
+    }
+  }
   if (applied.length) {
     const oneBuild = applied.length === 1 || crxHash !== null;
     const prompted = applied.filter((e) => e.downloadDone);
@@ -1922,7 +1957,10 @@ async function endEntry(e) {
 // version change shows). Then a prompted pending entry ends when its
 // extension was uninstalled since its hand-off or runs a newer version, and at
 // the browser's start when it was prompted before (Chromium applies pending
-// updates while it starts, so one not applied then never applies).
+// updates while it starts, so one not applied then never applies); such an
+// entry of the running version that is neither the CRX known to run
+// (runningCrx) nor the build its record last confirmed (record.installed) may
+// be what that start applied (startedBuildUnknown).
 export async function reconcileInstalls({ startedAt = null } = {}) {
   await ready();
   const exts = await installedExtensions();
@@ -1946,6 +1984,7 @@ export async function reconcileInstalls({ startedAt = null } = {}) {
         if (!e || e.confirmedAt || !e.version) continue;
         const uninstalled = !ext && e.fromVersion != null;
         if (uninstalled || (ext && orderOrNull(ext.version, e.version) > 0) || (startedAt !== null && promptTime(e) < startedAt)) {
+          if (ext && sameVersion(ext.version, e.version)) await startedBuildUnknown(e, ext);
           await storeInstall(await endEntry(e));
         }
       }
@@ -1954,6 +1993,26 @@ export async function reconcileInstalls({ startedAt = null } = {}) {
   });
   await refreshBadge();
   await retryDeletes(retry);
+}
+
+// Inside the lock, for reconcileInstalls: pending entry e of the version ext
+// runs was ended by a browser start, which may have applied it without an
+// event (no event names it). Unless e is the CRX known to run (runsItsCrx) or,
+// with no CRX on record (runningCrx), the build its record last confirmed (by
+// digest; then the start changed nothing), the build that runs becomes
+// unknown (runningCrx crxHash null), and the record's lastAccess of that version stays only when e's access is the
+// same (confirmedAccess's rule), else it is null: the access of the build that
+// may run is not known. record.installed stays: the last build confirmed.
+async function startedBuildUnknown(e, ext) {
+  const running = await runningCrxOf(ext.id);
+  if (runsItsCrx(e, running, ext)) return;
+  const record = (await listRepos()).find((r) => r.extensionId === ext.id) || null;
+  if (!running && record && e.installed.digest != null && isBuild(e.installed, record.installed)) return;
+  await setRunningCrxLocked(ext.id, { version: ext.version, crxHash: null });
+  const last = record && record.lastAccess;
+  if (!last || last.extensionId !== ext.id || !sameVersion(last.version, ext.version)) return;
+  const kept = confirmedAccess([{ access: { permissions: last.permissions, hosts: last.hosts, scripts: last.scripts } }, e], ext.id, last.version);
+  if (!kept) await putRepo({ ...record, lastAccess: null });
 }
 
 // Deletes copies of prompts once their grace period passed and of failed

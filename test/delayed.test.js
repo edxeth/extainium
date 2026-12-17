@@ -539,6 +539,78 @@ test("a pending rebuild of the installed version is not committed by a version c
   assert.deepEqual([view.state, view.record.installed.digest, view.pendingInstall], ["update", sha256(s.builds.v1), null]);
 });
 
+// A browser start may apply an accepted build of the running version without any event, so it leaves the CRX the browser runs unknown.
+test("after a browser start that may have applied another build of the running version, a new hand-off of the earlier confirmed build is not reported added", async () => {
+  const { env, key, builds } = await twoBuilds();
+  answerPrompt(env, { accept: true });
+  await installRelease(K, "v2");
+  await sleep(30);
+  env.install(key.id, "1.0");
+  await manager.handleExtensionInstalled({ id: key.id, version: "1.0" });
+  assert.equal(env.store["repo:o/r"].installed.digest, sha256(builds.v2), "the event commits the rebuild");
+  await installRelease(K, "v1"); // accepted; Chromium waits until the extension is idle or the browser starts
+  await sleep(30);
+  await reconcileInstalls({ startedAt: Date.now() + 1 }); // the start applied v1 without an event, or applied nothing
+  // Review F1: the card does not read the last confirmed digest as the running build either.
+  let [view] = await trackedView();
+  assert.equal(view.record.installed.digest, sha256(builds.v2), "the last confirmed build stays on record");
+  assert.equal(view.state, "update", "the latest build is not known to run");
+  await manager.handleExtensionInstalled({ id: key.id, version: "1.0" }); // an event that names no hand-off names no build either
+  [view] = await trackedView();
+  assert.equal(view.state, "update", "still not known after an event naming no hand-off");
+  await installRelease(K, "v2");
+  await sleep(30);
+  const again = entries(env).find((e) => e.installed.tag === "v2" && !e.confirmedAt);
+  assert.equal(await manager.handOffState(again.token), "pending");
+  [view] = await trackedView();
+  assert.deepEqual([view.state, view.pendingInstall && view.pendingInstall.tag], ["not-applied", "v2"], "the hand-off shows as Not applied yet");
+  // Its install event names the build again: Current, nothing pending.
+  await manager.handleExtensionInstalled({ id: key.id, version: "1.0" });
+  [view] = await trackedView();
+  assert.deepEqual([view.state, view.pendingInstall, view.record.installed.digest], ["current", null, sha256(builds.v2)]);
+});
+
+// Private-listing review F1: with the running build unknown, a release tag says nothing against the manifest version.
+test("after a start leaves the running build unknown, a latest tag below the manifest version is not current, and its pending hand-off shows", async () => {
+  const id = "abcdefghijklmnopabcdefghijklmnop";
+  const env = fakeChrome({ extensions: [{ id, version: "3.0", name: "X", enabled: true }] });
+  env.store.schema = 2;
+  const asset = { name: "example.crx", url: "https://github.com/o/r/releases/download/v2/example.crx", size: 1, digest: "sha256:A" };
+  env.store["repo:o/r"] = { ...newRecord("o", "r"), template: "example.crx", extensionId: id,
+    installed: { tag: "v2", digest: "sha256:A", version: "3.0" }, releases: [{ tag: "v2", prerelease: false, publishedAt: "2026-01-01T00:00:00Z", assets: [asset] }] };
+  env.store.runningCrx = { [id]: { version: "3.0", crxHash: "A" } };
+  const pending = (tag, hash) => ({ token: "pending", repoKey: K, extensionId: id, version: "3.0", installed: { tag, digest: "sha256:" + hash, version: "3.0" },
+    crxHash: hash, fromVersion: "3.0", signedWith: null, downloadId: 1, downloadDone: true, promptAt: 1, at: 1, confirmedAt: null, fileGone: true, removeError: null });
+  env.store["install:pending"] = pending("v1", "B"); // release v1 built as 3.0 too
+  await reconcileInstalls({ startedAt: Date.now() + 1 });
+  assert.equal(env.store.runningCrx[id].crxHash, null);
+  assert.equal((await trackedView())[0].state, "update", "v1's build may run: v2 is not known to");
+  env.store["install:pending"] = pending("v2", "A");
+  const [view] = await trackedView();
+  assert.deepEqual([view.state, view.pendingInstall && view.pendingInstall.tag], ["not-applied", "v2"]);
+});
+
+// Review F1 (negative side): a start that ended only a hand-off of the very CRX the browser runs leaves that build known.
+test("a browser start that ended only a hand-off of the build the browser runs leaves it current and a new hand-off of it added", async () => {
+  const { env, key } = await twoBuilds();
+  answerPrompt(env, { accept: true });
+  await installRelease(K, "v2");
+  await sleep(30);
+  env.install(key.id, "1.0");
+  await manager.handleExtensionInstalled({ id: key.id, version: "1.0" });
+  await installRelease(K, "v2"); // the same CRX again; its prompt is left open
+  await sleep(30);
+  await reconcileInstalls({ startedAt: Date.now() + 1 });
+  let [view] = await trackedView();
+  assert.deepEqual([view.state, view.pendingInstall], ["current", null]);
+  await installRelease(K, "v2");
+  await sleep(30);
+  const again = entries(env).filter((e) => e.installed.tag === "v2" && e.version && !e.confirmedAt).at(-1);
+  assert.equal(await manager.handOffState(again.token), "confirmed");
+  [view] = await trackedView();
+  assert.deepEqual([view.state, view.pendingInstall], ["current", null], "the build the browser runs shows no Not applied yet");
+});
+
 // F7 (closure repro "self startup"): a start of Extainium is no install event.
 test("Extainium's own pending rebuild is confirmed by its runtime update event, never by a plain start", async () => {
   const { env, key, builds } = await twoBuilds({ platform: "android", version: "1.0" });
@@ -681,6 +753,11 @@ test("property: hand-offs, answers, deleted copies, stale file checks, install e
         return true;
       };
       let committed = JSON.stringify(env.store["repo:o/r"].installed);
+      // The digest Extainium's evidence names as running (a committed build), or null: a browser start
+      // that ends a pending hand-off of the running version with another CRX may have applied it
+      // without an event, so the committed digest is then history only (startUnknown until an event).
+      let evidence = env.store["repo:o/r"].installed.digest;
+      let startUnknown = false;
       const confirmedSeen = new Set();
       const wrongConfirmations = []; // seen as written: a confirmed entry whose copy is gone is dropped at once
       env.hooks.beforeSet = (obj) => {
@@ -692,6 +769,7 @@ test("property: hand-offs, answers, deleted copies, stale file checks, install e
       };
       for (const s of steps) {
         let event = false; // the step delivered an install event
+        let ambiguousStart = false; // the step was a start that may have applied an unnamed build
         switch (s.op) {
           case "handOff": {
             if (open()) open().answer = "dismiss";
@@ -768,6 +846,8 @@ test("property: hand-offs, answers, deleted copies, stale file checks, install e
           case "restart": {
             apply();
             if (open()) open().answer = "dismiss";
+            ambiguousStart = entries(env).some((e) => e.version && !e.confirmedAt && e.downloadDone
+              && compareVersions(e.version, version()) === 0 && "sha256:" + e.crxHash !== evidence);
             const startedAt = Date.now() + 1;
             await sweepDownloads();
             await reconcileInstalls({ startedAt });
@@ -796,6 +876,16 @@ test("property: hand-offs, answers, deleted copies, stale file checks, install e
           committed = JSON.stringify(installed);
           assert.equal(installed.version, version(), "a commit names the browser's version: " + at);
           if (installed.digest !== null) assert.equal(installed.digest, "sha256:" + runsHash, "a committed digest is the build Chromium runs: " + at);
+          evidence = installed.digest;
+        } else if (event && installed.digest !== null && installed.digest === "sha256:" + runsHash && installed.version === version()) {
+          // The model's install event applied the CRX the unchanged record names (e.g. its build again
+          // after an ambiguous start): that record is evidence again.
+          evidence = installed.digest;
+        }
+        if (event) startUnknown = false;
+        if (ambiguousStart) {
+          evidence = null;
+          startUnknown = true;
         }
         if (view.state === "current") assert.equal(version(), versionOf[latest], "current only with the browser's version: " + at);
         if (waiting) {
@@ -807,9 +897,16 @@ test("property: hand-offs, answers, deleted copies, stale file checks, install e
         }
         assert.equal(env.badge, view.state === "update" ? "1" : "", "the badge counts the updates offered: " + at);
         const p = view.pendingInstall;
-        if (p && p.promptAt !== null && installed.digest !== null && p.tag === installed.tag && p.version === version()) {
+        if (p && p.promptAt !== null && evidence !== null && installed.digest === evidence && p.tag === installed.tag && p.version === version()) {
           const shown = entries(env).filter((e) => e.version && !e.confirmedAt && e.downloadDone && e.installed.tag === p.tag);
           assert.ok(shown.some((e) => e.installed.digest !== installed.digest), "no Not applied yet for the build the browser runs: " + at);
+        }
+        if (startUnknown) {
+          for (const e of entries(env).filter((x) => x.version && !x.confirmedAt)) {
+            if (["pending", "no-prompt"].includes(await manager.handOffState(e.token))) {
+              assert.ok(p, "after a start that may have applied an unnamed build, a pending hand-off shows: " + at);
+            }
+          }
         }
         if (event && installed.digest !== null && installed.version === version()) {
           for (const e of entries(env).filter((x) => x.version && x.downloadDone && x.crxHash === runsHash)) {
@@ -821,6 +918,10 @@ test("property: hand-offs, answers, deleted copies, stale file checks, install e
     {
       numRuns: 300,
       examples: [
+        // A start that may have applied v1 leaves the committed v2 history only; v2's own later event confirms it
+        // again without changing the record, so a new hand-off of the v2 CRX it runs is no Not applied yet.
+        [false, true, false, false, false, [{ op: "handOff", tag: "v2" }, { op: "accept" }, { op: "idle" }, { op: "handOff", tag: "v1" }, { op: "accept" },
+          { op: "restart" }, { op: "handOff", tag: "v2" }, { op: "accept" }, { op: "idle" }, { op: "handOff", tag: "v2" }]],
         // A same-build prompt left pending at one install event (its prompt was still open) is accepted
         // and applied later: that event must not be read as a newer prompt of another build.
         [false, false, false, false, false, [{ op: "handOff", tag: "v2" }, { op: "accept" }, { op: "handOff", tag: "v2" }, { op: "idle" }, { op: "accept" }, { op: "handOff", tag: "v1" }, { op: "idle" }]],
@@ -828,6 +929,9 @@ test("property: hand-offs, answers, deleted copies, stale file checks, install e
         [true, false, false, false, false, [{ op: "handOff", tag: "v1" }, { op: "dismiss" }, { op: "handOffAdded", tag: "v1" }]],
         // Review F2: one digestless tag, two CRXs; the dismissed old file must not be confirmed by the new file's install.
         [true, false, true, true, true, [{ op: "handOff", tag: "v1" }, { op: "dismiss" }, { op: "reupload" }, { op: "handOffAdded", tag: "v1" }]],
+        // Full-check seed -329941030: a confirmed rebuild runs, the other build of its version is accepted and the
+        // browser starts (it may apply it without an event); a new hand-off of the rebuild is not the CRX it runs.
+        [false, false, false, false, false, [{ op: "handOff", tag: "v2" }, { op: "accept" }, { op: "idle" }, { op: "handOff", tag: "v1" }, { op: "accept" }, { op: "restart" }, { op: "handOff", tag: "v2" }]],
       ],
     }
   );

@@ -119,6 +119,60 @@ test("two pending builds of one version with different access leave no baseline"
   assert.equal(record(env).lastAccess, null, "the evidence does not say which build runs");
 });
 
+// Review F2: a browser start may apply another accepted build of the running version without an
+// event, so the confirmed baseline of the earlier build no longer says what runs, unless both agree.
+test("after a start that may have applied another build of the running version, access missing from that build is reviewed again", T, async () => {
+  const SCRIPTED = { ...OLD, version: "2.0", content_scripts: [{ matches: ["https://example.org/*"], js: ["c.js"] }] };
+  for (const other of [{ ...OLD, version: "2.0" }, { ...SCRIPTED, description: "same access, another build" }]) {
+    const env = profile(SCRIPTED);
+    const asset = (manifest) => {
+      const bytes = zipOf(manifest);
+      record(env).releases[0].assets[0].size = bytes.length;
+      fakeGithub([{ tag: "v2", assets: [{ name: "x-2.zip", bytes }] }]);
+    };
+    const { accessReview } = await installRelease(K);
+    await installRelease(K, "v2", undefined, { acceptAccess: accessReview });
+    await browserInstalls(env, "2.0");
+    assert.deepEqual(record(env).lastAccess.scripts, ["https://example.org/*"], "the scripted build is confirmed");
+    asset(other);
+    assert.equal((await installRelease(K, "v2")).accessReview, undefined, "the other build asks for nothing new");
+    await manager.reconcileInstalls({ startedAt: Date.now() + 1 }); // accepted; the start may have applied it without an event
+    asset(SCRIPTED);
+    const res = await installRelease(K, "v2");
+    if (other.content_scripts) {
+      assert.equal(res.accessReview, undefined, "both builds have the same access: nothing to review");
+    } else {
+      assert.ok(res.accessReview, "the build that may run has no content script: the script is new");
+      assert.deepEqual(res.accessReview.scripts, ["https://example.org/*"]);
+    }
+  }
+});
+
+// An unrecognized install can replace either a known or an uncertain build at the same version.
+for (const restart of [false, true]) test(`an unmatched install drops the script baseline ${restart ? "after an uncertain start" : "of a known build"}`, T, async () => {
+  const SCRIPTED = { ...OLD, version: "2.0", content_scripts: [{ matches: ["https://example.org/*"], js: ["c.js"] }] };
+  const env = profile(SCRIPTED);
+  const asset = (manifest) => {
+    const bytes = zipOf(manifest);
+    record(env).releases[0].assets[0].size = bytes.length;
+    fakeGithub([{ tag: "v2", assets: [{ name: "x-2.zip", bytes }] }]);
+  };
+  const { accessReview } = await installRelease(K);
+  await installRelease(K, "v2", undefined, { acceptAccess: accessReview });
+  await browserInstalls(env, "2.0");
+  if (restart) {
+    asset({ ...SCRIPTED, description: "same access, another build" });
+    await installRelease(K, "v2");
+    await manager.reconcileInstalls({ startedAt: Date.now() + 1 });
+  }
+  assert.deepEqual(record(env).lastAccess.scripts, ["https://example.org/*"], "the baseline is known before the unmatched install");
+  await browserInstalls(env, "2.0"); // a build of 2.0 from outside Extainium, without the script
+  asset(SCRIPTED);
+  const res = await installRelease(K, "v2");
+  assert.ok(res.accessReview, "the build that runs is unknown: its scripts are not known");
+  assert.deepEqual([res.accessReview.scripts, res.accessReview.scriptsUnknown], [["https://example.org/*"], true]);
+});
+
 test("an agreement to less than the update asks for does not hand it off", T, async () => {
   const env = profile();
   const res = await installRelease(K, undefined, undefined, { acceptAccess: { permissions: ["downloads"], hosts: ["https://*/*"], scripts: [] } });
