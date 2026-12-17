@@ -171,7 +171,9 @@ async function act(button, fn, where) {
     };
   };
   try {
-    const msg = await whenQueued(wait, () => fn(wait));
+    const result = await whenQueued(wait, () => fn(wait));
+    // Only a text result is a message; operations such as setPrereleases return their record.
+    const msg = typeof result === "string" ? result : null;
     if (msg && inline) say(inline, msg);
     else if (msg) showMessage(msg);
   } catch (e) {
