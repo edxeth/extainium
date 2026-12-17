@@ -215,8 +215,8 @@ export async function trackedView() {
     // A prompted hand-off of the build the browser runs (record.installed, at
     // the version it reports) has nothing left to apply, whatever its prompt's
     // answer: no pending install. Its entry stays until the browser's
-    // evidence or a browser start ends it (a reinstall whose install event
-    // came while its download was still in progress resolves an earlier entry).
+    // evidence or a browser start ends it (its prompt may still be open, see
+    // buildRuns; or it was handed off after that evidence).
     const runsBuild = (i) => i.downloadDone && !!ext && sameVersion(ext.version, i.version) && isBuild(i.installed, record.installed);
     const open = installs
       .filter((i) => i.repoKey === key && i.extensionId === record.extensionId && !i.confirmedAt && i.version && !runsBuild(i))
@@ -406,7 +406,8 @@ function isLatestBuild(installed, latest, releases) {
 }
 
 // The state of the hand-off token returned (installFile's token): "confirmed"
-// (by the browser's evidence), "pending" (not applied yet, whatever happened
+// (by the browser's evidence, or pending while the browser runs its build:
+// buildRuns), "pending" (not applied yet, whatever happened
 // at the prompt), "no-prompt" (pending, and no prompt held its download:
 // readPromptHold's noPrompt) or null once the
 // entry is gone or ended (resolved together with another build of its
@@ -415,7 +416,7 @@ export async function handOffState(token) {
   await ready();
   const e = await getInstall(token);
   if (!e) return null;
-  if (e.confirmedAt) return "confirmed";
+  if (e.confirmedAt || (e.version && e.buildRuns)) return "confirmed";
   if (!e.version) return null;
   return e.noPrompt ? "no-prompt" : "pending";
 }
@@ -1239,7 +1240,7 @@ export const setPrereleases = operation(async (key, includePrereleases) => {
 //   { token, repoKey|null, extensionId, version|null, installed: {tag, digest, version},
 //     crxHash, fromVersion|null, signedWith|null, downloadId|null, blobUrl|null?, startedAt|null,
 //     downloadDone, promptAt|null, promptFrom?, promptTo?, promptSeq?, at, confirmedAt|null, fileGone, removeError|null,
-//     targetAt?, noPrompt? }
+//     targetAt?, noPrompt?, buildRuns? }
 // version: the manifest version while the entry is pending; null once it ended
 // without being confirmed (failed, detached, or resolved by another entry).
 // crxHash (sha256 hex of the CRX) names the build the entry stands for.
@@ -1270,6 +1271,12 @@ export const setPrereleases = operation(async (key, includePrereleases) => {
 // targetAt: the earliest time the hand-off's page (installCrx onTarget) or the
 // service worker (noteDownloadNamed) saw the browser name the download's file
 // (namedAt); absent when neither did.
+// buildRuns: the latest evidence that the browser runs its version came while
+// every entry it may be from was its very CRX (crxHash; settleInstalled), so
+// the browser runs the build it stands for and there is nothing left for it to
+// apply, whatever the answer at its prompt; it stays pending all the same, as
+// its prompt may still be open and its own install event come later, which
+// must not be read as another build's.
 // noPrompt: on desktop, no "Add extension?" prompt held the download
 // (readPromptHold). Entries of earlier versions may carry refusalCandidate
 // instead, which the sweep drops.
@@ -1543,7 +1550,7 @@ async function handOff(crx, { repoKey: key, extensionId, manifest, installed, cl
   await armSweep();
   await refreshBadge();
   if (failure) throw failure;
-  return { token, promptAt: end ? end.promptAt : null, confirmed: !!(end && end.confirmedAt), fromVersion };
+  return { token, promptAt: end ? end.promptAt : null, confirmed: !!(end && (end.confirmedAt || (end.version && end.buildRuns))), fromVersion };
 }
 
 // Entry e with targetAt (see the entry fields) moved to seenAt when that is
@@ -1581,7 +1588,7 @@ function promptHold(e, item) {
 // other. "held": a prompt appeared, so the setting works: installBlocked is
 // retracted. Returns the entry.
 async function readPromptHold(e, item) {
-  if (e.confirmedAt || !e.version) return e;
+  if (e.confirmedAt || e.buildRuns || !e.version) return e; // its build runs: an install worked
   const hold = promptHold(e, item);
   if (hold === "held") await chrome.storage.local.remove("installBlocked");
   if (hold !== "none") return e;
@@ -1625,20 +1632,19 @@ function completedAt(e, item) {
 }
 
 // management.onInstalled: the browser installed info.id at info.version. Its
-// pending entries of that version (the prompted ones; the one in flight when
-// none was prompted) are resolved as settleInstalled describes, and any flag
-// banner for that extension is retracted (its install worked).
+// pending entries of that version that may be what it installed (mayApply) are
+// resolved as settleInstalled describes, and any flag banner for that
+// extension is retracted (its install worked).
 export async function handleExtensionInstalled(info) {
   await ready();
+  const desktop = (await platformOf()) === "desktop";
   const retry = [];
   await withStateLock(async () => {
     const now = Date.now();
     const { installBlocked } = await chrome.storage.local.get("installBlocked");
     if (installBlocked && installBlocked.extensionId === info.id) await chrome.storage.local.remove("installBlocked");
     const ofVersion = await ofVersionLocked(info.id, info.version);
-    const prompted = ofVersion.filter((e) => e.version && e.downloadDone);
-    const flying = ofVersion.filter((e) => e.version && !e.downloadDone && inFlight(e, now));
-    await settleInstalled(info, ofVersion, prompted.length ? prompted : flying, now, retry);
+    await settleInstalled(info, ofVersion, mayApply(ofVersion, now, desktop), now, retry);
   });
   await refreshBadge();
   await retryDeletes(retry);
@@ -1649,6 +1655,20 @@ export async function handleExtensionInstalled(info) {
 const ofVersionLocked = async (id, version) => (await listInstalls())
   .filter((e) => e.extensionId === id && !e.confirmedAt && e.installed && sameVersion(e.installed.version, version))
   .sort(promptOrder);
+
+// The pending entries of ofVersion (ofVersionLocked's) that may be what the
+// browser installed, newest prompt first: on desktop the prompted ones and
+// those in flight, as desktop Chromium holds the download in progress until its
+// prompt is answered and reports an added install before it completes (seen
+// on ungoogled-chromium 158: the event about 6 ms before the completion); on
+// Android, where the prompt appears once the download completed, the prompted
+// ones, or those in flight when none was prompted (their pages went away
+// before they saw the completion).
+function mayApply(ofVersion, now, desktop) {
+  const prompted = ofVersion.filter((e) => e.version && e.downloadDone);
+  const flying = ofVersion.filter((e) => e.version && !e.downloadDone && inFlight(e, now));
+  return desktop ? [...prompted, ...flying] : prompted.length ? prompted : flying;
+}
 
 // True when build b ({ tag, digest, version } of an entry) is installed (a
 // record's installed), told apart as appliedBuild does (tag and digest) and
@@ -1670,27 +1690,36 @@ function appliedBuild(applied, version) {
 
 // Inside the lock: the browser's evidence that extension info.id runs
 // info.version (handleExtensionInstalled, reconcileInstalls). applied: the
-// pending entries of that version that may be what it installed (newest
-// prompt first, from ofVersion: ofVersionLocked's). Commits appliedBuild to
-// their records still linked to info.id, records that installs work (no flag
-// banner), and resolves them: one is confirmed when they name one build, the
-// others end. When several were prompted, the newest stays pending: its
-// prompt may still be unanswered while the event came from an earlier
-// accepted one, so only its own later evidence resolves it; so do all
-// prompts that may be the newest when their order is uncertain
-// (newestPrompts). Several in
-// flight and none prompted (possible only after pages went away) stay
-// pending too: their prompts are yet to come. Every entry of the extension
+// pending entries of that version that may be what it installed (mayApply's:
+// prompted, newest prompt first, then those in flight; from ofVersion:
+// ofVersionLocked's). Commits appliedBuild to their records still linked to
+// info.id, records that installs work (no flag banner), and resolves them.
+// Some stay pending, as they may still be open, so only their own later
+// evidence resolves them (until then they stay candidates for any evidence):
+// when several were prompted, the newest prompt may still be unanswered while
+// the event came from an earlier accepted one; so may all prompts that may be
+// the newest when their order is uncertain (newestPrompts); and one in flight
+// has its prompt yet to come (or answered just now: desktop Chromium reports
+// an added install before its download completes), unless it is the only one.
+// The others are resolved: when all of applied name one build, the newest is
+// confirmed and the rest end; else they all end. Every entry of the extension
 // that stays pending gets fromVersion info.version (a later change from it is
-// new evidence); prompted ones of older versions end (Chromium refuses a
-// downgrade), and the copies of ended entries of this version are deleted
-// (tokens left to retry go to retry).
+// new evidence), and buildRuns when all of applied are one CRX (crxHash; the
+// tag and digest name no build for a file) and it is that CRX (else none);
+// prompted ones of older versions end (Chromium refuses a downgrade), and the
+// copies of ended entries of this version are deleted (tokens left to retry go
+// to retry).
 async function settleInstalled(info, ofVersion, applied, now, retry) {
   let resolved = [];
+  let runs = null; // the CRX the evidence names (crxHash), or null
   if (applied.length) {
     const installed = appliedBuild(applied, info.version);
-    const keep = applied.length > 1 ? newestPrompts(applied) : [];
-    resolved = !applied[0].downloadDone ? (applied.length === 1 ? applied : []) : applied.filter((e) => !keep.includes(e));
+    if (applied.every((e) => e.crxHash && e.crxHash === applied[0].crxHash)) runs = applied[0].crxHash;
+    const prompted = applied.filter((e) => e.downloadDone);
+    const open = prompted.length
+      ? [...(prompted.length > 1 ? newestPrompts(prompted) : []), ...applied.filter((e) => !e.downloadDone)]
+      : applied.length > 1 ? applied : [];
+    resolved = applied.filter((e) => !open.includes(e));
     await chrome.storage.local.remove("installBlocked");
     await chrome.storage.local.set({ installWorkedAt: now });
     const lastAccess = confirmedAccess(applied, info.id, info.version);
@@ -1698,7 +1727,6 @@ async function settleInstalled(info, ofVersion, applied, now, retry) {
       const record = await findRepo(key);
       if (record && record.extensionId === info.id) await putRepo({ ...record, installed, lastAccess });
     }
-    // One build: its newest resolved entry is the confirmed one; else none is.
     const confirmed = installed === applied[0].installed ? resolved[0] : null;
     for (let e of resolved) {
       e = e === confirmed ? { ...e, confirmedAt: now, signedWith: null } : { ...e, version: null, signedWith: null };
@@ -1718,8 +1746,13 @@ async function settleInstalled(info, ofVersion, applied, now, retry) {
   }
   for (const e of await listInstalls()) {
     if (e.extensionId !== info.id || e.confirmedAt || !e.version || !e.installed) continue;
-    if (e.downloadDone && orderOrNull(info.version, e.installed.version) > 0) await storeInstall(await endEntry(e));
-    else if (e.fromVersion !== info.version) await putInstall({ ...e, fromVersion: info.version });
+    if (e.downloadDone && orderOrNull(info.version, e.installed.version) > 0) {
+      await storeInstall(await endEntry(e));
+      continue;
+    }
+    const { buildRuns, ...rest } = e;
+    const next = runs && e.crxHash === runs ? { ...rest, fromVersion: info.version, buildRuns: true } : { ...rest, fromVersion: info.version };
+    if (next.fromVersion !== e.fromVersion || !!next.buildRuns !== !!buildRuns) await putInstall(next);
   }
   await deleteReleasedKeys(now);
 }
@@ -1745,6 +1778,7 @@ async function endEntry(e) {
 // updates while it starts, so one not applied then never applies).
 export async function reconcileInstalls({ startedAt = null } = {}) {
   await ready();
+  const desktop = (await platformOf()) === "desktop";
   const exts = await installedExtensions();
   const retry = [];
   await withStateLock(async () => {
@@ -1757,7 +1791,7 @@ export async function reconcileInstalls({ startedAt = null } = {}) {
         const prompted = ofVersion.filter((e) => e.version && e.downloadDone);
         // By value: confirmOwnInstall reports the manifest's spelling ("1.03"), management the browser's ("1.3").
         if (prompted.some((e) => e.fromVersion !== undefined && !sameVersion(e.fromVersion, ext.version))) {
-          await settleInstalled({ id, version: ext.version }, ofVersion, prompted, now, retry);
+          await settleInstalled({ id, version: ext.version }, ofVersion, mayApply(ofVersion, now, desktop), now, retry);
         }
       }
       for (const { token } of pending.filter((e) => e.extensionId === id)) {
@@ -2312,7 +2346,7 @@ export const trackInstalledFile = operation(async (input, fileResult) => {
     }
     const entry = await getInstall(fileResult.token);
     let installed = null;
-    if (entry && entry.confirmedAt) installed = entry.installed;
+    if (entry && (entry.confirmedAt || (entry.version && entry.buildRuns))) installed = entry.installed;
     else if (sameVersion(exts.get(id)?.version, fileResult.installed.version) && !entry) installed = fileResult.installed;
     const attached = [];
     for (const e of await listInstalls()) {

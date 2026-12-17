@@ -188,6 +188,85 @@ test("after a reinstall of the same build the browser reports, the card has no N
   assert.equal(view.pendingInstall, null, "no pending install of the build the browser runs");
 });
 
+// Chromium (desktop) reports an added install about 6 ms before the download completes:
+// runs the browser's install and event for version while download id is in progress,
+// then completes it.
+function addedWhileDownloading(env, id, version) {
+  env.newDownloadState = "in_progress";
+  env.onDownloadStarted = async (dl) => {
+    setTimeout(async () => {
+      env.install(id, version);
+      await manager.handleExtensionInstalled({ id, version });
+      Object.assign(env.files.get(dl), { state: "complete", endTime: new Date().toISOString(), exists: false });
+      env.emitChanged({ id: dl, state: { current: "complete" } });
+    }, 20);
+  };
+}
+
+// Bug (ungoogled-chromium 158, Install from file): Cancel at the prompt of a file (A), Install
+// file again (B) and Add. The install event came while B's download was in progress and
+// resolved A; B kept "Chromium has not applied 1.0 yet" although the browser runs its build.
+test("a reinstalled file the browser reports while its download is in progress is added, not Not applied yet, after a cancelled prompt of the same file", async () => {
+  for (const runs of [null, "1.0"]) {
+    const key = await crxKey();
+    const crx = await packCrx3(zip, key.pkcs8);
+    const env = fakeChrome({ extensions: runs ? [{ id: key.id, version: runs, name: "Example", enabled: true, installType: "normal" }] : [] });
+    env.store.schema = 2;
+    env.setPlatform("desktop");
+    answerPrompt(env, { accept: false });
+    const cancelled = await manager.installFile(crx, "example.crx");
+    await sleep(2);
+    addedWhileDownloading(env, key.id, "1.0");
+    const added = await manager.installFile(crx, "example.crx");
+    assert.equal(added.confirmed, true, "runs " + runs);
+    assert.equal(await manager.handOffState(added.token), "confirmed", "runs " + runs);
+    assert.notEqual(await manager.handOffState(cancelled.token), "pending", "the browser runs its build too; runs " + runs);
+  }
+});
+
+// The same race with two builds of one version: the event may come from the build still
+// downloading, so it names neither build (no digest is guessed) and that hand-off stays pending.
+test("an install event while a rebuild of the same version is downloading after a cancelled prompt of the other build records no digest", async () => {
+  const { env, key } = await twoBuilds();
+  answerPrompt(env, { accept: false });
+  await installRelease(K, "v1"); // cancelled
+  await sleep(2);
+  addedWhileDownloading(env, key.id, "1.0");
+  await installRelease(K, "v2"); // added
+  const [view] = await trackedView();
+  assert.deepEqual(view.record.installed, { tag: null, digest: null, version: "1.0" }, "either build may run");
+  assert.equal(entryOf(env, "v2").version, "1.0", "the build that may run stays pending until its own evidence");
+});
+
+// Titanium shows a prompt once its download completed: the install event of an earlier accepted
+// prompt (A) that comes while Install again (B) of the same build downloads leaves nothing for B
+// to apply (the browser runs its build), but B's prompt opens after that, so its copy waits as a
+// pending one's.
+test("a same-build hand-off downloading at its build's install event is not Not applied yet and keeps its copy for its prompt until the grace period ends", async () => {
+  const { env, key } = await updateSetup({ platform: "android" });
+  await installRelease(K); // A: its prompt is accepted; Chromium delays the update
+  env.files.get(1).exists = false;
+  await sleep(2);
+  env.newDownloadState = "in_progress";
+  env.onDownloadStarted = async (id) => {
+    setTimeout(async () => {
+      env.install(key.id, "1.0"); // the extension goes idle: A's update applies while B downloads
+      await manager.handleExtensionInstalled({ id: key.id, version: "1.0" });
+      Object.assign(env.files.get(id), { state: "complete", endTime: new Date().toISOString() }); // B's prompt opens
+      env.emitChanged({ id, state: { current: "complete" } });
+    }, 20);
+  };
+  await installRelease(K);
+  assert.deepEqual(env.removed, [], "B's prompt may still be open");
+  const e = entries(env).find((x) => x.downloadId === 2);
+  assert.equal(await manager.handOffState(e.token), "confirmed", "the browser runs B's build");
+  await sweepDownloads();
+  assert.deepEqual(env.removed, [], "a sweep within the grace period keeps it");
+  await sweepDownloads(Date.now() + manager.PENDING_GRACE_MS);
+  assert.ok(env.removed.includes(2), "deleted once the grace period ended");
+  assert.equal((await trackedView())[0].pendingInstall, null);
+});
+
 // Two prompts in one clock tick keep their order: the later one is the newest prompt.
 test("same-tick prompts retain the newest pending build after an older build applies", async () => {
   const { env, key } = await twoBuilds({ platform: "android" });
@@ -433,6 +512,8 @@ test("property: hand-offs, answers, deleted copies, stale file checks, install e
   // Weighted towards hand-offs of version 1.0, answers and install events, so several pending builds of one version meet often.
   const step = fc.oneof(
     { arbitrary: fc.record({ op: fc.constant("handOff"), tag: fc.constantFrom("v1", "v2", "v1", "v2", "v3") }), weight: 5 },
+    // Desktop: added at once; Chromium reports the install while the download is still in progress.
+    { arbitrary: fc.record({ op: fc.constant("handOffAdded"), tag: fc.constantFrom("v1", "v2", "v3") }), weight: 2 },
     { arbitrary: fc.record({ op: fc.constant("accept") }), weight: 4 },
     { arbitrary: fc.record({ op: fc.constant("idle") }), weight: 3 },
     { arbitrary: fc.record({ op: fc.constant("restart") }), weight: 1 },
@@ -441,9 +522,9 @@ test("property: hand-offs, answers, deleted copies, stale file checks, install e
     { arbitrary: fc.record({ op: fc.constant("sweep"), late: fc.constantFrom(0, manager.PENDING_GRACE_MS + 1, 3 * DAY) }), weight: 1 },
   );
   await fc.assert(
-    fc.asyncProperty(fc.boolean(), fc.boolean(), fc.array(step, { minLength: 1, maxLength: 14 }), async (rebuildIsLatest, runs1, steps) => {
+    fc.asyncProperty(fc.boolean(), fc.boolean(), fc.boolean(), fc.array(step, { minLength: 1, maxLength: 14 }), async (desktop, rebuildIsLatest, runs1, steps) => {
       const tags = rebuildIsLatest ? ["v1", "v2"] : ["v1", "v2", "v3"];
-      const { env } = await updateSetup({ platform: "android", version: runs1 ? "1.0" : "0.9", key, builds: Object.fromEntries(tags.map((t) => [t, builds[t]])) });
+      const { env } = await updateSetup({ platform: desktop ? "desktop" : "android", version: runs1 ? "1.0" : "0.9", key, builds: Object.fromEntries(tags.map((t) => [t, builds[t]])) });
       const latest = tags.at(-1);
       const search = chrome.downloads.search;
       let stale = false; // the browser's file check has not noticed deleted copies
@@ -463,6 +544,7 @@ test("property: hand-offs, answers, deleted copies, stale file checks, install e
       };
       let committed = JSON.stringify(env.store["repo:o/r"].installed);
       for (const s of steps) {
+        let event = false; // the step delivered an install event
         switch (s.op) {
           case "handOff": {
             if (open()) open().answer = "dismiss";
@@ -471,6 +553,36 @@ test("property: hand-offs, answers, deleted copies, stale file checks, install e
             await installRelease(K, s.tag);
             const e = Object.entries(env.store).find(([k]) => k.startsWith("install:") && !before.has(k))[1];
             prompts.push({ token: e.token, tag: s.tag, downloadId: e.downloadId, answer: null });
+            break;
+          }
+          case "handOffAdded": {
+            if (!desktop) break; // Titanium shows the prompt only once the download completed
+            if (open()) open().answer = "dismiss";
+            if (s.tag === "v3" && rebuildIsLatest) break;
+            const takes = compareVersions(versionOf[s.tag], version()) >= 0; // Chromium refuses a downgrade
+            const before = new Set(Object.keys(env.store));
+            env.newDownloadState = "in_progress";
+            env.onDownloadStarted = async (id) => {
+              setTimeout(async () => {
+                if (takes) {
+                  env.install(key.id, versionOf[s.tag]); // the extension is idle: applied at once
+                  applied = s.tag;
+                  waiting = null;
+                  event = true;
+                  await manager.handleExtensionInstalled({ id: key.id, version: version() });
+                }
+                Object.assign(env.files.get(id), { state: "complete", endTime: new Date().toISOString(), exists: false });
+                env.emitChanged({ id, state: { current: "complete" } });
+              }, 5);
+            };
+            try {
+              await installRelease(K, s.tag);
+            } finally {
+              env.newDownloadState = "complete";
+              env.onDownloadStarted = null;
+            }
+            const e = Object.entries(env.store).find(([k]) => k.startsWith("install:") && !before.has(k))?.[1];
+            if (e) prompts.push({ token: e.token, tag: s.tag, downloadId: e.downloadId, answer: "accept" });
             break;
           }
           case "accept": {
@@ -496,7 +608,7 @@ test("property: hand-offs, answers, deleted copies, stale file checks, install e
             stale = !stale;
             break;
           case "idle":
-            if (apply()) await manager.handleExtensionInstalled({ id: key.id, version: version() });
+            if ((event = apply())) await manager.handleExtensionInstalled({ id: key.id, version: version() });
             break;
           case "restart": {
             apply();
@@ -516,7 +628,7 @@ test("property: hand-offs, answers, deleted copies, stale file checks, install e
             break;
         }
         const [view] = await trackedView();
-        const at = JSON.stringify({ rebuildIsLatest, runs1, steps });
+        const at = JSON.stringify({ desktop, rebuildIsLatest, runs1, steps });
         const installed = view.record.installed;
         if (JSON.stringify(installed) !== committed) {
           committed = JSON.stringify(installed);
@@ -536,9 +648,23 @@ test("property: hand-offs, answers, deleted copies, stale file checks, install e
         if (p && p.promptAt !== null && installed.digest !== null) {
           assert.ok(!(p.tag === installed.tag && p.version === version()), "no Not applied yet for the build the browser runs: " + at);
         }
+        if (event && installed.digest !== null && installed.version === version()) {
+          for (const e of entries(env).filter((x) => x.version && x.downloadDone && x.installed.digest === installed.digest)) {
+            assert.equal(await manager.handOffState(e.token), "confirmed", "no hand-off of the build the browser runs is Not applied yet: " + at);
+          }
+        }
       }
     }),
-    { numRuns: 300 }
+    {
+      numRuns: 300,
+      examples: [
+        // A same-build prompt left pending at one install event (its prompt was still open) is accepted
+        // and applied later: that event must not be read as a newer prompt of another build.
+        [false, false, false, [{ op: "handOff", tag: "v2" }, { op: "accept" }, { op: "handOff", tag: "v2" }, { op: "idle" }, { op: "accept" }, { op: "handOff", tag: "v1" }, { op: "idle" }]],
+        // Desktop: cancel, then Install again of the same build, added while its download is in progress.
+        [true, false, false, [{ op: "handOff", tag: "v1" }, { op: "dismiss" }, { op: "handOffAdded", tag: "v1" }]],
+      ],
+    }
   );
 });
 
