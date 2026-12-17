@@ -3,7 +3,7 @@ import {
   fromOwnPage, handlePageMessage, notifyPageButton, notifyPageButtons, queueButton, syncPageButton,
 } from "./page-button.js";
 import {
-  HOLD_ALARM, SWEEP_ALARM, checkAll, confirmOwnInstall, handleExtensionInstalled, noteDownloadNamed, reconcileInstalls, refreshBadge,
+  HOLD_ALARM, SWEEP_ALARM, checkAll, confirmOwnInstall, handleExtensionInstalled, handleExtensionUninstalled, noteDownloadNamed, reconcileInstalls, refreshBadge,
   releaseUnusedOrigins, sweepDownloads, trackSelf,
 } from "./lib/manager.js";
 
@@ -62,7 +62,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 chrome.management.onInstalled.addListener((info) => {
   handleExtensionInstalled(info).catch((e) => console.error("[Extainium] confirm install:", e));
 });
-chrome.management.onUninstalled.addListener(() => refreshBadge());
+chrome.management.onUninstalled.addListener((id) => {
+  handleExtensionUninstalled(id).catch((e) => console.error("[Extainium] note uninstall:", e)).finally(() => refreshBadge());
+});
 // When the browser names a hand-off's file, also after its page went away
 // (a Save dialog can outlast a popup): the desktop prompt reading needs it.
 chrome.downloads.onChanged.addListener((delta) => {

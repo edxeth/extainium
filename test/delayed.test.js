@@ -61,20 +61,23 @@ const release = (tag, crx, n) => ({
 // A tracked GitHub repo whose extension runs version (0.9: record.installed
 // v0; 1.0: release v1's build) with releases builds ({ tag: crx }, oldest
 // first; default: v1 holds the 1.0 CRX).
-async function updateSetup({ platform = "desktop", version = "0.9", builds = null, key = null } = {}) {
+async function updateSetup({ platform = "desktop", version = "0.9", builds = null, key = null, digestless = false } = {}) {
   key ??= await crxKey();
   builds ??= { v1: await packCrx3(zip, key.pkcs8) };
   const env = fakeChrome({ extensions: [{ id: key.id, version, name: "Example", enabled: true, installType: "normal" }] });
   env.store.schema = 2;
   env.setPlatform(platform);
   const tags = Object.keys(builds);
-  fakeGithub(tags.map((tag, n) => ({ tag, publishedAt: release(tag, builds[tag], n + 1).publishedAt, assets: [{ name: "example.crx", bytes: builds[tag], digest: sha256(builds[tag]) }] })));
+  const digestOf = (bytes) => (digestless ? null : sha256(bytes)); // GitLab and Forgejo give no asset digest
+  const gh = fakeGithub(tags.map((tag, n) => ({ tag, publishedAt: release(tag, builds[tag], n + 1).publishedAt, assets: [{ name: "example.crx", bytes: builds[tag], digest: digestOf(builds[tag]) }] })));
+  const releases = tags.map((tag, n) => release(tag, builds[tag], n + 1)).reverse();
+  if (digestless) for (const r of releases) r.assets[0].digest = null;
   env.store["repo:o/r"] = {
     ...newRecord("o", "r"), template: "example.crx", extensionId: key.id,
-    installed: version === "0.9" ? { tag: "v0", digest: null, version: "0.9" } : { tag: "v1", digest: sha256(builds.v1), version: "1.0" },
-    releases: tags.map((tag, n) => release(tag, builds[tag], n + 1)).reverse(),
+    installed: version === "0.9" ? { tag: "v0", digest: null, version: "0.9" } : { tag: "v1", digest: digestOf(builds.v1), version: "1.0" },
+    releases,
   };
-  return { env, key, crx: builds.v1, builds };
+  return { env, key, crx: builds.v1, builds, gh };
 }
 
 // Two builds of version 1.0: release v1 (a) and the rebuild v2 (b), the latest.
@@ -265,6 +268,133 @@ test("a same-build hand-off downloading at its build's install event is not Not 
   await sweepDownloads(Date.now() + manager.PENDING_GRACE_MS);
   assert.ok(env.removed.includes(2), "deleted once the grace period ended");
   assert.equal((await trackedView())[0].pendingInstall, null);
+});
+
+// Review round 2 of the reinstall fix: build identity is the CRX hash, the proof follows the browser, and
+// install events keep their order.
+
+// A pending entry written directly (fields as handOff stores them).
+const pendingEntry = (id, token, { tag = null, digest = null, crxHash, downloadDone, version = "1.0", repoKey = K, n = 1 }) => ({
+  token, repoKey, extensionId: id, version, installed: { tag, digest, version }, crxHash,
+  fromVersion: "0.9", signedWith: null, downloadId: n, downloadDone, promptAt: downloadDone ? 100 * n : null,
+  promptFrom: downloadDone ? 100 * n : undefined, promptTo: downloadDone ? 100 * n : undefined, promptSeq: downloadDone ? n : undefined,
+  at: Date.now(), confirmedAt: null, fileGone: true, removeError: null,
+});
+
+// F1: the same CRX handed off from a file (A, dismissed) and from the tracked release (B, added while
+// downloading). The release tag (v2) is not the manifest version (1.0).
+test("the same CRX handed off from a file and from the release: the card shows the release build installed, not Not applied yet", { timeout: 20000 }, async () => {
+  const key = await crxKey();
+  const crx = await packCrx3(zip, key.pkcs8);
+  const env = fakeChrome({ extensions: [{ id: key.id, version: "0.9", name: "Example", enabled: true, installType: "normal" }] });
+  env.store.schema = 2;
+  env.setPlatform("desktop");
+  const rel = release("v2", crx, 1);
+  env.store["repo:o/r"] = { ...newRecord("o", "r"), template: "example.crx", extensionId: key.id, installed: { tag: "v0", digest: null, version: "0.9" }, releases: [rel] };
+  fakeGithub([{ tag: "v2", publishedAt: rel.publishedAt, assets: [{ name: "example.crx", bytes: crx, digest: sha256(crx) }] }]);
+  answerPrompt(env, { accept: false });
+  await manager.installFile(crx, "example.crx");
+  await sleep(2);
+  addedWhileDownloading(env, key.id, "1.0");
+  await installRelease(K);
+  const [view] = await trackedView();
+  assert.deepEqual(view.record.installed, { tag: "v2", digest: sha256(crx), version: "1.0" });
+  assert.deepEqual([view.state, view.pendingInstall], ["current", null]);
+  const b = entries(env).find((e) => e.repoKey === K && e.version && !e.confirmedAt);
+  if (b) assert.equal(await manager.handOffState(b.token), "confirmed");
+});
+
+// F2: different CRXs under one tag without an asset digest (GitLab, Forgejo) are different builds.
+test("different CRXs of one digestless release tag record the version only and confirm none, on desktop and on Android", { timeout: 20000 }, async () => {
+  for (const platform of ["desktop", "android"]) {
+    const key = await crxKey();
+    const env = fakeChrome({ extensions: [{ id: key.id, version: "1.0", name: "Example", enabled: true, installType: "normal" }] });
+    env.store.schema = 2;
+    env.setPlatform(platform);
+    env.store["repo:o/r"] = { ...newRecord("o", "r"), extensionId: key.id };
+    env.store["install:a"] = pendingEntry(key.id, "a", { tag: "v2", crxHash: "hash-a", downloadDone: true, n: 1 });
+    // desktop: B still downloading (added); Android: B prompted after A
+    env.store["install:b"] = pendingEntry(key.id, "b", { tag: "v2", crxHash: "hash-b", downloadDone: platform === "android", n: 2 });
+    await manager.handleExtensionInstalled({ id: key.id, version: "1.0" });
+    assert.deepEqual(env.store["repo:o/r"].installed, { tag: null, digest: null, version: "1.0" }, platform);
+    assert.notEqual(await manager.handOffState("a"), "confirmed", platform + ": the event may be B's");
+    assert.equal(await manager.handOffState("b"), "pending", platform);
+  }
+});
+
+// F2: a recorded tag without a digest does not hide a pending hand-off of another CRX of that tag.
+test("a pending hand-off of another CRX under the installed digestless tag stays Not applied yet on the card", { timeout: 20000 }, async () => {
+  const key = await crxKey();
+  const env = fakeChrome({ extensions: [{ id: key.id, version: "1.0", name: "Example", enabled: true, installType: "normal" }] });
+  env.store.schema = 2;
+  env.setPlatform("android");
+  env.store["repo:o/r"] = { ...newRecord("o", "r"), extensionId: key.id, installed: { tag: "v2", digest: null, version: "1.0" } };
+  env.store["install:a"] = pendingEntry(key.id, "a", { tag: "v2", crxHash: "hash-a", downloadDone: true, n: 1 });
+  await manager.handleExtensionInstalled({ id: key.id, version: "1.0" }); // A applied: the browser runs hash-a
+  env.store["install:b"] = pendingEntry(key.id, "b", { tag: "v2", crxHash: "hash-b", downloadDone: true, n: 2 }); // its prompt is open
+  const [view] = await trackedView();
+  assert.equal(view.pendingInstall && view.pendingInstall.tag, "v2", "B's build is not the one the browser runs");
+  assert.equal(await manager.handOffState("b"), "pending");
+});
+
+// F4: install events reach the state lock in the order the browser sent them, whatever a lookup before it takes.
+test("an earlier install event whose platform lookup is slow does not overwrite the later event's installed build", { timeout: 20000 }, async () => {
+  const id = "abcdefghijklmnopabcdefghijklmnop";
+  const env = fakeChrome({ extensions: [{ id, version: "2.0", name: "Example", enabled: true }] });
+  env.store.schema = 2;
+  env.setPlatform("desktop");
+  env.store["repo:o/r"] = { ...newRecord("o", "r"), extensionId: id };
+  env.store["install:a"] = pendingEntry(id, "a", { tag: "v1.0", digest: "sha256:1.0", crxHash: "hash1", downloadDone: false, version: "1.0", n: 1 });
+  env.store["install:b"] = pendingEntry(id, "b", { tag: "v2.0", digest: "sha256:2.0", crxHash: "hash2", downloadDone: false, version: "2.0", n: 2 });
+  let release, entered;
+  const blocked = new Promise((r) => (release = r));
+  const arrived = new Promise((r) => (entered = r));
+  const platformInfo = chrome.runtime.getPlatformInfo;
+  let calls = 0;
+  chrome.runtime.getPlatformInfo = async () => {
+    if (++calls === 1) { entered(); await blocked; }
+    return platformInfo();
+  };
+  const older = manager.handleExtensionInstalled({ id, version: "1.0" }); // the browser sent v1, then v2
+  await Promise.race([arrived, sleep(50)]);
+  const newer = manager.handleExtensionInstalled({ id, version: "2.0" });
+  await sleep(20);
+  release();
+  await Promise.all([older, newer]);
+  chrome.runtime.getPlatformInfo = platformInfo;
+  assert.deepEqual(env.store["repo:o/r"].installed, { tag: "v2.0", digest: "sha256:2.0", version: "2.0" });
+});
+
+// F5: the proof that the browser runs a CRX holds only while it reports that extension at that version.
+test("a same-CRX hand-off is not reported added once the extension was uninstalled or moved to another version", { timeout: 20000 }, async () => {
+  for (const change of ["uninstall", "update"]) {
+    const key = await crxKey();
+    const crx = await packCrx3(zip, key.pkcs8);
+    const env = fakeChrome({ extensions: [{ id: key.id, version: "0.9", name: "Example", enabled: true, installType: "normal" }] });
+    env.store.schema = 2;
+    env.setPlatform("desktop");
+    await manager.installFile(crx, "example.crx"); // A: accepted; Chromium delays it
+    env.newDownloadState = "in_progress";
+    env.onDownloadStarted = async (dl) => {
+      setTimeout(async () => {
+        env.install(key.id, "1.0"); // A applies while B's prompt is open
+        await manager.handleExtensionInstalled({ id: key.id, version: "1.0" });
+        if (change === "uninstall") {
+          env.extensions = [];
+          await manager.handleExtensionUninstalled(key.id);
+        } else env.install(key.id, "2.0"); // updated from elsewhere; its event comes later
+        Object.assign(env.files.get(dl), { state: "complete", endTime: new Date().toISOString() }); // B cancelled
+        env.emitChanged({ id: dl, state: { current: "complete" } });
+      }, 20);
+    };
+    const b = await manager.installFile(crx, "example.crx");
+    assert.equal(b.confirmed, false, change);
+    assert.notEqual(await manager.handOffState(b.token), "confirmed", change);
+    if (change === "uninstall") {
+      env.install(key.id, "1.0"); // installed again from elsewhere, an event Extainium did not see
+      assert.notEqual(await manager.handOffState(b.token), "confirmed", "uninstall forgot which CRX ran");
+    }
+  }
 });
 
 // Two prompts in one clock tick keep their order: the later one is the newest prompt.
@@ -520,11 +650,18 @@ test("property: hand-offs, answers, deleted copies, stale file checks, install e
     { arbitrary: fc.record({ op: fc.constantFrom("dismiss", "reconcile", "stale") }), weight: 1 },
     { arbitrary: fc.record({ op: fc.constant("vanish"), i: fc.nat(7) }), weight: 1 },
     { arbitrary: fc.record({ op: fc.constant("sweep"), late: fc.constantFrom(0, manager.PENDING_GRACE_MS + 1, 3 * DAY) }), weight: 1 },
+    // Release v1's file is replaced by the rebuild (v2's CRX): one tag then stands for two CRXs, and
+    // two tags for one CRX.
+    { arbitrary: fc.record({ op: fc.constant("reupload") }), weight: 1 },
   );
+  const hex = (bytes) => nodeCrypto.createHash("sha256").update(bytes).digest("hex");
   await fc.assert(
-    fc.asyncProperty(fc.boolean(), fc.boolean(), fc.boolean(), fc.array(step, { minLength: 1, maxLength: 14 }), async (desktop, rebuildIsLatest, runs1, steps) => {
+    fc.asyncProperty(fc.boolean(), fc.boolean(), fc.boolean(), fc.boolean(), fc.boolean(), fc.array(step, { minLength: 1, maxLength: 14 }), async (desktop, rebuildIsLatest, runs1, digestless, keepCopies, steps) => {
       const tags = rebuildIsLatest ? ["v1", "v2"] : ["v1", "v2", "v3"];
-      const { env } = await updateSetup({ platform: desktop ? "desktop" : "android", version: runs1 ? "1.0" : "0.9", key, builds: Object.fromEntries(tags.map((t) => [t, builds[t]])) });
+      const { env, gh } = await updateSetup({ platform: desktop ? "desktop" : "android", version: runs1 ? "1.0" : "0.9", key, digestless, builds: Object.fromEntries(tags.map((t) => [t, builds[t]])) });
+      let runsHash = runs1 ? hex(builds.v1) : null; // the CRX Chromium runs (crxHash)
+      // Deleting copies fails: resolved entries stay stored, so each confirmation can be seen.
+      if (keepCopies) env.removeFileError = new Error("delete failed");
       const latest = tags.at(-1);
       const search = chrome.downloads.search;
       let stale = false; // the browser's file check has not noticed deleted copies
@@ -539,10 +676,20 @@ test("property: hand-offs, answers, deleted copies, stale file checks, install e
         if (!waiting) return false;
         env.install(key.id, versionOf[waiting.tag]);
         applied = waiting.tag;
+        runsHash = waiting.crxHash;
         waiting = null;
         return true;
       };
       let committed = JSON.stringify(env.store["repo:o/r"].installed);
+      const confirmedSeen = new Set();
+      const wrongConfirmations = []; // seen as written: a confirmed entry whose copy is gone is dropped at once
+      env.hooks.beforeSet = (obj) => {
+        for (const v of Object.values(obj)) {
+          if (!v || !v.token || !v.confirmedAt || confirmedSeen.has(v.token)) continue;
+          confirmedSeen.add(v.token);
+          if (v.crxHash !== runsHash) wrongConfirmations.push(v.installed.tag);
+        }
+      };
       for (const s of steps) {
         let event = false; // the step delivered an install event
         switch (s.op) {
@@ -552,7 +699,14 @@ test("property: hand-offs, answers, deleted copies, stale file checks, install e
             const before = new Set(Object.keys(env.store));
             await installRelease(K, s.tag);
             const e = Object.entries(env.store).find(([k]) => k.startsWith("install:") && !before.has(k))[1];
-            prompts.push({ token: e.token, tag: s.tag, downloadId: e.downloadId, answer: null });
+            prompts.push({ token: e.token, tag: s.tag, crxHash: e.crxHash, downloadId: e.downloadId, answer: null });
+            break;
+          }
+          case "reupload": {
+            const r = gh.releases.find((x) => x.tag === "v1");
+            r.assets = [{ name: "example.crx", bytes: builds.v2, digest: digestless ? null : sha256(builds.v2) }];
+            const rec = env.store["repo:o/r"];
+            rec.releases = rec.releases.map((x) => (x.tag === "v1" ? { ...x, assets: [{ ...x.assets[0], size: builds.v2.length, digest: digestless ? null : sha256(builds.v2) }] } : x));
             break;
           }
           case "handOffAdded": {
@@ -567,6 +721,7 @@ test("property: hand-offs, answers, deleted copies, stale file checks, install e
                 if (takes) {
                   env.install(key.id, versionOf[s.tag]); // the extension is idle: applied at once
                   applied = s.tag;
+                  runsHash = entries(env).find((x) => x.downloadId === id).crxHash;
                   waiting = null;
                   event = true;
                   await manager.handleExtensionInstalled({ id: key.id, version: version() });
@@ -582,7 +737,7 @@ test("property: hand-offs, answers, deleted copies, stale file checks, install e
               env.onDownloadStarted = null;
             }
             const e = Object.entries(env.store).find(([k]) => k.startsWith("install:") && !before.has(k))?.[1];
-            if (e) prompts.push({ token: e.token, tag: s.tag, downloadId: e.downloadId, answer: "accept" });
+            if (e) prompts.push({ token: e.token, tag: s.tag, crxHash: e.crxHash, downloadId: e.downloadId, answer: "accept" });
             break;
           }
           case "accept": {
@@ -628,12 +783,19 @@ test("property: hand-offs, answers, deleted copies, stale file checks, install e
             break;
         }
         const [view] = await trackedView();
-        const at = JSON.stringify({ desktop, rebuildIsLatest, runs1, steps });
+        const at = JSON.stringify({ desktop, rebuildIsLatest, runs1, digestless, keepCopies, steps });
+        // Only the CRX Chromium runs is ever confirmed, or reported added while pending.
+        assert.deepEqual(wrongConfirmations, [], "a confirmed hand-off is the CRX Chromium runs: " + at);
+        for (const e of entries(env)) {
+          if (e.version && !e.confirmedAt && (await manager.handOffState(e.token)) === "confirmed") {
+            assert.ok(e.crxHash === runsHash && compareVersions(e.version, version()) === 0, "added only while Chromium runs its CRX: " + at);
+          }
+        }
         const installed = view.record.installed;
         if (JSON.stringify(installed) !== committed) {
           committed = JSON.stringify(installed);
           assert.equal(installed.version, version(), "a commit names the browser's version: " + at);
-          if (installed.digest !== null) assert.equal(installed.digest, sha256(builds[applied]), "a committed digest is the build Chromium runs: " + at);
+          if (installed.digest !== null) assert.equal(installed.digest, "sha256:" + runsHash, "a committed digest is the build Chromium runs: " + at);
         }
         if (view.state === "current") assert.equal(version(), versionOf[latest], "current only with the browser's version: " + at);
         if (waiting) {
@@ -645,11 +807,12 @@ test("property: hand-offs, answers, deleted copies, stale file checks, install e
         }
         assert.equal(env.badge, view.state === "update" ? "1" : "", "the badge counts the updates offered: " + at);
         const p = view.pendingInstall;
-        if (p && p.promptAt !== null && installed.digest !== null) {
-          assert.ok(!(p.tag === installed.tag && p.version === version()), "no Not applied yet for the build the browser runs: " + at);
+        if (p && p.promptAt !== null && installed.digest !== null && p.tag === installed.tag && p.version === version()) {
+          const shown = entries(env).filter((e) => e.version && !e.confirmedAt && e.downloadDone && e.installed.tag === p.tag);
+          assert.ok(shown.some((e) => e.installed.digest !== installed.digest), "no Not applied yet for the build the browser runs: " + at);
         }
         if (event && installed.digest !== null && installed.version === version()) {
-          for (const e of entries(env).filter((x) => x.version && x.downloadDone && x.installed.digest === installed.digest)) {
+          for (const e of entries(env).filter((x) => x.version && x.downloadDone && x.crxHash === runsHash)) {
             assert.equal(await manager.handOffState(e.token), "confirmed", "no hand-off of the build the browser runs is Not applied yet: " + at);
           }
         }
@@ -660,9 +823,11 @@ test("property: hand-offs, answers, deleted copies, stale file checks, install e
       examples: [
         // A same-build prompt left pending at one install event (its prompt was still open) is accepted
         // and applied later: that event must not be read as a newer prompt of another build.
-        [false, false, false, [{ op: "handOff", tag: "v2" }, { op: "accept" }, { op: "handOff", tag: "v2" }, { op: "idle" }, { op: "accept" }, { op: "handOff", tag: "v1" }, { op: "idle" }]],
+        [false, false, false, false, false, [{ op: "handOff", tag: "v2" }, { op: "accept" }, { op: "handOff", tag: "v2" }, { op: "idle" }, { op: "accept" }, { op: "handOff", tag: "v1" }, { op: "idle" }]],
         // Desktop: cancel, then Install again of the same build, added while its download is in progress.
-        [true, false, false, [{ op: "handOff", tag: "v1" }, { op: "dismiss" }, { op: "handOffAdded", tag: "v1" }]],
+        [true, false, false, false, false, [{ op: "handOff", tag: "v1" }, { op: "dismiss" }, { op: "handOffAdded", tag: "v1" }]],
+        // Review F2: one digestless tag, two CRXs; the dismissed old file must not be confirmed by the new file's install.
+        [true, false, true, true, true, [{ op: "handOff", tag: "v1" }, { op: "dismiss" }, { op: "reupload" }, { op: "handOffAdded", tag: "v1" }]],
       ],
     }
   );
