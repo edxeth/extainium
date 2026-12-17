@@ -154,11 +154,11 @@ const sourceLabelOf = (record) => {
 // "not-installed" while a hand-off of the latest build is pending after its
 // prompt: the browser has not applied it yet, and whether it will is not known
 // (see the hand-off entries); it still offers the install.
-// pendingInstall: { version, tag, promptAt, savedAsFile } of the newest pending hand-off
+// pendingInstall: { version, tag, promptAt, noPrompt } of the newest pending hand-off
 // (promptOrder: the newest prompt), or null; a prompted hand-off of the
 // build the browser runs (record.installed) is none; promptAt is when its "Add
 // extension?" prompt appeared (its download completed), null while it is
-// still downloading; savedAsFile: the browser saved its CRX as a plain file
+// still downloading; noPrompt: the browser saved its CRX as a plain file
 // (judgeRefusal).
 // source: "github" | "gitlab" | "forgejo" | "cws" | "updateUrl"; GitLab and
 // Forgejo records are release records as GitHub's (state, latest, canInstall,
@@ -209,7 +209,7 @@ export async function trackedView() {
       .sort(promptOrder);
     const pending = open[0] || null;
     const pendingInstall = pending
-      ? { version: pending.version, tag: pending.installed && pending.installed.tag, promptAt: pending.downloadDone ? promptTime(pending) : null, savedAsFile: !!pending.savedAsFile }
+      ? { version: pending.version, tag: pending.installed && pending.installed.tag, promptAt: pending.downloadDone ? promptTime(pending) : null, noPrompt: !!pending.noPrompt }
       : null;
     // The hold comes first: a pending hand-off of an update that is held now
     // (paused, or too young since) is not offered again; pendingInstall still explains it.
@@ -394,8 +394,8 @@ function isLatestBuild(installed, latest, releases) {
 
 // The state of the hand-off token returned (installFile's token): "confirmed"
 // (by the browser's evidence), "pending" (not applied yet, whatever happened
-// at the prompt), "saved" (pending, and the browser saved the CRX as a plain
-// file instead of installing it: judgeRefusal's savedAsFile) or null once the
+// at the prompt), "no-prompt" (pending, and the browser saved the CRX as a plain
+// file instead of installing it: judgeRefusal's noPrompt) or null once the
 // entry is gone or ended (resolved together with another build of its
 // version, or ruled out, see the hand-off entries).
 export async function handOffState(token) {
@@ -404,7 +404,7 @@ export async function handOffState(token) {
   if (!e) return null;
   if (e.confirmedAt) return "confirmed";
   if (!e.version) return null;
-  return e.savedAsFile ? "saved" : "pending";
+  return e.noPrompt ? "no-prompt" : "pending";
 }
 
 // The badge background: the UI accent, --accent in style.css (light scheme,
@@ -1202,7 +1202,7 @@ export const setPrereleases = operation(async (key, includePrereleases) => {
 //   { token, repoKey|null, extensionId, version|null, installed: {tag, digest, version},
 //     crxHash, fromVersion|null, signedWith|null, downloadId|null, blobUrl|null?, startedAt|null,
 //     downloadDone, promptAt|null, promptFrom?, promptTo?, promptSeq?, at, confirmedAt|null, fileGone, removeError|null,
-//     targetAt?, refusalCandidate?, savedAsFile? }
+//     targetAt?, refusalCandidate?, noPrompt? }
 // version: the manifest version while the entry is pending; null once it ended
 // without being confirmed (failed, detached, or resolved by another entry).
 // crxHash (sha256 hex of the CRX) names the build the entry stands for.
@@ -1235,7 +1235,7 @@ export const setPrereleases = operation(async (key, includePrereleases) => {
 // refusalCandidate: a desktop hand-off (installNeedsFlag) whose download
 // completed within INSTALL_REFUSED_MS of its file being named (completedAtOnce):
 // true until judged (judgeRefusal), then false.
-// savedAsFile: judgeRefusal found the copy of such a download still there: the
+// noPrompt: judgeRefusal found the copy of such a download still there: the
 // browser saved the CRX as a plain file and ran no installer.
 // signedWith names the repo whose stored signing key signed the CRX, while the
 // install may still use that key (cleared once it is confirmed or ended); a
@@ -1529,7 +1529,7 @@ async function handOff(crx, { repoKey: key, extensionId, manifest, installed, cl
 // - the copy is still there: no installer ran (a refused or accepted install
 //   deletes it, crx_installer.cc), so the browser saved the CRX as a plain
 //   file ("Download as regular file"): hint "file", and the entry is marked
-//   savedAsFile;
+//   noPrompt;
 // - the copy is gone, found within REFUSAL_JUDGE_MS of the completion: the
 //   installer refused it: hint "flag". Found later, anything may have removed
 //   it: nothing is recorded.
@@ -1550,7 +1550,7 @@ async function judgeRefusal(e, item, checkedAt) {
   const saved = item.exists !== false;
   if (!saved && since > REFUSAL_JUDGE_MS) return { ...e, refusalCandidate: false };
   await chrome.storage.local.set({ installBlocked: { at: promptTime(e), hint: saved ? "file" : "flag", extensionId: e.extensionId } });
-  return saved ? { ...e, refusalCandidate: false, savedAsFile: true } : { ...e, refusalCandidate: false };
+  return saved ? { ...e, refusalCandidate: false, noPrompt: true } : { ...e, refusalCandidate: false };
 }
 
 // True when the desktop download item of entry e completed within

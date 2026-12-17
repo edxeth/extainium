@@ -10,7 +10,7 @@ import { isReleaseSource } from "./lib/forges.js";
 import { friendly } from "./friendly.js";
 import {
   addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, flagBannerReason, hostOf, isConversionError, isFileInstallEvent, listGroups, lookupGate, notAppliedText,
-  offersInstall, plural, popupUpdateOrigins, savedAsFileText, updateTabToken, notesOf, noteSegments, nextHoldEnd,
+  offersInstall, plural, popupUpdateOrigins, noPromptText, updateTabToken, notesOf, noteSegments, nextHoldEnd,
 } from "./ui-logic.js";
 import { setTheme, startTheme } from "./theme.js";
 import { pageListing } from "./lib/pages.js";
@@ -428,14 +428,14 @@ function accessNotice(v, review, title, needs) {
 // Install handed to the browser and not confirmed yet: still downloading, or
 // after its prompt not applied yet (the lib cannot tell an accepted prompt
 // whose update Chromium delays from a cancelled one), unless the desktop
-// browser saved the CRX as a plain file (savedAsFile); the entry stays until
+// browser saved the CRX as a plain file (noPrompt); the entry stays until
 // the browser's evidence resolves it or a browser start ends it.
 function pendingLine(pending, title) {
   if (pending.promptAt === null) {
     return h("p", { className: "card-status" }, h("span", { className: "spinner", "aria-hidden": "true" }),
       `Waiting for the browser to confirm ${pending.version}…`);
   }
-  return h("p", { className: "card-status" }, pending.savedAsFile ? savedAsFileText(pending.version) : notAppliedText(title, pending.version));
+  return h("p", { className: "card-status" }, pending.noPrompt ? noPromptText(pending.version) : notAppliedText(title, pending.version));
 }
 
 // "What's new": the release notes of the offered update (ui-logic notesOf),
@@ -1304,7 +1304,7 @@ async function followFileInstall() {
   const ext = state === null ? await chrome.management.get(watch.id).catch(() => null) : null;
   if (fileWatch !== watch) return;
   const next = fileInstallStatus(state, watch, ext && ext.version);
-  if (next.kind === "pending" || next.kind === "saved") {
+  if (next.kind === "pending" || next.kind === "no-prompt") {
     if (watch.shown !== next.kind) say("fileStatus", next.text);
     watch.shown = next.kind;
     return;

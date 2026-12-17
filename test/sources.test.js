@@ -572,7 +572,7 @@ test("on desktop, a CRX that completed at once and whose copy stays was saved as
   const res = await installFile(RSA_CRX, "x.crx"); // completes at once, the copy stays
   assert.equal(await manager.handOffState(res.token), "pending", "not judged before the browser's file check");
   await sleep(50); // the page's check (watchRefusal) after cleanupTiming
-  assert.equal(await manager.handOffState(res.token), "saved");
+  assert.equal(await manager.handOffState(res.token), "no-prompt");
   const { installBlocked } = await environment();
   assert.equal(installBlocked && installBlocked.hint, "file");
   assert.equal(installBlocked.extensionId, RSA_ID);
@@ -589,7 +589,7 @@ test("on desktop, a store install saved as a plain file marks the card's pending
   await sleep(50);
   const [view] = await trackedView();
   assert.equal(view.state, "not-applied");
-  assert.equal(view.pendingInstall.savedAsFile, true);
+  assert.equal(view.pendingInstall.noPrompt, true);
   assert.equal((await environment()).installBlocked?.hint, "file");
   assert.equal(env.removed.length, 0);
 });
@@ -615,7 +615,7 @@ test("on desktop, a plain download that waited for the browser's Save dialog cou
   env.emitChanged({ id: 1, state: { previous: "in_progress", current: "complete" } });
   const res = await handing;
   await sleep(50);
-  assert.equal(await manager.handOffState(res.token), "saved");
+  assert.equal(await manager.handOffState(res.token), "no-prompt");
   assert.equal((await environment()).installBlocked?.hint, "file");
 });
 

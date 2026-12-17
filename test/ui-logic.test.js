@@ -231,8 +231,8 @@ test("the file install status says added only on the browser's evidence and repl
 // Brief 2026-12-17: a CRX the desktop browser saved as a plain file says so, not "if you clicked Add".
 test("the file install status says when the browser saved the file instead of installing it", () => {
   const watch = { id: ID, version: "1.0", name: "Example", fromVersion: null };
-  const saved = fileInstallStatus("saved", watch, null);
-  assert.equal(saved.kind, "saved");
+  const saved = fileInstallStatus("no-prompt", watch, null);
+  assert.equal(saved.kind, "no-prompt");
   assert.notEqual(saved.text, fileInstallStatus("pending", watch, null).text);
 });
 
