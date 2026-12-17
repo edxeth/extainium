@@ -228,8 +228,10 @@ async function refuseHeld(key) {
   const v = (await trackedView()).find((x) => x.key === key);
   if (!v || !v.hold) return;
   const version = v.latest && (v.latest.tag || v.latest.version);
-  if (v.hold.kind === "paused") throw new Error(`install ${key}: updates are paused`);
-  throw new Error(`install ${key}: ${version} is held back until ${new Date(v.hold.until).toISOString()} (minimum release age)`);
+  const e = v.hold.kind === "paused" ? new Error(`install ${key}: updates are paused`)
+    : new Error(`install ${key}: ${version} is held back until ${new Date(v.hold.until).toISOString()} (minimum release age)`);
+  e.held = true; // installUpdate: nothing to update (any more)
+  throw e;
 }
 
 // ---- Browser environment ----
@@ -1814,7 +1816,13 @@ const handingOffLatest = (v) => !!v.pendingInstall && (v.source === "github"
 export const installUpdate = operation(async (key, onProgress) => {
   const v = (await trackedView()).find((x) => x.key === key);
   if (!v || v.state !== "update" || !v.canInstall || handingOffLatest(v)) return null;
-  return installReleaseNow(key, undefined, onProgress);
+  try {
+    return await installReleaseNow(key, undefined, onProgress);
+  } catch (e) {
+    // A source's re-check found a newer version that is held back: nothing to update.
+    if (e.held) return null;
+    throw e;
+  }
 });
 
 // The popup's Update all request to the Extensions tab it opens: the record
@@ -1855,9 +1863,6 @@ async function installSourceNow(key, onProgress, acceptAccess = null) {
   const what = `install ${key}`;
   const error = (await checkSourcesNow([await getRepo(key)])).get(key);
   if (error) throw new Error(`${what}: ${error}`);
-  // The check may have found a newer version that is held back (paused, or
-  // younger than the minimum release age): then nothing is reviewed or handed off.
-  if (["paused", "waiting"].includes(((await trackedView()).find((x) => x.key === key) || {}).state)) return null;
   const record = await getRepo(key);
   const cws = record.source === "cws";
   if (record.unavailable) {
@@ -1865,6 +1870,8 @@ async function installSourceNow(key, onProgress, acceptAccess = null) {
   }
   const latest = record.latest;
   if (!latest.codebase) throw new Error(`${what}: the update server offers nothing newer than the installed version ${latest.version}`);
+  // The check may have found a newer version that is held back (paused, or
+  // younger than the minimum release age): it is refused before any review or hand-off.
   await refuseHeld(key);
   const missing = await missingOriginsOf([originOf(latest.codebase)]);
   if (missing.length) throw new Error(`${what}: no host permission for ${missing.join(", ")}`);
