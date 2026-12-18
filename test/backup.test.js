@@ -26,6 +26,7 @@ test("import rejects a backup with a wrongly typed or malformed field and writes
     [{ repo: 5 }, /repo/],
     [{ keyPkcs8: false }, /keyPkcs8/],
     [{ keyPkcs8: "bm90IGEga2V5" }, /key/],
+    [{ keyPkcs8: "c2VjcmV0\nQUJD" }, /key is not base64/],
     [{ installed: { tag: 1, digest: null, version: "1" } }, /installed/],
     [{ installed: "yes" }, /installed/],
   ];
@@ -36,6 +37,7 @@ test("import rejects a backup with a wrongly typed or malformed field and writes
     await assert.rejects(importBackup(v1Backup([good, v1Record(extra)])), (e) => {
       assert.match(e.message, /import backup/);
       assert.match(e.message, error, JSON.stringify(extra));
+      if (extra.keyPkcs8 === "c2VjcmV0\nQUJD") assert.doesNotMatch(e.message, /c2VjcmV0|QUJD/, "key material stays out of errors");
       return true;
     });
     assert.deepEqual(Object.keys(env.store).filter((k) => k.startsWith("repo:") || k.startsWith("key:")), [], JSON.stringify(extra));

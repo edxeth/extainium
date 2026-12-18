@@ -7,17 +7,17 @@ import assert from "node:assert/strict";
 import fc from "fast-check";
 import * as manager from "../src/lib/manager.js";
 import { newRecord, newSourceRecord } from "../src/lib/store.js";
-import { CWS_ORIGINS } from "../src/lib/sources.js";
+import { CWS_ORIGINS, EDGE_UPDATE_URL } from "../src/lib/sources.js";
 import { updatesXml } from "../scripts/release-files.js";
 import {
-  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, restartTip, isFileInstallEvent, listFilter, listGroups, lookupGate, offersInstall, popupSummary,
-  previewTitle,
+  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, restartTip, isFileInstallEvent, listFilter, listGroups, lookupGate, offersInstall, popupSummary, runUpdateBatch,
+  previewTitle, sourceLatest,
   popupUpdateOrigins, popupUpdates, updateQueue, updateTabHash, updateTabToken, waitingForBrowser,
 } from "../src/ui-logic.js";
 import { fakeChrome, fakeGithub } from "./helpers/fake-chrome.js";
 import { JUST_BLACK, REAL_APPS, fakeUpdateServers, fixtureText } from "./helpers/fake-update.js";
 
-const { checkAll, checkRepo, removeRepo, setTemplate, trackInstalled, trackedView } = manager;
+const { checkAll, checkRepo, previewAdd, removeRepo, setTemplate, trackInstalled, trackedView } = manager;
 const ID = "a".repeat(32);
 const MV2_UBO = "cjpalhdlnbpafiamejdnhcphjbkeiagm"; // the store answers noupdate (fixture)
 const RSA_ID = JSON.parse(fixtureText("crx-fixtures.json"))["signed-rsa.crx"];
@@ -33,6 +33,36 @@ function profile(extensions = []) {
   fakeGithub([]);
   return env;
 }
+
+// ---- Malware flag on an installed update-URL item (card and Add preview Latest tile) ----
+
+// An update-URL server's noupdate for the installed version keeps that version as latest
+// (manager foundOf); with _malware="true" the Latest tile says flagged, not the version.
+test("the Latest tile of a card and an Add preview shows the malware flag over a kept version", async () => {
+  const EDGE_ID = "d".repeat(32);
+  const env = profile([
+    { id: RSA_ID, version: "0.9", name: "Example", enabled: true, installType: "normal", updateUrl: SELF_URL },
+    { id: EDGE_ID, version: "2.0.3", name: "Edge item", enabled: true, installType: "normal" },
+  ]);
+  env.granted.add("https://edge.microsoft.com/*");
+  const flagged = (id) => `<?xml version="1.0"?><gupdate xmlns="http://www.google.com/update2/response" protocol="2.0"><app appid="${id}"><updatecheck status="noupdate" _malware="true"/></app></gupdate>`;
+  fakeUpdateServers({ files: { [SELF_URL]: flagged(RSA_ID), [EDGE_UPDATE_URL]: flagged(EDGE_ID) } });
+  const p = await previewAdd(`https://microsoftedge.microsoft.com/addons/detail/edge-item/${EDGE_ID}`);
+  assert.deepEqual([p.latest && p.latest.version, p.installed.version], ["2.0.3", "2.0.3"], "the preview keeps the installed version");
+  assert.deepEqual(sourceLatest(p.latest, p.unavailable), { note: "Not offered: the store flags it as malware" });
+  await trackInstalled(RSA_ID);
+  const [view] = await trackedView();
+  assert.deepEqual([view.latest && view.latest.version, view.ext.version], ["0.9", "0.9"], "the card keeps the installed version");
+  assert.deepEqual(sourceLatest(view.latest, view.record.unavailable), { note: "Not offered: the store flags it as malware" });
+});
+
+test("the Latest tile shows the version for an unflagged noupdate and a build, not offered without one, nothing before a check", () => {
+  assert.deepEqual(sourceLatest({ version: "0.9", codebase: null, size: null, hash: null }, null), { version: "0.9", size: null });
+  assert.deepEqual(sourceLatest({ version: "3", size: 6593 }, null), { version: "3", size: 6593 });
+  assert.deepEqual(sourceLatest(null, { malware: false }), { note: "Not offered to this browser" });
+  assert.deepEqual(sourceLatest(null, { malware: true }), { note: "Not offered: the store flags it as malware" });
+  assert.equal(sourceLatest(null, null), null);
+});
 
 // ---- F1: Add requests the store's hosts in its gesture ----
 
@@ -103,6 +133,73 @@ test("the popup summary counts a store record the server offers no build of as n
   const summary = popupSummary(view);
   assert.deepEqual([summary.state, summary.attention.map((v) => v.key), summary.headline], ["attention", [`cws:${MV2_UBO}`], "1 extension needs attention"]);
   assert.equal(popupSummary([]).state, "empty");
+});
+
+test("the popup summary counts unknown, uninstalled, unready and failed records as needing attention", () => {
+  const view = [
+    { key: "unknown", state: "unknown", record: {} },
+    { key: "missing", state: "not-installed", record: {} },
+    { key: "noasset", state: "no-asset", record: {} },
+    { key: "amb", state: "ambiguous", record: {} },
+    { key: "failed", state: "current", record: { error: "check cws:abc: HTTP 503 from clients2.google.com" } },
+    { key: "ok", state: "current", record: { error: null } },
+    { key: "held", state: "paused", record: {} },
+  ];
+  const summary = popupSummary(view);
+  assert.equal(summary.state, "attention");
+  assert.deepEqual(summary.attention.map((v) => v.key), ["unknown", "missing", "noasset", "amb", "failed"]);
+  assert.deepEqual(summary.updates, []);
+});
+
+test("Update all pauses at the browser prompt only on Android", async () => {
+  for (const [platform, state, pause] of [
+    ["android", "pending", true], ["desktop", "pending", false],
+    // Build confirmation or a removed entry cannot rule out this download's prompt.
+    ["android", "confirmed", true], ["android", null, true], ["android", "no-prompt", false],
+  ]) {
+    const { promptStopped } = await runUpdateBatch(["a"], platform, {
+      cardAct: (_, act) => act(),
+      installUpdate: async () => ({ token: "now" }),
+      handOffState: async () => state,
+    });
+    assert.equal(promptStopped, pause, platform + " " + state);
+  }
+});
+
+test("Update all stops before the next install if reading installer state fails", async () => {
+  const started = [];
+  const failure = new Error("storage unavailable");
+  await assert.rejects(runUpdateBatch(["a", "b"], "android", {
+    cardAct: (_, act) => act(),
+    installUpdate: async (key) => { started.push(key); return { token: "now" }; },
+    handOffState: async () => { throw failure; },
+  }), (error) => error === failure);
+  assert.deepEqual(started, ["a"]);
+});
+
+test("Update all ignores stale prompts after failures, holds and skips, then stops at its own prompt", async () => {
+  const started = [];
+  const failure = new Error("download failed");
+  const result = await runUpdateBatch(["failed", "review", "skip", "current", "next"], "android", {
+    async cardAct(key, act) {
+      // The card displays its own download error and lets the queue continue.
+      if (key === "failed") await assert.rejects(act(), (error) => error === failure);
+      else await act();
+    },
+    async installUpdate(key) {
+      started.push(key);
+      if (key === "failed") throw failure;
+      if (key === "review") return { accessReview: {} };
+      if (key === "skip") return null;
+      return { token: "now" };
+    },
+    handOffState: async (token) => {
+      assert.equal(token, "now");
+      return "pending";
+    },
+  });
+  assert.deepEqual(started, ["failed", "review", "skip", "current"]);
+  assert.deepEqual(result, { held: 1, skipped: 1, promptStopped: true });
 });
 
 // Requirement: an update not applied yet is neither an update to install nor "all up to date".

@@ -386,6 +386,7 @@ export function readUpdatecheck(app, { needHashAndSize = false } = {}) {
   if (!uc) throw fail("the update server's answer has no <updatecheck>");
   if (uc.status === "noupdate") return { kind: "noupdate", malware: uc.malware };
   if (uc.status !== null && uc.status !== "ok") throw fail(`the update server answered updatecheck status ${JSON.stringify(uc.status)}`);
+  if (uc.malware) return { kind: "noupdate", malware: true };
   if (!isExtensionVersion(uc.version)) throw fail(`the announced version is not an extension version: ${JSON.stringify(uc.version)}`);
   let codebase = null;
   try {

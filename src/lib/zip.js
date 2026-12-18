@@ -131,17 +131,46 @@ export function buildZip(entries) {
   return concatBytes(...locals, centralBlob, eocd);
 }
 
-async function inflateRaw(bytes) {
+// Upper bound on the decompressed size of one entry and of an archive's
+// entries together: a small compressed file must not inflate in memory first.
+// An entry's output is held to its declared size, so the declared sizes bound the work.
+export const MAX_UNCOMPRESSED = 256 * 1024 * 1024;
+
+async function inflateRaw(bytes, limit) {
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  const reader = stream.getReader();
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > limit) {
+      await reader.cancel();
+      throw new Error(`expands beyond the declared ${limit} bytes`);
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.length; }
+  return out;
 }
 
 export async function readEntry(entry) {
   if (entry.flags & FLAG_ENCRYPTED) throw new Error(`read zip entry ${entry.name}: encrypted entries are not supported`);
-  if (entry.method === 0) return entry.data;
+  if (entry.uncompSize > MAX_UNCOMPRESSED) {
+    throw new Error(`read zip entry ${entry.name}: declares ${entry.uncompSize} bytes, over the ${MAX_UNCOMPRESSED}-byte limit`);
+  }
+  if (entry.method === 0) {
+    if (entry.data.length > entry.uncompSize) {
+      throw new Error(`read zip entry ${entry.name}: stores ${entry.data.length} bytes, over the declared ${entry.uncompSize}`);
+    }
+    return entry.data;
+  }
   if (entry.method === 8) {
     try {
-      return await inflateRaw(entry.data);
+      return await inflateRaw(entry.data, entry.uncompSize);
     } catch (e) {
       throw new Error(`read zip entry ${entry.name}: corrupt deflate data (${e.message})`);
     }
@@ -164,7 +193,13 @@ export function crc32(bytes) {
 const hex32 = (n) => "0x" + n.toString(16).padStart(8, "0");
 
 // Rejects an archive whose entries do not decompress to their declared size and CRC-32.
+// The declared sizes together must fit MAX_UNCOMPRESSED before any entry is read; as
+// readEntry stops each entry at its declared size, no read can pass the remaining budget.
 export async function verifyZip(entries) {
+  const declared = entries.reduce((sum, e) => sum + e.uncompSize, 0);
+  if (declared > MAX_UNCOMPRESSED) {
+    throw new Error(`verify zip: entries declare ${declared} bytes together, over the ${MAX_UNCOMPRESSED}-byte limit`);
+  }
   for (const e of entries) {
     const data = await readEntry(e);
     if (data.length !== e.uncompSize) {

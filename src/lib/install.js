@@ -74,7 +74,9 @@ export async function installCrx(crxBytes, name, { onUrl = async () => {}, onSta
     };
     const onState = (state, error) => {
       if (state === "complete") finish();
-      else if (state === "interrupted") finish(new Error(`download of ${filename} interrupted: ${error || "unknown reason"}`));
+      else if (state === "interrupted") {
+        finish(Object.assign(new Error(`download of ${filename} interrupted: ${error || "unknown reason"}`), { code: "DOWNLOAD_INTERRUPTED" }));
+      }
     };
     const onChanged = (delta) => {
       if (delta.id !== id) return;

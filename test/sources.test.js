@@ -398,7 +398,7 @@ test("installedOverview groups every installed extension by kind with its track 
     "E policy": ["browser", null, null, [], null, "clients2.google.com"],
     Titanium: ["browser", null, null, [], null, null],
     "F linked": ["tracked", null, "o/r", [], null, null],
-    "G http": ["selfUpdating", null, null, [], null, "example.org"],
+    "G http": ["selfUpdating", "github", null, [], null, "example.org"],
   });
 });
 
@@ -1026,6 +1026,16 @@ test("the store's 1.03 is current for the browser's 1.3 and an update over 1.2",
 // ---- Add preview (previewAdd: read-only, read as the first check reads the server) ----
 
 const storeSnapshot = (env) => JSON.stringify(env.store);
+
+test("previewAdd reports a malware flag even when the extension is installed", async () => {
+  const MAL = "b".repeat(32);
+  profile({ extensions: [cwsExt(MAL, "1.0", "Flagged")] });
+  fakeGithub([]);
+  const app = `<app appid="${MAL}" status="ok"><updatecheck status="ok" _malware="true" codebase="https://clients2.googleusercontent.com/crx/blobs/X/${MAL.toUpperCase()}.crx" version="2.0" size="1" hash_sha256="${"0".repeat(64)}"/></app>`;
+  fakeUpdateServers({ cws: { [MAL]: app } });
+  const p = await previewAdd(MAL);
+  assert.deepEqual([p.state, p.unavailable], ["not-offered", { malware: true }]);
+});
 
 test("previewAdd reads a store item as the first check will, writes nothing, and then finds the record", async () => {
   const env = profile({ extensions: [cwsExt(JUST_BLACK, "2", "Just Black")] });

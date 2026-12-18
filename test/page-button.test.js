@@ -8,12 +8,12 @@ import { readFileSync } from "node:fs";
 import fc from "fast-check";
 import { runInNewContext } from "node:vm";
 import { fakeChrome } from "./helpers/fake-chrome.js";
-import { newSourceRecord, putRepo } from "../src/lib/store.js";
+import { newRecord, newSourceRecord, putRepo } from "../src/lib/store.js";
 import { CWS_ORIGINS } from "../src/lib/sources.js";
 import {
   CWS_STORE_ORIGIN, PAGE_CWS_SCRIPT_ID, PAGE_SCRIPT_ID, PAGE_SCRIPT_MATCHES, PAGE_STORE_ORIGINS, pageListing,
 } from "../src/lib/pages.js";
-import { addRepo, releaseUnusedOrigins, trackedView } from "../src/lib/manager.js";
+import { addRepo, releaseUnusedOrigins, removeRepo, trackedView } from "../src/lib/manager.js";
 import { JUST_BLACK, REAL_APPS, fakeUpdateServers } from "./helpers/fake-update.js";
 import {
   PAGE_BUTTON_PERMISSIONS, PAGE_NATIVE_KEY, PAGE_SCRIPT_FILE, disablePageButton, getPageButtonNative, handlePageMessage, notifyPageButton, pageButtonGranted,
@@ -162,6 +162,60 @@ test("a host cleanup racing a store add never leaves a tracked record without it
   await releasing;
   const outcome = await adding;
   for (const v of await trackedView()) assert.deepEqual(v.needsOrigins, [], `${v.key} after "${outcome}"`);
+});
+
+// Regression (PR 18 review F1, origin-race/repro.mjs): a cleanup queued behind another operation
+// gives back only hosts already unused when it was asked for, not hosts granted for an add queued after it.
+for (const mode of ["cleanup", "pregranted", "removal"]) {
+  test(`a queued host cleanup keeps hosts granted for an add queued after it and gives back the unused ones (${mode})`, async () => {
+    const env = profile();
+    if (mode === "pregranted") await chrome.permissions.request({ origins: CWS_ORIGINS });
+    if (mode === "removal") await putRepo(newRecord("o", "r"));
+    env.granted.add("https://cdn.example.org/*"); // unused before the cleanup is asked for
+    fakeUpdateServers({ cws: { [JUST_BLACK]: REAL_APPS.get(JUST_BLACK) } });
+    const opPending = async () => (await navigator.locks.query()).pending.filter((l) => l.name === "extainium-op").length;
+    const { promise: blocked, resolve: unlock } = Promise.withResolvers();
+    const holder = navigator.locks.request("extainium-op", () => blocked);
+    const releasing = mode === "removal" ? removeRepo("o/r", false) : releaseUnusedOrigins();
+    await new Promise(setImmediate);
+    assert.equal(await opPending(), 1);
+    await chrome.permissions.request({ origins: CWS_ORIGINS }); // the Add click's grant
+    const adding = addRepo(JUST_BLACK);
+    await new Promise(setImmediate);
+    assert.equal(await opPending(), 2);
+    unlock();
+    await holder;
+    await releasing;
+    await adding;
+    for (const o of CWS_ORIGINS) assert.ok(env.granted.has(o), `${o} stays: granted for the queued add`);
+    assert.ok(!env.granted.has("https://cdn.example.org/*"), "an unused host is given back");
+    const [view] = await trackedView();
+    assert.equal(view.key, `cws:${JUST_BLACK}`);
+    assert.deepEqual(view.needsOrigins, []);
+  });
+}
+
+test("cleanup respects an Add's existing grant even if a lock queue snapshot misses the Add", async () => {
+  const env = profile();
+  await chrome.permissions.request({ origins: CWS_ORIGINS });
+  fakeUpdateServers({ cws: { [JUST_BLACK]: REAL_APPS.get(JUST_BLACK) } });
+  const { promise: blocked, resolve: unlock } = Promise.withResolvers();
+  const holder = navigator.locks.request("extainium-op", () => blocked);
+  const cleanup = releaseUnusedOrigins();
+  await new Promise(setImmediate);
+  const query = navigator.locks.query;
+  const snapshot = await query();
+  const adding = addRepo(JUST_BLACK);
+  await new Promise(setImmediate);
+  assert.equal((await query()).pending.filter((l) => l.name === "extainium-op").length, 2);
+  // A queue observation may be stale by the time the browser returns it.
+  navigator.locks.query = async () => {
+    navigator.locks.query = query;
+    return { ...snapshot, pending: [] };
+  };
+  unlock();
+  await Promise.all([holder, cleanup, adding]);
+  assert.deepEqual((await trackedView())[0].needsOrigins, []);
 });
 
 // Regression (review F2, enable-race.mjs): a cleanup that started before the button was turned on

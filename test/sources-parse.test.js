@@ -216,6 +216,7 @@ test("an updatecheck with an out-of-shape value is refused naming the value", ()
   assert.throws(() => readUpdatecheck({ ...app({}), status: "restricted" }), /status "restricted"/);
   assert.throws(() => readUpdatecheck(app({ status: "error-osnotsupported" })), /updatecheck status "error-osnotsupported"/);
   assert.throws(() => readUpdatecheck({ appid: "x", status: "ok", updatecheck: null }), /no <updatecheck>/);
+  assert.deepEqual(readUpdatecheck(app({ malware: true })), { kind: "noupdate", malware: true }, "malware wins over an installable status ok");
 });
 
 // ---- parseUpdateManifest against Python's expat ----

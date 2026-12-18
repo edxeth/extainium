@@ -75,6 +75,13 @@ export const cardId = (key) => `card-${key.replace(/[^a-z0-9]/gi, (c) => `_${c.c
 // "not-applied" card keeps it: the prompt may have been cancelled.
 export const offersInstall = (v) => !!v.canInstall && !["identity-change", "paused", "waiting"].includes(v.state);
 
+// The card and Add preview keep the installed version in its own tile.
+// A "noupdate" answer can also repeat it as latest alongside a malware flag.
+export function sourceLatest(latest, unavailable) {
+  if (unavailable) return { note: unavailable.malware ? "Not offered: the store flags it as malware" : "Not offered to this browser" };
+  return latest ? { version: latest.version, size: latest.size } : null;
+}
+
 // Set by the storage migration when a 0.1 regex pattern had no template form:
 // a to-do on the card, not a failed check.
 export const isConversionError = (msg) => /could not be converted to a file name template/.test(msg || "");
@@ -206,7 +213,12 @@ export function previewTitle(d) {
 export function popupSummary(view, hasResult = () => false) {
   const reviewing = (v) => v.state === "update" && heldLatest(v);
   const updates = view.filter((v) => v.state === "update" && !reviewing(v));
-  const attention = view.filter((v) => v.state === "identity-change" || v.state === "not-offered" || reviewing(v));
+  const attention = view.filter((v) => {
+    if (v.state === "update") return reviewing(v);
+    if (["not-applied", "paused", "waiting"].includes(v.state)) return false;
+    return ["identity-change", "not-offered", "unknown", "not-installed", "no-asset", "ambiguous"].includes(v.state)
+      || !!(v.record && v.record.error && !isConversionError(v.record.error));
+  });
   const notApplied = view.filter((v) => v.state === "not-applied");
   const held = view.filter((v) => v.state === "paused" || v.state === "waiting");
   const listed = new Set([...updates, ...attention, ...notApplied]);
@@ -230,6 +242,36 @@ export function popupSummary(view, hasResult = () => false) {
 export function nextHoldEnd(view) {
   const ends = view.filter((v) => v.state === "waiting" && v.hold).map((v) => v.hold.until);
   return ends.length ? Math.min(...ends) : null;
+}
+
+// cardAct displays failures on the card. A started download can still
+// prompt on Android. Read that exact token outside cardAct:
+// if the browser state is unreadable, the whole queue must stop.
+export async function runUpdateBatch(keys, platform, { cardAct, installUpdate, handOffState }) {
+  let skipped = 0;
+  let held = 0;
+  for (const key of keys) {
+    let token;
+    await cardAct(key, async (progress) => {
+      let done;
+      try {
+        done = await installUpdate(key, progress);
+      } catch (error) {
+        // The card displays the failure, but a started download may still prompt.
+        token = error.handOffToken;
+        throw error;
+      }
+      if (!done) skipped++;
+      else if (done.accessReview) held++;
+      else token = done.token;
+    }, "Update");
+    // A matching CRX may already run, or an earlier same-version event may
+    // have confirmed and retired this entry. Neither rules out a new prompt.
+    if (platform === "android" && token && await handOffState(token) !== "no-prompt") {
+      return { skipped, held, promptStopped: true };
+    }
+  }
+  return { skipped, held, promptStopped: false };
 }
 
 // The release notes the card of trackedView entry v shows under "What's
