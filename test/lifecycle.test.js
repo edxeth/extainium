@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { extensionIdFromSpki, packCrx3 } from "../src/lib/crx.js";
 import { buildZip, crc32, parseZip } from "../src/lib/zip.js";
 import { newRecord } from "../src/lib/store.js";
+import { runUpdateBatch } from "../src/ui-logic.js";
 import * as manager from "../src/lib/manager.js";
 import { fakeChrome, fakeGithub, v1Backup } from "./helpers/fake-chrome.js";
 
@@ -82,6 +83,128 @@ test("an onInstalled event that arrives before the download resolves still commi
   assert.equal(view.state, "current");
   assert.equal(view.record.installed.digest, sha256(crx));
   assert.deepEqual(env.removed, [1]);
+});
+
+// Review F2 (fail fast): an install event confirms an entry whose download then fails to start; the
+// failure is reported, and the confirmation the event committed stands.
+test("a download that fails to start is reported even when an install event confirmed its entry meanwhile", async () => {
+  const { env, key } = await rebuildSetup();
+  chrome.downloads.download = async () => {
+    await browserInstalls(env, key.id, "1.0");
+    throw new Error("disk full");
+  };
+  await assert.rejects(installRelease(K), /disk full/);
+  assert.equal(env.handedOff.length, 0);
+  assert.equal((await trackedView())[0].state, "current", "the event's confirmation is not rolled back");
+});
+
+// Review F2 (fail fast): the download started and an install event confirmed it, but its ID could not
+// be recorded; the failure is reported and the started copy is still deleted.
+test("a download ID that cannot be recorded after an early confirmation is reported and its copy deleted", async () => {
+  const { env, key } = await rebuildSetup();
+  env.onDownloadStarted = async (id) => {
+    await browserInstalls(env, key.id, "1.0");
+    env.hooks.beforeSet = async (obj) => {
+      if (!Object.values(obj).some((v) => v && v.downloadId === id)) return;
+      env.hooks.beforeSet = null;
+      throw new Error("storage write failed");
+    };
+  };
+  await assert.rejects(installRelease(K), /storage write failed/);
+  assert.equal((await trackedView())[0].state, "current", "the event's confirmation is not rolled back");
+  assert.deepEqual(env.removed, [1]);
+  assert.deepEqual(env.erased, [1]);
+});
+
+for (const early of ["identical file", "install event", "install event with ID write failure"]) {
+  test(`Android waits for this download even after an independent ${early}`, async () => {
+    const { env, key, crx } = await rebuildSetup();
+    const failure = new Error("record ID");
+    if (early === "identical file") {
+      await installFile(crx, "file.crx");
+      await browserInstalls(env, key.id, "1.0");
+    } else {
+      if (early === "install event with ID write failure") env.newDownloadState = "in_progress";
+      env.onDownloadStarted = async (id) => {
+        await browserInstalls(env, key.id, "1.0");
+        if (env.newDownloadState === "in_progress") {
+          env.hooks.beforeSet = async (obj) => {
+            if (!Object.values(obj).some((v) => v?.downloadId === id)) return;
+            env.hooks.beforeSet = null;
+            throw failure;
+          };
+        }
+      };
+    }
+    const started = [];
+    const result = await runUpdateBatch([K, "next"], "android", {
+      async cardAct(repo, act) {
+        if (repo === K && early === "install event with ID write failure") await assert.rejects(act(), (e) => e.cause === failure);
+        else await act();
+      },
+      installUpdate(repo, progress) {
+        started.push(repo);
+        return manager.installUpdate(repo, progress);
+      },
+      handOffState: manager.handOffState,
+    });
+    assert.deepEqual(started, [K]);
+    assert.equal(result.promptStopped, true);
+  });
+}
+
+for (const stage of ["record ID", "refresh badge"]) {
+  test(`Update all stops after a failure to ${stage} and the started build can still be confirmed`, async () => {
+    const { env, key, crx } = await rebuildSetup();
+    const failure = new Error(stage);
+    if (stage === "record ID") env.newDownloadState = "in_progress";
+    env.onDownloadStarted = async (id) => {
+      if (stage === "record ID") {
+        env.hooks.beforeSet = async (obj) => {
+          if (!Object.values(obj).some((v) => v?.downloadId === id)) return;
+          env.hooks.beforeSet = null;
+          throw failure;
+        };
+      } else {
+        const get = chrome.storage.local.get;
+        chrome.storage.local.get = async (keys) => {
+          if (Array.isArray(keys) && keys.includes("runningCrx") && Object.values(env.store).some((v) => v?.downloadDone)) {
+            chrome.storage.local.get = get;
+            throw failure;
+          }
+          return get(keys);
+        };
+      }
+    };
+    const started = [];
+    await runUpdateBatch([K, "next"], "android", {
+      async cardAct(repo, act) {
+        if (repo === K) await assert.rejects(act(), (e) => e === failure || e.cause === failure);
+        else await act();
+      },
+      installUpdate(repo, progress) {
+        started.push(repo);
+        return manager.installUpdate(repo, progress);
+      },
+      handOffState: manager.handOffState,
+    });
+    assert.deepEqual(started, [K]);
+    env.files.get(1).state = "complete";
+    await browserInstalls(env, key.id, "1.0");
+    assert.equal((await trackedView())[0].record.installed.digest, sha256(crx));
+  });
+}
+
+// Early confirmation: an install event that comes before the download ID is recorded, with a download
+// that then completes, gives a confirmed hand-off whose copy is deleted.
+test("an install event before the download ID is recorded confirms the hand-off and its copy is deleted", async () => {
+  const key = await crxKey();
+  const env = fakeChrome();
+  env.onDownloadStarted = () => browserInstalls(env, key.id, "1.0");
+  const result = await installFile(await packCrx3(zip, key.pkcs8), "file.crx");
+  assert.equal(result.confirmed, true);
+  assert.deepEqual(env.removed, [1]);
+  assert.deepEqual(env.erased, [1]);
 });
 
 // F6: concurrent installs each keep their own download record.

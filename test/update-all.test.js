@@ -7,6 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { runUpdateBatch } from "../src/ui-logic.js";
 import * as manager from "../src/lib/manager.js";
 import { newRecord } from "../src/lib/store.js";
 import { fakeChrome, fakeGithub } from "./helpers/fake-chrome.js";
@@ -66,7 +67,10 @@ test("two concurrent updates of the same record hand it off once", T, async () =
   const [a, b] = await Promise.all([installUpdate(K), installUpdate(K)]);
   assert.equal(env.handedOff.length, 1, "one hand-off");
   assert.deepEqual([a && a.version, b], ["1.0", null], "the second finds nothing to update");
-  assert.equal((await trackedView())[0].state, "not-applied");
+  const [view] = await trackedView();
+  assert.equal(view.state, "not-applied");
+  assert.equal(a.token, entries(env)[0].token);
+  assert.equal(await manager.handOffState(a.token), "pending");
 });
 
 // Requirement: a queued update skips a record whose latest build is already in
@@ -90,6 +94,24 @@ test("an update of a record that offers none installs nothing", T, async () => {
   assert.equal(await installUpdate(K), null);
   assert.equal(await installUpdate("no/such"), null);
   assert.equal(env.handedOff.length, 0);
+});
+
+test("an interrupted download cannot prompt and does not pause Android Update all", T, async () => {
+  const env = profile();
+  env.newDownloadState = "interrupted";
+  const started = [];
+  await runUpdateBatch([K, "next"], "android", {
+    async cardAct(key, act) {
+      if (key === K) await assert.rejects(act(), { code: "DOWNLOAD_INTERRUPTED" });
+      else await act();
+    },
+    installUpdate(key, progress) {
+      started.push(key);
+      return installUpdate(key, progress);
+    },
+    handOffState: manager.handOffState,
+  });
+  assert.deepEqual(started, [K, "next"]);
 });
 
 // ---- F3: a hand-off whose page went away after the browser started its download ----

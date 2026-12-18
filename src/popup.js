@@ -114,7 +114,7 @@ function attentionRow(v) {
       : v.state === "no-asset" || v.state === "ambiguous"
         ? "Choose the release file in Extainium."
         : v.state === "unknown"
-          ? "This extension has not been checked successfully yet. Review in Extainium."
+          ? "Extainium can’t tell whether an update is available. Review in Extainium."
           : v.record && v.record.error && v.state !== "not-offered"
             ? `${friendly(v.record.error).text} Review in Extainium.`
             : `${v.source === "cws" ? "The Chrome Web Store" : v.sourceLabel || "Its update server"} offers no build to this browser. Review in Extainium.`;

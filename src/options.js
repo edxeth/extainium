@@ -10,8 +10,8 @@ import { isReleaseSource } from "./lib/forges.js";
 import { friendly } from "./friendly.js";
 import {
   addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, isFileInstallEvent, listFilter, lookupGate, notAppliedText,
-  offersInstall, pauseUpdateBatch, plural, popupUpdateOrigins, noPromptText, restartTip, updateTabToken, notesOf, noteSegments, nextHoldEnd, previewAfterLookup,
-  previewTitle,
+  offersInstall, runUpdateBatch, plural, popupUpdateOrigins, noPromptText, restartTip, updateTabToken, notesOf, noteSegments, nextHoldEnd, previewAfterLookup,
+  previewTitle, sourceLatest,
 } from "./ui-logic.js";
 import { setTheme, startTheme } from "./theme.js";
 import { pageListing } from "./lib/pages.js";
@@ -487,6 +487,12 @@ const pauseSwitch = (key, record) => h("label", { className: "switch" },
 const errorLine = (className, { text, detail }) =>
   h("p", { className: `error ${className}` }, text, detail && detail !== text ? h("span", { className: "detail" }, detail) : null);
 
+// The Latest tile's value for a store or update-URL source (sourceLatest's result);
+// unknown: the note while nothing is known yet.
+const sourceLatestDd = (shown, unknown) => shown && !shown.note
+  ? h("dd", {}, shown.version, shown.size ? h("span", { className: "sub" }, formatSize(shown.size)) : null)
+  : h("dd", {}, "—", h("span", { className: "sub" }, shown ? shown.note : unknown));
+
 const checkedAt = (record) => (record.checkedAt ? new Date(record.checkedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "never");
 
 function card(v) {
@@ -518,12 +524,7 @@ function card(v) {
     ? h("dd", {}, ext.version, ext.enabled ? null : h("span", { className: "sub" }, "disabled"))
     : h("dd", {}, record.extensionId ? "Not installed" : "Not linked yet");
   const latestDd = !releases
-    ? latest
-      ? h("dd", {}, latest.version, latest.size ? h("span", { className: "sub" }, formatSize(latest.size)) : null)
-      : h("dd", {}, "—", h("span", { className: "sub" },
-          state === "not-offered"
-            ? record.unavailable && record.unavailable.malware ? "Not offered: the store flags it as malware" : "Not offered to this browser"
-            : record.checkedAt ? "No version found" : "Not checked yet"))
+    ? sourceLatestDd(sourceLatest(latest, record.unavailable), record.checkedAt ? "No version found" : "Not checked yet")
     : latest
     ? h("dd", {}, latest.tag,
         h("span", { className: "sub" },
@@ -1140,10 +1141,7 @@ function previewVersions(d) {
         : h("dd", {}, "—", h("span", { className: "sub" }, d.needsOrigins.length ? "Not checked yet" : "No release with files found"))));
   }
   const latest = d.needsOrigins.length ? h("dd", {}, "—", h("span", { className: "sub" }, "Not checked yet"))
-    : d.latest ? h("dd", {}, d.latest.version, d.latest.size ? h("span", { className: "sub" }, formatSize(d.latest.size)) : null)
-    : h("dd", {}, "—", h("span", { className: "sub" }, d.unavailable
-        ? d.unavailable.malware ? "Not offered: the store flags it as malware" : "Not offered to this browser"
-        : "No version found"));
+    : sourceLatestDd(sourceLatest(d.latest, d.unavailable), "No version found");
   return h("dl", { className: "versions" },
     h("div", { className: "installed" }, h("dt", {}, "Installed"), h("dd", {}, d.installed ? d.installed.version : "Not installed")),
     h("div", { className: "latest" }, h("dt", {}, "Latest"), latest));
@@ -1632,15 +1630,21 @@ chrome.management.onInstalled.addListener((info) => {
 });
 chrome.management.onUninstalled.addListener(() => render());
 
-Promise.resolve(environment()).then((e) => {
+// An Add handoff and an update request never run together, so a crafted URL
+// cannot pair an Add link with an update.
+const addingFromPage = new URLSearchParams(location.search).has("add");
+if (addingFromPage) openAddFromPage();
+environment().then((e) => {
   env = e;
   document.body.dataset.platform = e.platform;
   render();
+  // Never start Update all with the provisional Android platform.
+  if (!addingFromPage) runUpdateAll();
+}, (error) => {
+  // Without a platform we cannot safely sequence browser prompts.
+  const { text, detail } = friendly(error);
+  showMessage(text, true, detail);
 });
-// An Add handoff and an update request never run together, so a crafted URL
-// cannot pair an Add link with an update.
-if (new URLSearchParams(location.search).has("add")) openAddFromPage();
-else runUpdateAll();
 
 // The popup's Add this page and the page button open this page at
 // ?add=<canonical link> (page-button.js pageOptionsUrl): the link goes into the
@@ -1737,17 +1741,28 @@ async function runUpdateAll() {
   $("panelList").prepend(box);
   const close = h("button", { "data-ctl": "update-all-close", onclick: () => box.remove() }, "Close");
   const show = (text, ...buttons) => box.replaceChildren(h("p", {}, text), buttons.length ? h("div", { className: "card-actions" }, buttons) : "");
+  try {
+    await updateRequestedKeys(token, show, close);
+  } catch (error) {
+    // Permission and installer-state reads can fail. Replace the progress
+    // notice with the failure instead of starting another installation.
+    const { text, detail } = friendly(error);
+    box.replaceChildren(errorLine("", { text: "Update all stopped. " + text, detail }), close);
+  }
+}
+
+async function updateRequestedKeys(token, show, close) {
   const keys = await takeUpdateRequest(token);
   if (!keys) return show("This update request was already used or has expired. Use Update all in the toolbar popup again.", close);
   const missing = popupUpdateOrigins((await trackedView()).filter((v) => keys.includes(v.key)));
   if (missing.length) {
     // chrome.permissions.request needs a gesture: the popup's click is gone with the popup.
-    const go = await new Promise((resolve) => {
+    const go = await new Promise((resolve, reject) => {
       const allow = h("button", {
         className: "primary", "data-ctl": "allow-update-all",
         onclick: (e) => {
           setBusy(e.currentTarget, true);
-          askOrigins((req) => chrome.permissions.request(req), missing, { required: false }).catch(console.error).then(() => resolve(true));
+          askOrigins((req) => chrome.permissions.request(req), missing, { required: false }).then(() => resolve(true), reject);
         },
       }, "Allow and update");
       const cancel = h("button", { "data-ctl": "cancel-update-all", onclick: () => resolve(false) }, "Cancel");
@@ -1756,21 +1771,9 @@ async function runUpdateAll() {
     if (!go) return show("Update all cancelled. Nothing was installed.", close);
   }
   show(`Updating ${plural(keys.length, "extension", "extensions")} one at a time. Each card shows its progress.`);
-  let skipped = 0;
-  let held = 0;
-  let promptStopped = false;
-  for (const key of keys) {
-    await cardAct(key, (progress) => installUpdate(key, progress).then((done) => {
-      if (!done) skipped++;
-      else if (done.accessReview) held++;
-      return null;
-    }), "Update");
-    const entry = (await trackedView().catch(() => [])).find((v) => v.key === key);
-    if (pauseUpdateBatch(env.platform, entry)) {
-      promptStopped = true;
-      break;
-    }
-  }
-  show(`Updates finished${promptStopped ? "; paused at the browser's Add extension prompt, update the rest after answering it"
-    : ""}${skipped ? `; ${plural(skipped, "extension had", "extensions had")} nothing to update any more` : ""}${held ? `; ${plural(held, "update wants", "updates want")} new access and waits on its card` : ""}. A card that failed says why.`, close);
+  const { skipped, held, promptStopped } = await runUpdateBatch(keys, env.platform, { cardAct, installUpdate, handOffState });
+  const status = promptStopped
+    ? "Updates paused. Wait for the browser to finish this installation or answer its prompt before updating the rest"
+    : "Updates finished";
+  show(`${status}${skipped ? `; ${plural(skipped, "extension had", "extensions had")} nothing to update any more` : ""}${held ? `; ${plural(held, "update wants", "updates want")} new access and waits on its card` : ""}. A card that failed says why.`, close);
 }

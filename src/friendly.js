@@ -179,7 +179,7 @@ const RULES = [
   [/^confirm identity change of \S+: no identity change is pending/, () =>
     "There is no extension ID change waiting to be confirmed."],
   [/^migrate storage: unknown schema/, () =>
-    "Extainium's saved data uses a format this version does not know. Update Extainium, or restore a backup under Files & settings."],
+    "Extainium's saved data uses a format this version does not know. Update Extainium to a version that supports this data format."],
   [/^fetch \S+ releases: next page link leaves /, () =>
     "GitHub sent a repository link Extainium cannot follow. Try again later."],
   [/signing key was replaced meanwhile; try again/, () => "The signing key changed while this ran. Try again."],

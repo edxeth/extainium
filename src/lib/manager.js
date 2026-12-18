@@ -53,15 +53,25 @@ function ready() {
 // The UI's wait notice for the next operation started (whenQueued).
 let waitNotice = null;
 
-// An exported operation: fn(...args) runs under the operation lock.
-function operation(fn) {
+// Hold a shared reservation while an Add waits for the operation lock and
+// until it records its hosts. Cleanup takes this lock exclusively to revoke.
+const ORIGIN_USE = "extainium-origin-use";
+
+function operation(fn, reserveOrigins = false) {
   return (...args) => {
     const onWait = waitNotice;
     waitNotice = null;
-    return withOpLock(async () => {
+    const run = () => withOpLock(async () => {
       await ready();
       return fn(...args);
     }, onWait);
+    if (!reserveOrigins) return run();
+    // Request both locks in the same turn: awaiting the reservation first
+    // would let a later operation enter the queue ahead of this one.
+    const { promise: held, resolve: release } = Promise.withResolvers();
+    const reservation = navigator.locks.request(ORIGIN_USE, { mode: "shared" }, () => held);
+    const result = run().finally(release);
+    return Promise.all([result, reservation]).then(([value]) => value);
   };
 }
 
@@ -76,6 +86,8 @@ export function whenQueued(onWait, call) {
     waitNotice = null;
   }
 }
+
+const originOperation = (fn) => operation(fn, true);
 
 async function installedExtensions() {
   const all = await chrome.management.getAll();
@@ -883,7 +895,7 @@ function sourceRecordOf(parsed, ext, hint = null) {
 // refused before anything is written): the template is derived from it and set in the
 // same operation, right after the first check; when that fails, the repo is
 // not tracked.
-export const addRepo = operation(async (input, assetChoice = null) => {
+export const addRepo = originOperation(async (input, assetChoice = null) => {
   const parsed = parseSourceInput(input);
   if (parsed.source === "cws" || parsed.source === "updateUrl") {
     if (assetChoice !== null) throw new Error(`add repo: ${input} is not a GitHub repo, so it has no release asset to choose`);
@@ -1125,7 +1137,7 @@ export const previewList = operation(async (text) => {
 // anything is written. Returns the record key.
 // wanted(): asked once the operation holds the lock; false (the import was
 // closed while this add waited) adds nothing and returns null.
-export const addListEntry = operation(async (input, wanted = () => true) => {
+export const addListEntry = originOperation(async (input, wanted = () => true) => {
   if (!wanted()) return null;
   let entry;
   try {
@@ -1544,10 +1556,16 @@ async function handOff(crx, { repoKey: key, extensionId, manifest, installed, cl
     const e = await getInstall(token);
     if (e) await putInstall({ ...e, blobUrl });
   });
-  const onStarted = (downloadId) => withStateLock(async () => {
-    const e = await getInstall(token);
-    if (e) await putInstall({ ...e, downloadId, startedAt: Date.now() });
-  });
+  // The started download's ID, kept here too: should recording it fail, the
+  // failed hand-off below still deletes the copy it started.
+  let startedId = null;
+  const onStarted = (downloadId) => {
+    startedId = downloadId;
+    return withStateLock(async () => {
+      const e = await getInstall(token);
+      if (e) await putInstall({ ...e, downloadId, startedAt: Date.now() });
+    });
+  };
   const onTarget = (seenAt) => withStateLock(async () => {
     const e = await getInstall(token);
     if (e) await putInstall(namedAt(e, seenAt));
@@ -1559,29 +1577,41 @@ async function handOff(crx, { repoKey: key, extensionId, manifest, installed, cl
   try {
     await installCrx(crx, `${manifest.name}-${manifest.version}`, { onUrl, onStarted, onTarget });
   } catch (e) {
-    failure = e;
+    failure = e; // not handled here: the entry is cleaned up below, then it is rethrown
   }
+  try {
+    return await finishHandOff({ token, key, fromVersion, failure, startedId });
+  } catch (error) {
+    // The download can still prompt after a bookkeeping failure. Let Update
+    // all check this attempt even when no successful result reached the card.
+    if (startedId === null || error.code === "DOWNLOAD_INTERRUPTED") throw error;
+    throw Object.assign(new Error(error.message, { cause: error }), { handOffToken: token });
+  }
+}
+
+async function finishHandOff({ token, key, fromVersion, failure, startedId }) {
   const needsFlag = !failure && (await installNeedsFlag());
   const end = await withStateLock(async () => {
     let e = await getInstall(token);
     if (!e) return null;
-    if (failure && !e.confirmedAt) {
-      e = { ...e, version: null, signedWith: null }; // a failed download installs nothing
-      if (e.downloadId === null) await removeInstall(token);
-      else await storeInstall(await deleteCopy(e));
+    if (failure) {
+      // A recording failure does not stop a started download. Keep its
+      // identity and key until the browser reports an interruption or install.
+      if (e.downloadId === null && startedId !== null) e = { ...e, downloadId: startedId, startedAt: Date.now() };
+      if (e.downloadId === null) {
+        await removeInstall(token);
+      } else {
+        const [item] = await chrome.downloads.search({ id: e.downloadId });
+        if (!e.downloadDone && item?.state !== "in_progress") {
+          ({ entry: e } = await downloadEnded(e, item, item?.state, Date.now(), flagReader()));
+        }
+        if (e.confirmedAt || !e.version) e = await deleteCopy(e);
+        await storeInstall(e);
+      }
       await deleteReleasedKeys();
       return null;
     }
     const now = Date.now();
-    if (failure) {
-      // The browser already confirmed this install before the download call
-      // failed (e.g. an early management.onInstalled): keep the confirmation.
-      e = await deleteCopy({ ...e, downloadDone: true, promptAt: e.promptAt ?? now }, { quiet: true });
-      await storeInstall(e);
-      await deleteReleasedKeys(now);
-      if (key) await endAccessReviewLocked(key);
-      return e;
-    }
     // Its prompt is up now; earlier pending entries stay (any of them may still apply).
     if (e.promptAt == null) {
       const promptSeq = (await listInstalls()).reduce((max, x) => Math.max(max, x.promptSeq ?? 0), 0) + 1;
@@ -1601,7 +1631,7 @@ async function handOff(crx, { repoKey: key, extensionId, manifest, installed, cl
   if (end && end.confirmedAt && !end.fileGone) retryDeletes([token]).catch((e) => console.error("[Extainium] delete CRX copy:", e));
   await armSweep();
   await refreshBadge();
-  if (failure && !(end && end.confirmedAt)) throw failure;
+  if (failure) throw failure;
   return { token, promptAt: end ? end.promptAt : null, confirmed: !!(end && (end.confirmedAt || (await runsCrxNow(end)))), fromVersion };
 }
 
@@ -2235,10 +2265,12 @@ export const dismissAccessReview = operation((key) => withStateLock(async () => 
 // version, name, accessReview } and nothing was installed, unless
 // options.acceptAccess (the accessReview the user agreed to, "Install
 // anyway") includes all of what it asks for.
-export const installRelease = operation((key, tag, onProgress, options) => installReleaseNow(key, tag, onProgress, options));
+export const installRelease = operation(async (key, tag, onProgress, options) => {
+  const { token, ...result } = await installReleaseNow(key, tag, onProgress, options);
+  return result;
+});
 
-// A source record whose re-check finds a newer version that is held back
-// installs nothing and returns null. installRelease inside an operation.
+// Inside an operation, keep the token so Update all can check its own prompt.
 async function installReleaseNow(key, tag, onProgress = () => {}, { acceptAccess = null } = {}) {
   const record = await getRepo(key);
   if (!isReleaseSource(record.source)) {
@@ -2283,12 +2315,12 @@ async function installReleaseNow(key, tag, onProgress = () => {}, { acceptAccess
   const accessReview = await reviewAccessNow(key, { extensionId, manifest, tag: release.tag, explicit: !!tag }, acceptAccess);
   if (accessReview) return { extensionId, version: manifest.version, name: manifest.name, accessReview };
   onProgress("Handing the CRX to the browser…");
-  await handOff(crx, {
+  const { token } = await handOff(crx, {
     repoKey: key, extensionId, manifest,
     installed: { tag: release.tag, digest: asset.digest, version: manifest.version },
     claim: { key, keyPkcs8, change: { tag: release.tag, asset: asset.name } },
   });
-  return { extensionId, version: manifest.version, name: manifest.name };
+  return { extensionId, version: manifest.version, name: manifest.name, token };
 }
 
 // True when trackedView entry v's latest build is in a pending hand-off (in
@@ -2302,7 +2334,8 @@ const handingOffLatest = (v) => !!v.pendingInstall && (isReleaseSource(v.source)
 // offers that update, decided inside the operation (so under the lock that
 // orders it after any other install): its state is "update", it can install,
 // and its latest build is in no pending hand-off. Returns installRelease's
-// result, or null when there is nothing to update (any more): the popup's
+// result with the hand-off token if handed off, or null when there is nothing
+// to update (any more): the popup's
 // row Update and its Update all queue (options.js), which may run in several
 // pages at once, so each update is handed to the browser once.
 export const installUpdate = operation(async (key, onProgress) => {
@@ -2394,11 +2427,11 @@ async function installSourceNow(key, onProgress, acceptAccess = null) {
   const accessReview = await reviewAccessNow(key, { extensionId, manifest, tag: null }, acceptAccess);
   if (accessReview) return { extensionId, version: manifest.version, name, accessReview };
   onProgress("Handing the CRX to the browser…");
-  await handOff(crx, {
+  const { token } = await handOff(crx, {
     repoKey: key, extensionId, manifest: { ...manifest, name },
     installed: { tag: null, digest: `sha256:${digest}`, version: manifest.version },
   });
-  return { extensionId, version: manifest.version, name };
+  return { extensionId, version: manifest.version, name, token };
 }
 
 // Starts tracking an installed extension through its own update server:
@@ -2406,7 +2439,7 @@ async function installSourceNow(key, onProgress, acceptAccess = null) {
 // another https update URL (Extainium itself included). Assumes the UI was
 // granted installedOverview's needsOrigins (else the first check fails and
 // nothing is added). Returns the record's key.
-export const trackInstalled = operation(async (id) => {
+export const trackInstalled = originOperation(async (id) => {
   const ext = (await installedExtensions()).get(id);
   if (!ext) throw new Error(`track ${id}: no installed extension has this ID`);
   const kind = installedKind(ext, null);
@@ -2425,7 +2458,7 @@ export const trackInstalled = operation(async (id) => {
 // installed extension without an update URL ("unmanaged"), linked to its ID.
 // Identity rules as for any GitHub record: an asset that installs as another
 // ID leads to an identity change once an asset is chosen. Returns the key.
-export const linkInstalledToGithub = operation(async (id, text) => {
+export const linkInstalledToGithub = originOperation(async (id, text) => {
   const parsed = parseSourceInput(text);
   if (parsed.source !== "github") throw new Error(`link ${id}: not a GitHub repository: "${String(text).trim()}"`);
   const { owner, repo } = parsed;
@@ -2470,7 +2503,7 @@ const SELF_OPT_OUT = "selfOptOut";
 // that fails throws (its record is removed unless it waits for host access)
 // and is tried again at the next start. On Titanium the browser's own updater
 // updates it. Returns the new record's key, or null.
-export const trackSelf = operation(async () => {
+export const trackSelf = originOperation(async () => {
   if ((await chrome.storage.local.get(SELF_OPT_OUT))[SELF_OPT_OUT]) return null;
   if (!(await installNeedsFlag())) return null;
   const id = chrome.runtime.id;
@@ -2549,7 +2582,7 @@ export const forgetFileKey = operation((extensionId) => withStateLock(async () =
 // return to where they were in the same locked step, so the key is never in
 // two places nor lost: the repo key goes only while it is still the one
 // created here, and the file key comes back only while no repo owns the key.
-export const trackInstalledFile = operation(async (input, fileResult) => {
+export const trackInstalledFile = originOperation(async (input, fileResult) => {
   const { owner, repo } = parseRepo(input);
   const key = repoKey({ owner, repo });
   const exts = await installedExtensions();
@@ -2611,7 +2644,14 @@ export const trackInstalledFile = operation(async (input, fileResult) => {
 // own record opts out of trackSelf for good: the opt-out is written first, in
 // the same locked step, so a removal that stops halfway keeps the record or
 // the opt-out, never neither.
-export const removeRepo = operation(async (key, uninstall) => {
+export async function removeRepo(key, uninstall) {
+  const offered = await removeRepoOp(key, uninstall);
+  await cleanUpOrigins(offered);
+}
+
+const removeRepoOp = operation(async (key, uninstall) => {
+  // Hosts granted from here on (an Add click while the browser's uninstall dialog is open) are not given back.
+  const offered = await grantedOrigins();
   const record = await getRepo(key);
   if (uninstall && record.extensionId && (await installedExtensions()).has(record.extensionId)) {
     await chrome.management.uninstall(record.extensionId, { showConfirmDialog: true });
@@ -2627,8 +2667,8 @@ export const removeRepo = operation(async (key, uninstall) => {
       await deleteReleasedKeys();
     }
   });
-  await releaseUnusedOriginsNow();
   await refreshBadge();
+  return offered;
 });
 
 // True when host permission pattern p (e.g. https://*/*, https://*.example.org/*)
@@ -2651,18 +2691,45 @@ function patternCovers(p, o) {
 // only the button gives them back (releasePageButtonOrigins).
 // The records are read and the permissions removed in one withStateLock, so a
 // record created meanwhile (its hosts granted before) is seen; not inside withStateLock.
-async function releaseUnusedOriginsNow() {
+// Only hosts in offered (granted when the cleanup was asked for) are candidates:
+// a host granted later is for an add that has not run yet (the UI asks in the
+// click, before the add's operation can take the lock), in whichever context.
+const releaseUnusedOriginsOp = operation(async (offered) => {
   const required = new Set(chrome.runtime.getManifest().host_permissions || []);
   const owned = new Set(PAGE_STORE_ORIGINS);
-  await withStateLock(async () => {
+  return withStateLock(async () => {
     const needed = (await listRepos()).flatMap(neededOrigins);
-    const { origins = [] } = await chrome.permissions.getAll();
-    const unused = origins.filter((p) => !required.has(p) && !owned.has(p) && !needed.some((o) => patternCovers(p, o)));
-    if (unused.length) await chrome.permissions.remove({ origins: unused });
+    const origins = await grantedOrigins();
+    const unused = [...origins].filter((p) => offered.has(p) && !required.has(p) && !owned.has(p) && !needed.some((o) => patternCovers(p, o)));
+    if (!unused.length) return true;
+    // Never wait for a reservation under the operation lock: its holder
+    // needs that lock to finish. Exclude new users until removal completes.
+    return navigator.locks.request(ORIGIN_USE, { ifAvailable: true }, async (lock) => {
+      if (!lock) return false;
+      await chrome.permissions.remove({ origins: unused });
+      return true;
+    });
   });
+});
+
+async function grantedOrigins() {
+  const { origins = [] } = await chrome.permissions.getAll();
+  return new Set(origins);
 }
 
-export const releaseUnusedOrigins = operation(releaseUnusedOriginsNow);
+async function cleanUpOrigins(offered) {
+  while (!(await releaseUnusedOriginsOp(offered))) {
+    // Wait outside both locks for the reserved operations, then re-read
+    // the records. Another Add may reserve hosts before the next attempt.
+    await navigator.locks.request(ORIGIN_USE, () => {});
+  }
+}
+
+// The granted hosts are read before the cleanup waits for the operation lock:
+// leave hosts granted while it waits for the Add operation that requested them.
+export async function releaseUnusedOrigins() {
+  return cleanUpOrigins(await grantedOrigins());
+}
 
 // Gives back the page button's store hosts (PAGE_STORE_ORIGINS) when it is
 // turned off, except one a record needs; no other host. Not inside withStateLock.
@@ -2791,7 +2858,7 @@ function restoredSeen(current, backup) {
 // key is a stored repo key. The key of a skipped record stays where it is; one
 // stored nowhere becomes the file key of its extension, so it stays usable.
 // Returns { count (records imported), errors, conflicts: [{ key, keptId, backupId }], warnings }.
-export const importBackup = operation(async (text) => {
+export const importBackup = originOperation(async (text) => {
   const { repos, keys, fileKeys, warnings, settings } = await parseBackup(text);
   const conflicts = [];
   let count = 0;
