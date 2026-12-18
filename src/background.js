@@ -1,7 +1,7 @@
 import { refreshListingTabs, refreshStoreTab, refreshStoreTabs } from "./store-discovery.js";
 import { listingIdentityChanged } from "./store-listing-state.js";
 import {
-  fromOwnPage, handlePageMessage, notifyPageButton, notifyPageButtons, queueButton, syncPageButton,
+  fromOwnPage, handlePageMessage, notifyPageButton, notifyPageButtons, pageButtonRemoved, queueButton, syncPageButton,
 } from "./page-button.js";
 import {
   HOLD_ALARM, SWEEP_ALARM, checkAll, confirmOwnInstall, handleExtensionInstalled, handleExtensionUninstalled, noteDownloadChanged, reconcileInstalls, refreshBadge,
@@ -87,7 +87,8 @@ const syncButton = () => queueButton(syncPageButton).catch((e) => console.error(
 chrome.runtime.onInstalled.addListener(syncButton);
 chrome.runtime.onStartup.addListener(syncButton);
 chrome.permissions.onAdded.addListener(syncButton);
-chrome.permissions.onRemoved.addListener(syncButton);
+// A loss of the button's own access is passed on, so it counts even when granted again before the queue runs.
+chrome.permissions.onRemoved.addListener((removed) => pageButtonRemoved(removed).catch((e) => console.error("[Extainium] register page button:", e)));
 // Access taken back (also in the browser's settings): buttons on open pages ask again and go away.
 chrome.permissions.onRemoved.addListener(step("refresh page buttons", notifyPageButtons));
 

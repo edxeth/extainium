@@ -5,6 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import fc from "fast-check";
 import { runInNewContext } from "node:vm";
 import { fakeChrome } from "./helpers/fake-chrome.js";
 import { newSourceRecord, putRepo } from "../src/lib/store.js";
@@ -15,8 +16,8 @@ import {
 import { addRepo, releaseUnusedOrigins, trackedView } from "../src/lib/manager.js";
 import { JUST_BLACK, REAL_APPS, fakeUpdateServers } from "./helpers/fake-update.js";
 import {
-  PAGE_BUTTON_PERMISSIONS, PAGE_SCRIPT_FILE, disablePageButton, handlePageMessage, notifyPageButton, pageButtonGranted, pageOptionsUrl,
-  syncPageButton,
+  PAGE_BUTTON_PERMISSIONS, PAGE_NATIVE_KEY, PAGE_SCRIPT_FILE, disablePageButton, getPageButtonNative, handlePageMessage, notifyPageButton, pageButtonGranted,
+  pageButtonRemoved, pageOptionsUrl, queueButton, syncPageButton,
 } from "../src/page-button.js";
 
 const ID = "bdiifdefkgmcblbcghdlonllpjhhjgof";
@@ -457,4 +458,300 @@ test("the injected script with the worker's handler shows the button exactly on 
   assert.ok(supportedSeen >= 9 && unsupportedSeen >= 6, `covers both kinds: ${supportedSeen} / ${unsupportedSeen}`);
   // the store suffix and query are gone; the slug stays
   assert.equal(new URL(env.createdTabs[0].url).searchParams.get("add"), CANONICAL);
+});
+
+// ---- Use Add to Chrome (opt-in): the worker's nativeAction flag ----
+const setNative = (env, on, sender = ownSender(env, "options.html")) => handlePageMessage({ type: "page-button-native-set", on }, sender);
+const supportedAt = (env, url) => handlePageMessage({ type: "page-button-supported" }, pageSender(env, url));
+const EDGE_LISTING = `https://microsoftedge.microsoft.com/addons/detail/ublock-origin/${ID}`;
+
+// Requirement: nativeAction:true only when opted in and on a validated Chrome Web Store listing; omitted otherwise.
+test("Use Add to Chrome: nativeAction is omitted by default and present only for an opted-in Chrome Web Store listing", async () => {
+  const env = profile();
+  turnOn(env);
+  assert.equal(await getPageButtonNative(), false, "off by default");
+  assert.ok(!("nativeAction" in await supportedAt(env, LISTING)), "not opted in");
+  assert.deepEqual(await setNative(env, true), { native: true });
+  assert.equal(await getPageButtonNative(), true);
+  assert.deepEqual(await supportedAt(env, LISTING), { supported: true, off: false, url: LISTING, nativeAction: true });
+  for (const url of [EDGE_LISTING, "https://github.com/o/r", "https://chromewebstore.google.com/category/extensions",
+    "https://chromewebstore.google.com/", `https://chromewebstore.google.com.evil.test/detail/${ID}`, `http://chromewebstore.google.com/detail/${ID}`]) {
+    assert.ok(!("nativeAction" in await supportedAt(env, url)), url);
+  }
+  // a frame whose document is of another origin than the tab's URL is not the listing
+  assert.ok(!("nativeAction" in await handlePageMessage({ type: "page-button-supported" }, pageSender(env, LISTING, {}, "https://evil.test/"))));
+  assert.deepEqual(await setNative(env, false), { native: false });
+  assert.ok(!("nativeAction" in await supportedAt(env, LISTING)));
+});
+
+// Requirement: the setting is only available while the page button is on, and only Extainium's own pages set it.
+test("Use Add to Chrome cannot be turned on while the page button is off or by a content script", async () => {
+  const env = profile();
+  assert.deepEqual(await setNative(env, true), { native: false });
+  assert.equal(await getPageButtonNative(), false);
+  turnOn(env);
+  assert.equal(setNative(env, true, pageSender(env, LISTING)), undefined);
+  assert.equal(handlePageMessage({ type: "page-button-native-set", on: "yes" }, ownSender(env, "options.html")), undefined);
+  assert.equal(await getPageButtonNative(), false);
+});
+
+// Requirement: a change tells open pages' scripts to ask again.
+test("changing Use Add to Chrome tells every open page's script to ask again", async () => {
+  const env = profile();
+  turnOn(env);
+  env.tabs.set(5, { id: 5, url: LISTING, contentScript: true });
+  await setNative(env, true);
+  assert.deepEqual(env.tabMessages.map((m) => [m.tabId, m.msg.type]), [[5, "page-button-refresh"]]);
+  await setNative(env, false);
+  assert.equal(env.tabMessages.length, 2);
+});
+
+// Requirement: the preference resets when the button is turned off or its access is taken back; turned on again it stays off.
+test("Use Add to Chrome resets when the page button is turned off or its access is revoked", async () => {
+  const env = profile();
+  turnOn(env);
+  await syncPageButton();
+  await setNative(env, true);
+  assert.equal(await getPageButtonNative(), true);
+  await handlePageMessage({ type: "page-button-set", on: false }, ownSender(env, "options.html"));
+  assert.equal(await getPageButtonNative(), false, "turned off");
+  turnOn(env);
+  assert.deepEqual(await handlePageMessage({ type: "page-button-set", on: true }, ownSender(env, "options.html")), { on: true });
+  assert.equal(await getPageButtonNative(), false, "turning the button on again does not opt in");
+  for (const revoke of [() => env.grantedApis.delete("scripting"), () => env.granted.delete(CWS_STORE_ORIGIN)]) {
+    turnOn(env);
+    await setNative(env, true);
+    assert.equal(await getPageButtonNative(), true);
+    revoke(); // in the browser's settings; permissions.onRemoved syncs
+    // even before that sync, the answer carries no nativeAction while the access is missing
+    assert.deepEqual(await supportedAt(env, LISTING), { supported: false, off: true, url: LISTING });
+    assert.equal(await syncPageButton(), false);
+    assert.equal(await getPageButtonNative(), false);
+  }
+});
+
+// Keeps the button queue busy until release() (the gate exists before the queue reaches it).
+const holdQueue = () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const held = queueButton(() => gate);
+  return { release: () => { release(); return held; } };
+};
+
+// Requirement (review 47 F4): a removal of the button's own access resets Use Add to Chrome even when the
+// access is granted again before the button queue gets to the event; removing another permission keeps it.
+// Open pages are told to ask again after the reset.
+test("Use Add to Chrome: a revoke and regrant while the queue is busy still resets it; other removals keep it", async () => {
+  const env = profile();
+  turnOn(env);
+  env.granted.add("https://gitlab.com/*");
+  env.tabs.set(5, { id: 5, url: LISTING, contentScript: true });
+  await syncPageButton();
+  const cases = [
+    [{ origins: [CWS_STORE_ORIGIN] }, () => env.granted.delete(CWS_STORE_ORIGIN), false],
+    [{ permissions: ["scripting"] }, () => env.grantedApis.delete("scripting"), false],
+    [{ origins: ["https://gitlab.com/*"] }, () => env.granted.delete("https://gitlab.com/*"), true],
+  ];
+  for (const [removed, revoke, kept] of cases) {
+    await setNative(env, true);
+    const busy = holdQueue();
+    revoke(); // in the browser's settings
+    const event = pageButtonRemoved({ permissions: [], origins: [], ...removed });
+    turnOn(env); // granted again before the queue runs
+    const told = env.tabMessages.length;
+    await busy.release();
+    assert.equal(await event, true, "the button stays on");
+    assert.equal(await getPageButtonNative(), kept, JSON.stringify(removed));
+    assert.equal(env.tabMessages.length > told, !kept, "open pages ask again after a reset");
+  }
+});
+
+// Requirement (review 47 F4/F7), as a property of any order of the setting's changes and the browser's
+// permission events, with the button queue free or busy until the end: the setting is on exactly when the
+// last opt-in found the access granted and no loss of that access was reported after it, and the worker's
+// answers (nativeAction, the native handoff) follow the setting. Model: a fold over the queued steps.
+test("property: Use Add to Chrome follows opt-ins and losses of the button's access in any order", async () => {
+  const OWN = [["scripting", "api"], [CWS_STORE_ORIGIN, "origin"], [PAGE_STORE_ORIGINS[1], "origin"]];
+  const action = fc.oneof(
+    fc.constant({ t: "optIn" }), fc.constant({ t: "optOut" }), fc.constant({ t: "regrant" }), fc.constant({ t: "unrelated" }),
+    fc.constantFrom(...OWN).map(([what, kind]) => ({ t: "revoke", what, kind })),
+  );
+  await fc.assert(fc.asyncProperty(fc.boolean(), fc.array(action, { maxLength: 10 }), async (busy, actions) => {
+    const env = profile();
+    turnOn(env);
+    env.granted.add("https://gitlab.com/*");
+    await syncPageButton();
+    const own = ownSender(env, "options.html");
+    const granted = () => env.grantedApis.has("scripting") && PAGE_STORE_ORIGINS.every((o) => env.granted.has(o));
+    const queued = []; // [step, access granted when the step runs (null: at the end)]
+    const pending = [];
+    const hold = busy ? holdQueue() : null;
+    const run = async (step, p) => {
+      queued.push([step, busy ? null : granted()]);
+      if (busy) pending.push(p);
+      else await p;
+    };
+    for (const a of actions) {
+      if (a.t === "optIn" || a.t === "optOut") await run(a.t, setNative(env, a.t === "optIn", own));
+      else if (a.t === "regrant") { turnOn(env); await run("sync", queueButton(syncPageButton)); } // permissions.onAdded
+      else if (a.t === "unrelated") {
+        const had = env.granted.delete("https://gitlab.com/*");
+        if (had) await run("sync", pageButtonRemoved({ permissions: [], origins: ["https://gitlab.com/*"] }));
+        env.granted.add("https://gitlab.com/*");
+      } else {
+        const set = a.kind === "api" ? env.grantedApis : env.granted;
+        if (set.delete(a.what)) {
+          await run("lost", pageButtonRemoved(a.kind === "api" ? { permissions: [a.what], origins: [] } : { permissions: [], origins: [a.what] }));
+        }
+      }
+    }
+    if (hold) await hold.release();
+    await Promise.all(pending);
+    let model = false;
+    for (const [step, at] of queued) {
+      const ok = at === null ? granted() : at;
+      if (step === "optIn") model = ok;
+      else if (step === "optOut" || step === "lost" || !ok) model = false;
+    }
+    assert.equal(await getPageButtonNative(), model, JSON.stringify({ busy, queued }));
+    const answer = await supportedAt(env, LISTING);
+    assert.equal(answer.nativeAction === true, model && granted());
+    const opened = await handlePageMessage({ type: "page-button-native-open" }, pageSender(env, LISTING));
+    assert.equal(!!opened.ok, model && granted());
+  }), {
+    numRuns: 300,
+    // the reported race (review 47 F4): opted in, then revoked and granted again while the queue is busy
+    examples: [[true, [{ t: "optIn" }, { t: "revoke", what: "scripting", kind: "api" }, { t: "regrant" }]]],
+  });
+});
+
+// A storage read whose value is taken now but answered only after release() (a held storage response).
+const holdNativeRead = () => {
+  const read = chrome.storage.local.get;
+  let release;
+  let reached;
+  const gate = new Promise((r) => { release = r; });
+  const atRead = new Promise((r) => { reached = r; });
+  let first = true;
+  chrome.storage.local.get = async (keys) => {
+    const value = await read(keys);
+    if (first && keys === PAGE_NATIVE_KEY) {
+      first = false;
+      reached();
+      await gate;
+    }
+    return value;
+  };
+  return { reached: atRead, release };
+};
+
+// Requirement (review 59 F1): once Off is acknowledged, no native handoff authorized by an earlier read completes;
+// a handoff already opening when Off arrives settles before Off is acknowledged.
+test("Use Add to Chrome: turning it off refuses a native handoff whose preference read is still held, and waits for one already opening", async () => {
+  const env = profile();
+  turnOn(env);
+  await setNative(env, true);
+  const held = holdNativeRead();
+  const open = handlePageMessage({ type: "page-button-native-open" }, pageSender(env, LISTING));
+  await held.reached; // the read took true
+  assert.deepEqual(await setNative(env, false), { native: false });
+  held.release();
+  assert.ok((await open).error, "refused after Off");
+  assert.equal(env.createdTabs.length, 0);
+
+  await setNative(env, true);
+  const create = chrome.tabs.create;
+  let created;
+  chrome.tabs.create = (props) => new Promise((r) => { created = () => r(create(props)); });
+  const opening = handlePageMessage({ type: "page-button-native-open" }, pageSender(env, LISTING));
+  while (!created) await new Promise((r) => setImmediate(r));
+  let off = false;
+  const turningOff = setNative(env, false).then((a) => { off = true; return a; });
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(off, false, "Off waits for the handoff that was already opening");
+  created();
+  assert.deepEqual(await opening, { ok: true });
+  assert.deepEqual(await turningOff, { native: false });
+});
+
+// Requirement (review 59 F1/F4): an opt-out or a loss of the button's access refuses native handoffs from the moment the
+// worker gets it, also while the button queue has not reached it (and the access was granted again meanwhile).
+test("Use Add to Chrome: a queued opt-out or access loss refuses nativeAction and native handoffs at once", async () => {
+  const env = profile();
+  turnOn(env);
+  env.granted.add("https://gitlab.com/*");
+  await syncPageButton();
+  const refusals = [
+    () => setNative(env, false),
+    () => handlePageMessage({ type: "page-button-set", on: false }, ownSender(env, "options.html")),
+    () => { env.granted.delete(CWS_STORE_ORIGIN); const e = pageButtonRemoved({ origins: [CWS_STORE_ORIGIN] }); turnOn(env); return e; },
+    () => { env.grantedApis.delete("scripting"); const e = pageButtonRemoved({ permissions: ["scripting"] }); turnOn(env); return e; },
+  ];
+  for (const refuse of refusals) {
+    turnOn(env);
+    await setNative(env, true);
+    const busy = holdQueue();
+    const queued = refuse();
+    assert.ok(!("nativeAction" in await supportedAt(env, LISTING)), String(refuse));
+    assert.ok((await handlePageMessage({ type: "page-button-native-open" }, pageSender(env, LISTING))).error, String(refuse));
+    await busy.release();
+    await queued;
+    assert.equal(await getPageButtonNative(), false, String(refuse));
+  }
+  assert.equal(env.createdTabs.length, 0);
+  // an unrelated removal neither waits for the queue nor refuses
+  turnOn(env);
+  await setNative(env, true);
+  const busy = holdQueue();
+  env.granted.delete("https://gitlab.com/*");
+  const event = pageButtonRemoved({ origins: ["https://gitlab.com/*"] });
+  assert.equal((await supportedAt(env, LISTING)).nativeAction, true);
+  assert.deepEqual(await handlePageMessage({ type: "page-button-native-open" }, pageSender(env, LISTING)), { ok: true });
+  await busy.release();
+  await event;
+  assert.equal(await getPageButtonNative(), true);
+});
+
+// Requirement (review 59 F4): an answer whose preference read is held across a loss of the access carries no nativeAction.
+test("Use Add to Chrome: a held page-button-supported read across an access loss answers without nativeAction", async () => {
+  const env = profile();
+  turnOn(env);
+  await setNative(env, true);
+  const held = holdNativeRead();
+  const answer = supportedAt(env, LISTING);
+  await held.reached;
+  env.granted.delete(CWS_STORE_ORIGIN);
+  const event = pageButtonRemoved({ origins: [CWS_STORE_ORIGIN] });
+  turnOn(env);
+  await event;
+  held.release();
+  assert.ok(!("nativeAction" in await answer));
+});
+
+// Requirement (review 59 F4): the button's access may come from a covering pattern (the optional https://*/*);
+// losing that pattern is a loss even when it is granted again before the queue runs; losing it while the store
+// hosts stay granted on their own is not.
+test("Use Add to Chrome: a covering host grant's revoke and regrant resets it; with the store hosts still granted it stays", async () => {
+  for (const exactToo of [false, true]) {
+    const env = profile();
+    env.grantedApis.add("scripting");
+    env.granted.add("https://*/*");
+    if (exactToo) for (const o of PAGE_STORE_ORIGINS) env.granted.add(o);
+    await syncPageButton();
+    await setNative(env, true);
+    assert.equal(await getPageButtonNative(), true);
+    // An open page may ask again immediately upon notification, before the event handler returns.
+    env.tabs.set(5, { id: 5, url: LISTING });
+    let refreshed;
+    chrome.tabs.sendMessage = async () => { refreshed = await supportedAt(env, LISTING); };
+    const busy = holdQueue();
+    env.granted.delete("https://*/*");
+    const event = pageButtonRemoved({ origins: ["https://*/*"] });
+    env.granted.add("https://*/*");
+    await busy.release();
+    assert.equal(await event, true);
+    assert.equal(await getPageButtonNative(), exactToo, `exact store hosts granted too: ${exactToo}`);
+    assert.equal(refreshed.nativeAction === true, exactToo, "open tab gets the surviving preference");
+    assert.equal((await supportedAt(env, LISTING)).nativeAction === true, exactToo);
+  }
 });

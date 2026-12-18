@@ -14,6 +14,13 @@ All notable changes to Extainium are listed here. Versions match the
   offers **Track this extension**. Other supported pages keep **+**.
   The page button keeps its generic label so the site doesn't learn your
   tracking status. Tracking still requires confirmation in the preview.
+- Added **Use Add to Chrome**, an optional setting under the page button
+  (off by default, Chrome Web Store only): when Extainium recognizes a
+  listing's enabled **Add to Chrome** button, tapping it opens Extainium's
+  preview or card instead of the browser's install dialog. Nothing is
+  installed without confirmation. Otherwise the separate **Add to
+  Extainium** button shows. No new permissions; browser restrictions on
+  store pages still apply.
 
 ## [0.2.0] - 2026-12-17
 

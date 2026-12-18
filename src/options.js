@@ -15,7 +15,7 @@ import {
 } from "./ui-logic.js";
 import { setTheme, startTheme } from "./theme.js";
 import { pageListing } from "./lib/pages.js";
-import { PAGE_BUTTON_PERMISSIONS, pageButtonGranted } from "./page-button.js";
+import { PAGE_BUTTON_PERMISSIONS, PAGE_NATIVE_KEY, getPageButtonNative, pageButtonGranted } from "./page-button.js";
 import { addListEntry, previewList, saveList } from "./lib/manager.js";
 import { checkListFileSize, entryLabel, entrySourceLabel } from "./lib/sharelist.js";
 import { listImportCounts, listImportOrigins, listImportSession } from "./ui-logic.js";
@@ -1661,8 +1661,14 @@ function openAddFromPage() {
 // ---- page button (Files & settings) ----
 // The switch asks for "scripting" and the store hosts in its click; the worker
 // registers or removes the content script (page-button.js), one at a time.
+// Use Add to Chrome, the second switch, is available only while the button is
+// on; the worker stores it and clears it when the button goes off.
+let nativeBusy = false;
 async function showPageButton() {
-  $("pageButton").checked = await pageButtonGranted();
+  const [on, native] = await Promise.all([pageButtonGranted(), getPageButtonNative()]);
+  $("pageButton").checked = on;
+  $("pageButtonNative").checked = on && native;
+  $("pageButtonNative").disabled = !on || nativeBusy;
 }
 $("pageButton").addEventListener("change", (e) => {
   const box = e.currentTarget;
@@ -1681,6 +1687,28 @@ $("pageButton").addEventListener("change", (e) => {
       await showPageButton();
     }
   }, "pageButtonStatus");
+});
+$("pageButtonNative").addEventListener("change", (e) => {
+  const on = e.currentTarget.checked;
+  nativeBusy = true;
+  e.currentTarget.disabled = true;
+  act(null, async () => {
+    try {
+      const res = await chrome.runtime.sendMessage({ type: "page-button-native-set", on });
+      if (res.error) throw new Error(`use add to chrome: ${res.error}`);
+      if (on && !res.native) return "Not turned on: turn on the page button first.";
+      return res.native
+        ? "On. Reload Chrome Web Store listings: Add to Chrome opens Extainium’s preview. Nothing installs automatically."
+        : "Off. Add to Chrome on the store works as before.";
+    } finally {
+      nativeBusy = false;
+      await showPageButton();
+    }
+  }, "pageButtonStatus");
+});
+// Another tab, or the worker clearing it when access was taken back.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && PAGE_NATIVE_KEY in changes) showPageButton().catch((e) => say("pageButtonStatus", e.message, true));
 });
 // The access can also be taken back in the browser's settings.
 chrome.permissions.onAdded.addListener(() => showPageButton());

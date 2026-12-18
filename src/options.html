@@ -164,7 +164,9 @@
       <section class="group" aria-labelledby="pageButtonHeading">
         <h2 id="pageButtonHeading">Page button</h2>
         <label class="switch"><input type="checkbox" id="pageButton" aria-describedby="pageButtonHint"><span>Show “Add to Extainium” on store and repository pages</span></label>
-        <p id="pageButtonHint" class="hint">Adds a floating button on supported store and repository pages. It opens a preview without changing the store’s install button. If your browser blocks it on the Chrome Web Store, use Extainium’s toolbar icon instead. Turning this on requests access to both store sites. Turning it off gives that access back. Reload open pages to see the button.</p>
+        <p id="pageButtonHint" class="hint">Adds a floating button on supported store and repository pages. This requests access to both store sites. Turning it off gives that access back. Reload open pages to see the button. If your browser blocks it, use the toolbar instead.</p>
+        <label class="switch"><input type="checkbox" id="pageButtonNative" aria-describedby="pageButtonNativeHint" disabled><span>Use Add to Chrome on Chrome Web Store listings</span></label>
+        <p id="pageButtonNativeHint" class="hint">Open Extainium’s preview or an existing card instead of Chrome’s install dialog. Nothing installs automatically. If Extainium can’t recognize the Add to Chrome button, it shows the floating button instead. No extra access is needed. Turning off the page button resets this choice.</p>
         <p id="pageButtonStatus" class="inline-status"></p>
       </section>
 

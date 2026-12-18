@@ -1,4 +1,5 @@
 // Extension state in chrome.storage.local:
+//   "pageButtonAddToChrome"  true for the optional store action, absent when off (page-button.js)
 //   "repo:owner/name"  tracked repo record (see newRecord)
 //   "repo:cws:<id>", "repo:url:<id>"  tracked extension of the Chrome Web
 //                      Store or of a self-hosted update URL (newSourceRecord)

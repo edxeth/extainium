@@ -203,8 +203,22 @@ stays dismissed across updates.
   turning it off gives both back. On Chrome Web Store listings the button
   appears only if the browser lets extensions run scripts there. If it
   doesn't appear, open Extainium from the toolbar and choose **Add this
-  extension to Extainium**. The store's **Add to Chrome** button still
-  uses the browser's own install flow.
+  extension to Extainium**. Three modes:
+  - **Off** (default): only the toolbar icon and popup.
+  - **On**: the separate **Add to Extainium** button; the store's **Add to
+    Chrome** keeps the browser's own install flow.
+  - **On** with **Use Add to Chrome** (off by default, Chrome Web Store
+    only): when Extainium recognizes the listing's enabled **Add to Chrome**
+    button, tapping it opens Extainium's preview (or the tracked card)
+    instead of the browser's install dialog. Nothing is installed or tracked
+    until you confirm in the preview. Extainium recognizes the English,
+    German and Japanese Add labels in the current listing layout. If the
+    label or layout is unfamiliar, or the button is disabled, the separate
+    **Add to Extainium** button shows instead and
+    **Add to Chrome** works as usual. Other store buttons (such as **Remove
+    from Chrome**) are left alone. This uses no extra permission, and the
+    browser's restrictions on store pages still apply: where scripts can't
+    run there, **Add to Chrome** stays the browser's.
 - **Install from file:** install a local `.crx` or `.zip` and optionally track it
   with a repo afterwards.
 - **Backup:** **Files & settings** > **Export** saves the list and signing keys;
@@ -340,7 +354,11 @@ preview costs). The page handoff reads the address of the tab you are on
 (GitHub, the store sites when the page button is on, and gitlab.com and
 codeberg.org when you track a project there) only to show the
 **+** or **✓** badge and fill in the Add field; the site is never told
-whether you track or have installed its extension. It sends no data anywhere else. The optional token is kept in
+whether you track or have installed its extension. With **Use Add to
+Chrome** on, the page button's script also looks for the store's own
+**Add to Chrome** button on Chrome Web Store listings; it sends nothing to
+the store, but the store can notice that its button did not start an
+install. Extainium sends no data anywhere else. The optional token is kept in
 `chrome.storage.local` and sent only to `api.github.com`. The backup file
 contains the signing keys of your `.zip`-based extensions: keep it private.
 Without those keys a reinstall gets a new extension ID and loses its data.
