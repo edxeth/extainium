@@ -229,7 +229,8 @@ Extainium updates outside the Chrome Web Store.
     browser's restrictions on store pages still apply: where scripts can't
     run there, **Add to Chrome** stays the browser's.
 - **Install from file:** choose a local `.crx` or `.zip`. For a `.zip`,
-  choose a new key, a tracked repo's key, or a key under **Kept keys**.
+  choose a new key, a tracked repo's key, or the key of an extension installed
+  from a file (listed under **Kept keys**).
   Reuse the same key to keep the extension ID. A `.crx` ignores this choice.
   Select **Install file**. You can then track the extension with a GitHub repo.
 - **Backup:** **Files & settings** > **Export** saves the list and signing keys;
