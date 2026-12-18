@@ -3,6 +3,15 @@
 All notable changes to Extainium are listed here. Versions match the
 `version` in `src/manifest.json` and the GitHub releases.
 
+## [Unreleased]
+
+### Changed
+
+- The extension description now names Chromium-based browsers instead of
+  Titanium alone. The [README](README.md) explains why the browser must
+  allow installs from downloaded `.crx` files. Browser support
+  has not changed.
+
 ## [0.4.0] - 2026-12-18
 
 ### New Features
