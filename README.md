@@ -1,17 +1,26 @@
 # Extainium
 
-Install and update browser extensions from GitHub releases, the Chrome Web
-Store, Microsoft Edge Add-ons and their authors' own update servers, the way
-[Obtainium](https://github.com/ImranR98/Obtainium) does for Android apps. One
-list shows every installed extension and where its updates come from.
+Extainium manages extensions for Chromium-based browsers, much like
+[Obtainium](https://github.com/ImranR98/Obtainium) manages Android apps.
+Track releases on GitHub, GitLab, Forgejo (including Codeberg), and Gitea.
+You can also track updates from the Chrome Web Store, Microsoft Edge Add-ons,
+and extension authors' own update servers. The **Installed** tab lists your
+extensions and shows where their updates come from.
 
-Runs in [Titanium Browser for Android](https://github.com/jqssun/android-titanium-browser)
-(a Chromium browser with desktop extension support) and in desktop
-[ungoogled-chromium](https://github.com/ungoogled-software/ungoogled-chromium),
-where it replaces [Chromium Web Store](https://github.com/NeverDecaf/chromium-web-store):
-ungoogled-chromium updates no extension by itself.
+Your browser must support Manifest V3 extensions. To install or update an
+extension, Extainium downloads a `.crx` file. The browser must allow installs
+from these downloads. If it only saves the file, the extension won't install.
+
+[Google Chrome restricts off-store installs](https://developer.chrome.com/docs/extensions/how-to/distribute).
+On Windows and macOS, self-hosted extensions require enterprise policies.
+Chrome on Linux allows manual installs of packed extensions. That does not
+guarantee that Chrome will install a download started by Extainium.
 
 ## Install
+
+The steps below cover two browsers that support this install method:
+[Titanium on Android](https://github.com/jqssun/android-titanium-browser) and
+[ungoogled-chromium on desktop](https://github.com/ungoogled-software/ungoogled-chromium).
 
 ### Titanium (Android)
 
@@ -27,6 +36,10 @@ ungoogled-chromium updates no extension by itself.
    effect once no Extainium tab is open; to update right away, tap **Update** on
    Titanium's extensions page (developer mode).
 
+If Titanium lists Extainium under "Review 1 extension that may be unsafe",
+tap **Keep this extension**. Titanium cannot verify the source because
+Extainium updates outside the Chrome Web Store.
+
 ### ungoogled-chromium (desktop)
 
 1. Open `chrome://flags/#extension-mime-request-handling`, set it to
@@ -39,12 +52,6 @@ ungoogled-chromium updates no extension by itself.
    **Installed** tab, click **Track** for each store or self-hosted extension
    you want Extainium to update; the browser asks once per host for access.
 4. Each install or update shows the browser's **Add extension** prompt.
-
-On Titanium, the extensions page lists Extainium under "Review 1 extension that may
-be unsafe" ("can't verify where this extension comes from"). Chromium shows
-this for every extension whose update address is not the Chrome Web Store's,
-and nothing in an extension can avoid it. Tap **Keep this extension** once; it
-stays dismissed across updates.
 
 ## Use
 
@@ -90,7 +97,7 @@ stays dismissed across updates.
   it show one section at a time.
 - **Updates:** a check runs every 6 hours and on demand (**Check all**); the
   toolbar badge counts available updates. Tap **Update** on a card, or on a
-  row of the toolbar popup; Titanium asks once to add each extension. With two
+  row of the toolbar popup. Confirm each install in the browser. With two
   or more updates the popup offers **Update all**, which opens Extainium in a
   new tab and installs them there one at a time: the popup closes at a
   browser prompt, so it cannot run the whole list itself. A popup update that
@@ -125,9 +132,11 @@ stays dismissed across updates.
   repo; the **notes** link shows the rest. Store and self-hosted extensions
   have no notes.
 - **Holding updates back:** **Files & settings** > **Updates** > **Wait before
-  offering an update** (0 days, off, by default) offers a new version only
-  once it is that many days old: a GitHub, GitLab or Codeberg release from its release date, a
-  store or self-hosted version from when Extainium first found it. **Pause
+  offering an update (days)** accepts whole numbers from 0 to 365. The
+  default is 0, so updates are available immediately. Extainium counts the
+  days for a GitHub, GitLab, Forgejo, or Gitea release from its release date.
+  For a store or self-hosted version, the wait starts when Extainium first
+  finds that version. **Pause
   updates** under a card's **More** stops offering that extension's updates;
   it is still checked. A held update sits under **Held back**, its card says
   why (and when a waiting one is offered), and it counts nowhere as an
@@ -219,19 +228,26 @@ stays dismissed across updates.
     from Chrome**) are left alone. This uses no extra permission, and the
     browser's restrictions on store pages still apply: where scripts can't
     run there, **Add to Chrome** stays the browser's.
-- **Install from file:** install a local `.crx` or `.zip` and optionally track it
-  with a repo afterwards.
+- **Install from file:** choose a local `.crx` or `.zip`. For a `.zip`,
+  choose a new key, a tracked repo's key, or a key under **Kept keys**.
+  Reuse the same key to keep the extension ID. A `.crx` ignores this choice.
+  Select **Install file**. You can then track the extension with a GitHub repo.
 - **Backup:** **Files & settings** > **Export** saves the list and signing keys;
-  **Import** restores it. A backup with GitLab or Codeberg projects is
-  format 5, which Extainium versions without those sources cannot import;
-  other backups stay format 4. An imported entry for an extension that another
-  entry already follows is skipped, with a note.
+  **Import** restores the list and keys. The backup also saves the minimum
+  update age, but not your GitHub token or theme. Extainium uses format 5
+  for GitLab and Forgejo projects, including Codeberg and Gitea. A retained
+  signing key for one of these projects also requires format 5, even after
+  you remove the project. Older versions without these sources cannot import
+  format 5. All other backups use format 4. If another entry already tracks
+  the same extension ID, Extainium skips the imported entry and tells you why.
 - **Share list:** **Files & settings** > **Share list** > **Export list**
   saves only what tracking needs (each extension's source, file name
   template, pre-release setting and name), without signing keys, token or
   install state, so it can be shared. **Import list** reads such a file; or
-  paste one GitHub or store link, `owner/repo` or extension ID per line and
-  tap **Check list**. Extainium shows which entries are new, already
+  paste one entry per line and tap **Check list**. Use the same forms as
+  the **Add** field, including GitLab and Codeberg links and the `gitlab:`
+  and `forgejo:` prefixes for self-hosted projects.
+  Extainium shows which entries are new, already
   tracked, listed twice or not valid before **Add** adds the new ones, as the
   Add field does; each entry then says whether it was added and why not.
   An extension that Extainium packs from a `.zip` gets a new extension ID
@@ -265,7 +281,7 @@ stays dismissed across updates.
   Only **Remove and uninstall** deletes it (two taps), once no install signed
   with it is still downloading or waiting at the browser's prompt. An import
   never replaces a stored key with a different one.
-- A check first reads the repo's `releases.atom` feed, which costs no API
+- A GitHub check first reads the repo's `releases.atom` feed, which costs no API
   quota, and calls the GitHub API only when the feed shows a change, the asset
   template or pre-release setting changed, the last full check is over 24 hours
   old, or the feed is unavailable or not in GitHub's plain Atom form.
@@ -373,7 +389,7 @@ Without those keys a reinstall gets a new extension ID and loses its data.
 
 ## Build
 
-Needs Node.js 22 or later, `zip`, and `python3` for one test.
+Use Node.js 22 or later and `zip` for the build. The XML tests also need `python3`.
 
 ```sh
 npm install
@@ -389,7 +405,8 @@ separate extension from the published one.
 Two optional environment variables turn on self-hosted updates:
 
 - `EXTAINIUM_UPDATE_URL` is inserted as `update_url` into the built manifest
-  (`src/manifest.json` is not changed). The browser polls that URL.
+  (`src/manifest.json` is not changed). Titanium checks that URL for updates. On
+  ungoogled-chromium, Extainium tracks its own update URL.
 - `EXTAINIUM_CODEBASE` is the URL of the published `extainium.crx`; the build
   then writes `dist/updates.xml`, the
   [update manifest](https://developer.chrome.com/docs/extensions/how-to/distribute/host-on-linux#update_manifest)
@@ -397,8 +414,11 @@ Two optional environment variables turn on self-hosted updates:
 
 `scripts/release.sh` sets both for this repo's GitHub releases, builds, and
 publishes `extainium.crx`, `extainium.zip` and `updates.xml` as release
-`v<version>` (needs `gh`, a clean pushed tree, and a new version in
-`src/manifest.json`).
+`v<version>`. Sign in with `gh` and set a new version in `src/manifest.json`.
+Add one nonempty `## [<version>]` section to `CHANGELOG.md` for the release
+notes. Commit and push your changes. The working tree must be clean.
+The script reads the GitHub repository from `origin`. Set `EXTAINIUM_REPO`
+to `owner/repo` to override the release destination and update URLs.
 
 Layout: `src/lib/` holds the logic as ES modules shared by the extension and
 the tests; `src/options.*` and `src/popup.*` are the UI; `DESIGN.md` records the

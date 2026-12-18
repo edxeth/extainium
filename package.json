@@ -2,7 +2,7 @@
   "name": "extainium",
   "private": true,
   "type": "module",
-  "description": "Obtainium-style extension manager for the Titanium Android browser",
+  "description": "Obtainium-style extension manager for Chromium-based browsers",
   "license": "GPL-2.0-only",
   "scripts": {
     "test": "node --test 'test/*.test.js'",

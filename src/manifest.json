@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Extainium",
   "version": "0.4.0",
-  "description": "Install and update browser extensions from GitHub releases (.crx or .zip), like Obtainium does for apps. Built for Titanium on Android.",
+  "description": "Track and install extension updates from release files, extension stores, and self-hosted sources in Chromium-based browsers.",
   "permissions": [
     "downloads",
     "storage",
