@@ -34,6 +34,34 @@ export function addOrigins(input) {
     : isForgeSource(parsed.source) ? forgeOrigins(parsed) : [];
 }
 
+// True when the Add preview of input can offer Add and install: a Chrome Web
+// Store or Microsoft Edge Add-ons item, with a build to install (preview is
+// previewAdd's answer). Other store answers, missing hosts and current installs
+// offer tracking only.
+export function canAddAndInstall(input, preview = null) {
+  try {
+    const parsed = parseSourceInput(input);
+    const store = parsed.source === "cws" || (parsed.source === "updateUrl" && parsed.updateUrl === EDGE_UPDATE_URL);
+    if (!store) return false;
+    return !preview || (!(preview.needsOrigins || []).length && !!preview.latest
+      && (preview.state === "not-installed" || preview.state === "update"));
+  } catch {
+    return false;
+  }
+}
+
+// The host permissions Add and install requests in its click: the Add hosts,
+// plus Microsoft's CRX delivery host for an Edge Add-ons item.
+export function addInstallOrigins(input) {
+  const origins = addOrigins(input);
+  try {
+    if (parseSourceInput(input).updateUrl === EDGE_UPDATE_URL) {
+      origins.push("https://msedgeextensions.sf.tlu.dl.delivery.mp.microsoft.com/*");
+    }
+  } catch { /* Invalid input is rejected by the manager. */ }
+  return origins;
+}
+
 // Requests origins with request (chrome.permissions.request, which needs the
 // user gesture: call this synchronously in the click handler, before any
 // await) and returns a promise of whether they were granted; [] asks nothing.

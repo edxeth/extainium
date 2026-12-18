@@ -875,7 +875,9 @@ function sourceRecordOf(parsed, ext, hint = null) {
 // refused before anything is written): the template is derived from it and set in the
 // same operation, right after the first check; when that fails, the repo is
 // not tracked.
-export const addRepo = operation(async (input, assetChoice = null) => {
+export const addRepo = operation(addRepoNow);
+
+async function addRepoNow(input, assetChoice = null) {
   const parsed = parseSourceInput(input);
   if (parsed.source === "cws" || parsed.source === "updateUrl") {
     if (assetChoice !== null) throw new Error(`add repo: ${input} is not a GitHub repo, so it has no release asset to choose`);
@@ -915,6 +917,24 @@ export const addRepo = operation(async (input, assetChoice = null) => {
   };
   await checkNewRepo(key, hadKey ? null : () => removeSigningKey(key), template && choose);
   return key;
+}
+
+// Page only. Tracks a Chrome Web Store or Edge Add-ons item and starts its
+// verified install in one operation without reentering the lock. Once tracking
+// succeeded, an install failure keeps the record (error.trackedKey) so its card
+// can retry or request a newly discovered host.
+export const addAndInstallSource = operation(async (input, onProgress = () => {}) => {
+  const parsed = parseSourceInput(input);
+  if (!(parsed.source === "cws" || (parsed.source === "updateUrl" && parsed.updateUrl === EDGE_UPDATE_URL))) {
+    throw new Error("add and install: choose a Chrome or Edge store extension");
+  }
+  const key = await addRepoNow(input);
+  try {
+    return { key, ...(await installReleaseNow(key, undefined, onProgress)) };
+  } catch (e) {
+    e.trackedKey = key;
+    throw e;
+  }
 });
 
 // Newest stable release with a package asset, else the newest stable release

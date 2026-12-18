@@ -140,7 +140,10 @@ stays dismissed across updates.
   backup's Pause updates.
 - **Chrome Web Store and self-hosted extensions:** paste a Chrome Web Store link
   (or a 32-letter extension ID) into the same field (the preview shows the
-  installed and the latest version before anything is tracked), or track an installed
+  installed and the latest version before anything is tracked; on a Chrome Web
+  Store or Edge Add-ons preview with an available build, **Add and install** also
+  tracks it and starts the verified download and browser hand-off in one click,
+  and a failed hand-off keeps the card for retry), or track an installed
   extension from the **Installed** list: store extensions update from the
   store, extensions with their own update address (uBlock Origin's CRX,
   Extainium itself) from that address. Microsoft Edge Add-ons listing links

@@ -1,5 +1,5 @@
 import {
-  addRepo, checkAll, checkRepo, chooseAsset, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
+  addAndInstallSource, addRepo, checkAll, checkRepo, chooseAsset, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
   handOffState, importBackup, installFile, installRelease, installUpdate, installedOverview, linkInstalledToGithub, previewAdd, refreshBadge,
   removeRepo, saveBackup, setGithubToken, setPrereleases, setTemplate, takeUpdateRequest, trackInstalled, trackInstalledFile, trackedView,
   whenQueued, setMinReleaseAge, setPaused,
@@ -9,7 +9,7 @@ import { isPackageAsset, matchAssets } from "./lib/releases.js";
 import { isReleaseSource } from "./lib/forges.js";
 import { friendly } from "./friendly.js";
 import {
-  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, isFileInstallEvent, listFilter, lookupGate, notAppliedText,
+  addInstallOrigins, addOrigins, askOrigins, canAddAndInstall, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, isFileInstallEvent, listFilter, lookupGate, notAppliedText,
   offersInstall, plural, popupUpdateOrigins, noPromptText, restartTip, updateTabToken, notesOf, noteSegments, nextHoldEnd, previewAfterLookup,
   previewTitle,
 } from "./ui-logic.js";
@@ -1206,6 +1206,9 @@ function renderPreview() {
     github || forge ? previewAssets(state) : null,
     h("div", { className: "card-actions" },
       primary,
+      canAddAndInstall(state.input, d)
+        ? h("button", { "data-ctl": "preview-install", onclick: (e) => confirmPreview(e, true) }, "Add and install")
+        : null,
       h("button", { "data-ctl": "preview-cancel", onclick: cancelPreview }, "Cancel")),
   ].filter(Boolean));
   if (hadFocus) primary.focus({ preventScroll: true });
@@ -1245,18 +1248,28 @@ async function runPreview(button, input, asked, kept = null) {
   }
 }
 
-function confirmPreview(e) {
+function confirmPreview(e, install = false) {
   const { input, data, assetName } = preview;
   const releases = data.kind === "github" || data.kind === "forge";
   const asset = releases && assetName ? { name: assetName, tag: data.release.tag } : null;
+  // Ask for every host Add and install needs in this click, before anything awaits.
+  const asked = install ? requestOrigins(addInstallOrigins(input), true) : Promise.resolve(true);
   let added = null;
   let existing = null;
+  let installed = null;
   act(e.currentTarget, async () => {
     try {
-      added = await addRepo(input, asset);
+      await asked;
+      if (install) {
+        installed = await addAndInstallSource(input, (text) => say("addStatus", text));
+        added = installed.key;
+      } else {
+        added = await addRepo(input, asset);
+      }
     } catch (err) {
       if (err.trackedKey) {
-        // The chosen file installs as an extension another card follows: show that card.
+        // The chosen file installs as an extension another card follows, or an
+        // install failed after tracking kept its record: show that card.
         existing = err.trackedKey;
         lookups.cancel();
         setPreview(null);
@@ -1279,7 +1292,13 @@ function confirmPreview(e) {
     }
     // A store item known only by its ID is named by its source.
     const title = previewTitle(data);
-    return `Added ${data.kind === "source" && title === data.id ? data.sourceLabel : title}.`;
+    const label = data.kind === "source" && title === data.id ? data.sourceLabel : title;
+    if (install) {
+      return installed && installed.accessReview
+        ? `Added ${label}. Its update wants new access; review it on its card.`
+        : `Added ${label}. Finish installing in your browser; the card updates when installation completes.`;
+    }
+    return `Added ${label}.`;
   }, "addStatus").then(() => (added || existing) && showCard(added || existing));
 }
 

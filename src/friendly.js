@@ -13,6 +13,8 @@ const ServerName = (host) => serverName(host).replace(/^the /, "The ");
 const asKey = (key) => (/^(?:cws|url|gitlab|forgejo):/.test(key) ? "" : ` as ${key}`);
 
 const RULES = [
+  [/^add and install: choose a Chrome or Edge store extension$/, () =>
+    "Use a Chrome Web Store or Edge Add-ons listing for Add and install. Add GitHub repositories first, then choose their release asset."],
   // sharelist.js parseShareList / manager.js addListEntry, saveList. First: an
   // invalid line's message quotes the line, which may hold any words.
   [/^line \d+: longer than \d+ characters/, () => "This line is too long for a link, owner/repo or extension ID."],

@@ -13,6 +13,8 @@ const OTHER = "b".repeat(32);
 const GENERIC = friendly("something no rule knows").text;
 
 const CASES = [
+  // addAndInstallSource (store preview's Add and install)
+  ["add and install: choose a Chrome or Edge store extension", "Use a Chrome Web Store or Edge Add-ons listing for Add and install. Add GitHub repositories first, then choose their release asset."],
   // network and HTTP (net.js fetchFrom)
   [`check cws:${ID}: cannot reach clients2.google.com (Failed to fetch)`, "Cannot reach the Chrome Web Store. Check the connection, then try again."],
   [`check url:${ID}: cannot reach example.org (Failed to fetch)`, "Cannot reach example.org. Check the connection, then try again."],

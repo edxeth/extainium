@@ -20,7 +20,7 @@ import {
 } from "./helpers/fake-update.js";
 
 const {
-  addRepo, checkAll, checkRepo, dismissInstallBlocked, environment, exportBackup, importBackup, installFile, installRelease,
+  addAndInstallSource, addRepo, checkAll, checkRepo, dismissInstallBlocked, environment, exportBackup, importBackup, installFile, installRelease,
   installedOverview, linkInstalledToGithub, previewAdd, removeRepo, setTemplate, trackInstalled, trackedView,
 } = manager;
 
@@ -1081,6 +1081,48 @@ test("previewAdd of an Edge listing asks Microsoft's update service with the ins
   assert.deepEqual([p.key, p.source, p.sourceLabel, p.installed, p.latest, p.state], [
     `url:${RSA_ID}`, "updateUrl", "Microsoft Edge Add-ons", { name: "Example", version: "1.0", icon: "big.png" }, { version: "1.0", size: null }, "current",
   ]);
+});
+
+// ---- Add and install (manager.js addAndInstallSource) ----
+
+test("Add and install tracks a store preview and hands off its verified CRX in one operation", async () => {
+  const env = profile();
+  fakeGithub([]);
+  const crx = fixtureBytes("cws-just-black-3.crx");
+  fakeUpdateServers({ cws: { [JUST_BLACK]: REAL_APPS.get(JUST_BLACK) }, files: { [JUST_BLACK_CODEBASE]: crx } });
+  const progress = [];
+  const result = await addAndInstallSource(`https://chromewebstore.google.com/detail/just-black/${JUST_BLACK}`, (t) => progress.push(t));
+  assert.equal(result.key, JB_KEY);
+  assert.deepEqual(
+    { extensionId: result.extensionId, version: result.version, name: result.name },
+    { extensionId: JUST_BLACK, version: "3", name: "Just Black" });
+  assert.ok(progress.length >= 2, "install progress reached the caller");
+  assert.deepEqual(env.handedOff, [crx]);
+  const [view] = await trackedView();
+  assert.equal(view.pendingInstall.version, "3");
+  assert.equal(view.title, "Just Black");
+  assert.equal(view.source, "cws");
+});
+
+test("Add and install refuses a repository and tracks nothing", async () => {
+  profile();
+  fakeGithub([]);
+  await assert.rejects(addAndInstallSource("o/r"), /^Error: add and install: choose a Chrome or Edge store extension$/);
+  assert.equal((await trackedView()).length, 0);
+});
+
+test("Add and install keeps the tracked record and names it when the install cannot start", async () => {
+  const env = profile({ extensions: [{ id: RSA_ID, version: "1.0", name: "Example", enabled: true, installType: "normal" }] });
+  env.granted.add("https://edge.microsoft.com/*");
+  fakeGithub([]);
+  const noupdate = updatesXml({ appid: RSA_ID, version: "1.0", codebase: "https://example.org/edge.crx" }).replace(/<updatecheck [^>]*\/>/, '<updatecheck status="noupdate"/>');
+  fakeUpdateServers({ files: { [EDGE_UPDATE_URL]: noupdate } });
+  const error = await addAndInstallSource(`https://microsoftedge.microsoft.com/addons/detail/example/${RSA_ID}`).catch((e) => e);
+  assert.equal(error.trackedKey, `url:${RSA_ID}`);
+  assert.match(error.message, new RegExp(`^install url:${RSA_ID}: the update server offers nothing newer than the installed version 1\\.0$`));
+  const [view] = await trackedView();
+  assert.equal(view.key, `url:${RSA_ID}`);
+  assert.equal(view.source, "updateUrl");
 });
 
 // Microsoft answers error-unknownApplication for an ID it does not list (seen live 2026-12-17).

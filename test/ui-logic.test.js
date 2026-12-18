@@ -10,7 +10,7 @@ import { newRecord, newSourceRecord } from "../src/lib/store.js";
 import { CWS_ORIGINS } from "../src/lib/sources.js";
 import { updatesXml } from "../scripts/release-files.js";
 import {
-  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, restartTip, isFileInstallEvent, listFilter, listGroups, lookupGate, offersInstall, popupSummary,
+  addInstallOrigins, addOrigins, askOrigins, canAddAndInstall, cardId, checkLine, fileInstallStatus, restartTip, isFileInstallEvent, listFilter, listGroups, lookupGate, offersInstall, popupSummary,
   previewTitle,
   popupUpdateOrigins, popupUpdates, updateQueue, updateTabHash, updateTabToken, waitingForBrowser,
 } from "../src/ui-logic.js";
@@ -46,6 +46,24 @@ test("the Add form requests the store's hosts for a bare ID and both store link 
 // An Edge Add-ons link is checked at once with Microsoft's update service.
 test("the Add form requests the Edge update service's host for an Edge Add-ons link", () => {
   assert.deepEqual(addOrigins(`https://microsoftedge.microsoft.com/addons/detail/name/${ID}`), ["https://edge.microsoft.com/*"]);
+});
+
+// Add and install is offered only for store previews with a build to install,
+// and asks for the store's download host as well as the update host.
+test("only Chrome Web Store and Edge store previews offer Add and install", () => {
+  const cws = `https://chromewebstore.google.com/detail/name/${ID}`;
+  const edge = `https://microsoftedge.microsoft.com/addons/detail/name/${ID}`;
+  const preview = { needsOrigins: [], latest: { version: "3" }, state: "update" };
+  for (const input of [ID, cws, edge]) assert.equal(canAddAndInstall(input), true, input);
+  for (const input of ["gorhill/uBlock", "https://github.com/gorhill/uBlock", "not a source"]) assert.equal(canAddAndInstall(input), false, input);
+  assert.equal(canAddAndInstall(ID, { ...preview, state: "not-installed" }), true);
+  assert.equal(canAddAndInstall(ID, { ...preview, state: "current" }), false);
+  assert.equal(canAddAndInstall(ID, { ...preview, latest: null, state: "not-offered" }), false);
+  assert.equal(canAddAndInstall(ID, { ...preview, needsOrigins: CWS_ORIGINS, state: "unknown" }), false);
+  assert.equal(canAddAndInstall(ID, { ...preview, state: "unknown" }), false);
+  assert.deepEqual(addInstallOrigins(ID), CWS_ORIGINS);
+  assert.deepEqual(addInstallOrigins(edge), ["https://edge.microsoft.com/*", "https://msedgeextensions.sf.tlu.dl.delivery.mp.microsoft.com/*"]);
+  assert.deepEqual(addInstallOrigins("gorhill/uBlock"), []);
 });
 
 test("asking for origins requests them at once; a decline stops Add and Track, while Check and Install go on", async () => {
