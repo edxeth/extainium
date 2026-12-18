@@ -3,7 +3,20 @@
 All notable changes to Extainium are listed here. Versions match the
 `version` in `src/manifest.json` and the GitHub releases.
 
-## [Unreleased]
+## [0.3.0] - 2026-12-18
+
+### New Features
+
+- **Open or track from a store listing**: on a store listing of an extension
+  you already track, the toolbar popup offers **Open in Extainium**, which
+  opens its card. For an installed extension you don't track yet, it offers
+  **Track this extension**. The site is not told whether you track or have
+  installed the extension. See [Use](README.md#use).
+- **Use Add to Chrome (optional)**: on Chrome Web Store listings, the
+  store's **Add to Chrome** button can open Extainium's preview instead of
+  the browser's install dialog. It is off by default. When Extainium does
+  not recognize the button, the separate **Add to Extainium** button and
+  the toolbar remain. See [Use](README.md#use).
 
 ### Added
 
@@ -18,9 +31,10 @@ All notable changes to Extainium are listed here. Versions match the
   (off by default, Chrome Web Store only): when Extainium recognizes a
   listing's enabled **Add to Chrome** button, tapping it opens Extainium's
   preview or card instead of the browser's install dialog. Nothing is
-  installed without confirmation. Otherwise the separate **Add to
-  Extainium** button shows. No new permissions; browser restrictions on
-  store pages still apply.
+  installed without confirmation. Extainium recognizes the English, German
+  and Japanese button labels in the current listing layout. Otherwise the
+  separate **Add to Extainium** button shows. No new permissions; browser
+  restrictions on store pages still apply.
 - Added names for store items that are not installed yet: the readable part
   of a Chrome Web Store or Edge Add-ons link (`…/detail/<name>/<id>`) names
   the item in the Add preview and on its card, also when the link comes
@@ -30,8 +44,8 @@ All notable changes to Extainium are listed here. Versions match the
 
 ### Changed
 
-- The optional **Add to Extainium** button now includes Chrome Web Store
-  listings where the browser allows it. The toolbar remains available
+- Changed the optional **Add to Extainium** button to include Chrome Web
+  Store listings where the browser allows it. The toolbar remains available
   when the browser restricts changes to store pages. A browser that refuses
   the button on the Chrome Web Store keeps it on the other sites.
 
@@ -303,7 +317,8 @@ First public release. Extainium is a fork of jqssun's
 - Added self-updates from this repository's latest release.
 - Added clean-up of the downloaded `.crx` copies after each install.
 
-[Unreleased]: https://github.com/edxeth/extainium/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/edxeth/extainium/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/edxeth/extainium/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/edxeth/extainium/compare/v0.1.21...v0.2.0
 [0.1.21]: https://github.com/edxeth/extainium/compare/v0.1.20...v0.1.21
 [0.1.20]: https://github.com/edxeth/extainium/compare/v0.1.19...v0.1.20
