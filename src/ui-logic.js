@@ -192,8 +192,16 @@ export function previewTitle(d) {
   return typeof d.name === "string" && d.name.trim() ? d.name.trim() : d.id;
 }
 
+export function popupRowErrors(v, live) {
+  const current = live?.error;
+  const stored = v.record?.installError?.message;
+  const messages = current ? [current.message || String(current)] : [];
+  if (stored && stored !== messages[0]) messages.push(stored);
+  return messages;
+}
+
 // The popup's headline for trackedView's view: { state: "empty" | "update" |
-// "attention" | "not-applied" | "current", updates, attention (entries that
+// "attention" | "not-applied" | "failed" | "current", updates, attention (entries that
 // need a look in Extainium: an identity change, a server that offers no
 // build to this browser, or an update whose latest build waits for an access
 // review on its card), notApplied (handed off, not applied by the browser
@@ -201,8 +209,10 @@ export function previewTitle(d) {
 // "paused" and "waiting"; the headline does not count them), headline,
 // heldLine ("<n> updates held back", "" when none), results (the other
 // entries, such as current or held ones, for which hasResult(key) is true:
-// the popup's row Update left a note or an error there; listed with that
-// note only, without an action, and not counted) }.
+// the popup's row Update left a note or an error there, or whose record keeps
+// an install failure (installError); listed with that note only, without an
+// action). "failed" replaces "current" when results keep stored failures: its
+// headline counts them, so a stored failure never reads "All up to date". }.
 export function popupSummary(view, hasResult = () => false) {
   const reviewing = (v) => v.state === "update" && heldLatest(v);
   const updates = view.filter((v) => v.state === "update" && !reviewing(v));
@@ -215,8 +225,10 @@ export function popupSummary(view, hasResult = () => false) {
   const notApplied = view.filter((v) => v.state === "not-applied");
   const held = view.filter((v) => v.state === "paused" || v.state === "waiting");
   const listed = new Set([...updates, ...attention, ...notApplied]);
-  const results = view.filter((v) => !listed.has(v) && hasResult(v.key));
-  const state = !view.length ? "empty" : updates.length ? "update" : attention.length ? "attention" : notApplied.length ? "not-applied" : "current";
+  const results = view.filter((v) => !listed.has(v) && (hasResult(v.key) || v.record?.installError));
+  const failed = results.filter((v) => v.record?.installError);
+  const state = !view.length ? "empty" : updates.length ? "update" : attention.length ? "attention" : notApplied.length ? "not-applied"
+    : failed.length ? "failed" : "current";
   const headline = state === "empty"
     ? "No tracked extensions"
     : state === "update"
@@ -225,7 +237,9 @@ export function popupSummary(view, hasResult = () => false) {
         ? `${plural(attention.length, "extension needs", "extensions need")} attention`
         : state === "not-applied"
           ? `${plural(notApplied.length, "update", "updates")} not applied yet`
-          : "All up to date";
+          : state === "failed"
+            ? `${plural(failed.length, "install", "installs")} failed`
+            : "All up to date";
   const heldLine = held.length ? `${plural(held.length, "update", "updates")} held back` : "";
   return { state, updates, attention, notApplied, held, results, headline, heldLine };
 }

@@ -80,6 +80,22 @@ async function updateSetup({ platform = "desktop", version = "0.9", builds = nul
   return { env, key, crx: builds.v1, builds, gh };
 }
 
+test("digest failures persist regardless of words in the asset name", async () => {
+  const key = await crxKey();
+  const builds = { v1: await packCrx3(zip, key.pkcs8) };
+  const names = fc.array(fc.constantFrom("no release", "available", "is already tracked", "update", "is not tracked"), { minLength: 1 });
+  await fc.assert(fc.asyncProperty(names, async (words) => {
+    const { env } = await updateSetup({ key, builds });
+    const record = env.store["repo:o/r"];
+    const asset = record.releases[0].assets[0];
+    record.template = "*.crx";
+    asset.name = words.join(" ") + ".crx";
+    asset.digest = "sha256:" + "0".repeat(64);
+    await assert.rejects(installRelease(K), /does not match GitHub digest/);
+    assert.match(env.store["repo:o/r"].installError?.message, /does not match GitHub digest/);
+  }), { examples: [[["no release", "available"]]] });
+});
+
 // Two builds of version 1.0: release v1 (a) and the rebuild v2 (b), the latest.
 async function twoBuilds(opts = {}) {
   const key = await crxKey();
@@ -189,6 +205,10 @@ test("after a reinstall of the same build the browser reports, the card has no N
   assert.deepEqual(view.record.installed, { tag: "v1", digest: sha256(crx), version: "1.0" });
   assert.equal(view.state, "current");
   assert.equal(view.pendingInstall, null, "no pending install of the build the browser runs");
+  await reconcileInstalls({ startedAt: Date.now() + 1 });
+  const [restarted] = await trackedView();
+  assert.equal(restarted.state, "current");
+  assert.equal(restarted.record.installError, undefined);
 });
 
 // Chromium (desktop) reports an added install about 6 ms before the download completes:
@@ -537,6 +557,7 @@ test("a pending rebuild of the installed version is not committed by a version c
   await reconcileInstalls({ startedAt: Date.now() + 1 });
   [view] = await trackedView();
   assert.deepEqual([view.state, view.record.installed.digest, view.pendingInstall], ["update", sha256(s.builds.v1), null]);
+  assert.equal(view.record.installError, undefined, "a same-version rebuild is uncertain, not a proven failure");
 });
 
 // A browser start may apply an accepted build of the running version without any event, so it leaves the CRX the browser runs unknown.

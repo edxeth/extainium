@@ -35,9 +35,9 @@
   [data-state="not-applied"] .glyph { display: grid; }
   [data-state="current"] .glyph svg:first-child { display: none; }
   [data-state="current"] .glyph svg:nth-child(2) { display: block; }
-  [data-state="attention"] .glyph { display: grid; background: var(--warn-tint); color: var(--warn); }
-  [data-state="attention"] .glyph svg { display: none; }
-  [data-state="attention"] .glyph svg:last-child { display: block; }
+  :is([data-state="attention"], [data-state="failed"]) .glyph { display: grid; background: var(--warn-tint); color: var(--warn); }
+  :is([data-state="attention"], [data-state="failed"]) .glyph svg { display: none; }
+  :is([data-state="attention"], [data-state="failed"]) .glyph svg:last-child { display: block; }
 
   .rows {
     list-style: none; margin: 0; padding: 0; background: var(--surface);

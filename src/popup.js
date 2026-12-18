@@ -1,6 +1,6 @@
 import { installUpdate, requestUpdates, trackedView, whenQueued } from "./lib/manager.js";
 import { friendly } from "./friendly.js";
-import { canReloadSelf, cardId, checkLine, notAppliedSuffix, plural, popupPageOffer, popupSummary, popupUpdates, updateQueue, updateTabHash, waitingForBrowser } from "./ui-logic.js";
+import { canReloadSelf, cardId, checkLine, notAppliedSuffix, plural, popupPageOffer, popupRowErrors, popupSummary, popupUpdates, updateQueue, updateTabHash, waitingForBrowser } from "./ui-logic.js";
 import { startTheme } from "./theme.js";
 import { pageOptionsUrl } from "./page-button.js";
 import { listingAction, listingIdentityChanged } from "./store-listing-state.js";
@@ -56,16 +56,18 @@ const updates = popupUpdates({
   onChange: () => render(),
 });
 
-// A row's step, skip note or error (friendly()), also on the attention row its record moved to.
-function rowNote(key) {
-  const s = updates.row(key);
-  if (!s) return null;
-  if (s.error) {
-    const f = friendly(s.error, { retry: "Update" });
-    return h("span", { className: "row-error error", id: `note-${cardId(key)}` }, f.text,
-      f.detail && f.detail !== f.text ? h("span", { className: "detail" }, f.detail) : null);
-  }
-  return s.text ? h("span", { className: "row-step", id: `note-${cardId(key)}` }, s.text) : null;
+// Keep live progress and the stored failure together, with one accessible note.
+function rowNote(v, canRetry = false) {
+  const live = updates.row(v.key);
+  const errors = popupRowErrors(v, live);
+  if (!live?.text && !errors.length) return null;
+  return h("span", { id: `note-${cardId(v.key)}` },
+    live?.text ? h("span", { className: "row-step" }, live.text) : null,
+    errors.map((message) => {
+      const f = friendly(message, { retry: canRetry ? "Update" : null });
+      return h("span", { className: "row-error error" }, f.text,
+        f.detail && f.detail !== f.text ? h("span", { className: "detail" }, f.detail) : null);
+    }));
 }
 
 // A row updating here: the hand-off survives the popup closing (at the
@@ -76,22 +78,10 @@ function updateButton(v) {
   const busy = !!(updates.row(v.key) || {}).busy;
   return h("button", {
     className: "row-action primary", "data-ctl": "update", "aria-label": `Update ${titleOf(v)}`,
-    // The focused button reads its row's step or error.
-    ...(rowNote(v.key) ? { "aria-describedby": `note-${cardId(v.key)}` } : {}),
     // aria-disabled, not disabled, so the button keeps focus while it runs.
     "aria-disabled": String(updates.blocked(v)), "aria-busy": String(busy),
     onclick: () => updates.update(v).catch((e) => showErrors([e.message], "Update failed")),
   }, busy ? "Updating…" : "Update");
-}
-
-// The popup's stored failure note for v (record.installError), unless the row
-// already shows its live Update result.
-function failureNote(v) {
-  const failure = v.record && v.record.installError;
-  if (!failure || updates.row(v.key)) return null;
-  const f = friendly(failure.message, { retry: "Update" });
-  return h("span", { className: "row-error error" }, f.text,
-    f.detail && f.detail !== f.text ? h("span", { className: "detail" }, f.detail) : null);
 }
 
 // A pending self-update the browser has not applied yet: reload Extainium to
@@ -109,6 +99,8 @@ function row(v, action = null) {
   // github: the release tag; cws, updateUrl: the CRX version.
   const latest = v.latest.tag || v.latest.version;
   const pending = waitingForBrowser(v);
+  const note = rowNote(v, action?.dataset.ctl === "update");
+  if (note && action) action.setAttribute("aria-describedby", note.id);
   return h("li", { "data-key": v.key },
     avatar(v),
     h("div", { className: "row-text" },
@@ -119,8 +111,7 @@ function row(v, action = null) {
         h("span", { className: "to" }, latest),
         v.sourceLabel ? ` · ${v.sourceLabel}` : null,
         v.state === "not-applied" ? notAppliedSuffix(v, selfId) : pending ? " · waiting for the browser" : null),
-      rowNote(v.key),
-      failureNote(v)),
+      note),
     action);
 }
 
@@ -146,20 +137,19 @@ function attentionRow(v) {
     h("div", { className: "row-text" },
       h("strong", {}, titleOf(v)),
       h("span", { className: "versions-line attention" }, why),
-      rowNote(v.key),
-      failureNote(v)));
+      rowNote(v)));
 }
 
 // An entry no other row lists (current or held now) that its row's Update
-// left a note or an error on: that result, named, without an action.
+// left a note or an error on, or whose record keeps an install failure: that
+// result, named, without an action.
 function resultRow(v) {
   return h("li", { "data-key": v.key },
     avatar(v),
     h("div", { className: "row-text" },
       h("strong", {}, titleOf(v)),
       v.ext ? h("span", { className: "versions-line" }, h("span", { className: "visually-hidden" }, "Installed "), v.ext.version) : null,
-      rowNote(v.key),
-      failureNote(v)));
+      rowNote(v)));
 }
 
 // The updates listed now, for Update all.

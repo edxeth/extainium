@@ -347,13 +347,7 @@ First public release. Extainium is a fork of jqssun's
 - Added self-updates from this repository's latest release.
 - Added clean-up of the downloaded `.crx` copies after each install.
 
-<<<<<<< HEAD
 [Unreleased]: https://github.com/edxeth/extainium/compare/v0.3.0...HEAD
-=======
-[Unreleased]: https://github.com/hongkongkiwi-browser/extainium/compare/v0.3.3...HEAD
-[0.3.3]: https://github.com/hongkongkiwi-browser/extainium/compare/v0.3.2...v0.3.3
-[0.3.2]: https://github.com/hongkongkiwi-browser/extainium/compare/v0.3.1...v0.3.2
->>>>>>> 2b3e8e0 (feat(updates): track self-updates and failures with a restart action)
 [0.3.0]: https://github.com/edxeth/extainium/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/edxeth/extainium/compare/v0.1.21...v0.2.0
 [0.1.21]: https://github.com/edxeth/extainium/compare/v0.1.20...v0.1.21

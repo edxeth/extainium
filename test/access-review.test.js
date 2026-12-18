@@ -212,6 +212,19 @@ test("content script sites are reviewed when the installed ones are unknown, and
   assert.equal((await installRelease(K)).accessReview.scriptsUnknown, true);
 });
 
+for (const [name, install] of Object.entries({ installRelease, installUpdate })) {
+  test(`${name} keeps the previous failure while access review waits and after dismissal`, T, async () => {
+    const env = profile();
+    const previous = { at: 1, version: "2.0", message: "download failed" };
+    record(env).installError = previous;
+    assert.ok((await install(K)).accessReview);
+    assert.deepEqual(record(env).installError, previous);
+    await dismissAccessReview(K);
+    assert.deepEqual(record(env).installError, previous);
+    assert.equal(env.handedOff.length, 0);
+  });
+}
+
 // The popup's row Update and the Update all queue run installUpdate.
 test("the popup's and Update all's update holds a broader update too and says so", T, async () => {
   const env = profile();

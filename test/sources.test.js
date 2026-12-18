@@ -59,6 +59,36 @@ const browserInstalls = (env, id, version, name = "Example") => {
 const appXml = (id, { version = "1.0", codebase = `https://clients2.googleusercontent.com/crx/blobs/X/${id.toUpperCase()}.crx`, hash = "0".repeat(64), size = 1 } = {}) =>
   `<app appid="${id}" cohort="1::" cohortname="" status="ok"><updatecheck _esbAllowlist="true" codebase="${codebase}" fp="1.${hash}" hash_sha256="${hash}" protected="0" size="${size}" status="ok" version="${version}"/></app>`;
 
+for (const [key, source] of [
+  [JB_KEY, newSourceRecord("cws", JUST_BLACK)],
+  [`url:${UBO}`, newSourceRecord("updateUrl", UBO, { updateUrl: UBO_UPDATE_URL })],
+]) {
+  test(`a failed preliminary ${source.source} check records only a check error`, async () => {
+    const env = profile({ grant: false });
+    env.store[`repo:${key}`] = source;
+    await assert.rejects(installRelease(key), /no host permission/);
+    const record = env.store[`repo:${key}`];
+    assert.match(record.error, /no host permission/);
+    assert.equal(record.installError, undefined);
+  });
+}
+
+for (const install of [installRelease, manager.installUpdate]) {
+  test(`a browser version lookup failure preserves the previous install failure via ${install === installRelease ? "installRelease" : "installUpdate"}`, async () => {
+    const env = profile({ extensions: [cwsExt(JUST_BLACK, "1.0")] });
+    const previous = { at: 1, version: "2.0", message: "verify archive: signature failed" };
+    env.store[`repo:${JB_KEY}`] = {
+      ...newSourceRecord("cws", JUST_BLACK), installError: previous,
+      latest: { version: "2.0", codebase: JUST_BLACK_CODEBASE, size: null, hash: null },
+    };
+    env.userAgent = "No version";
+    await assert.rejects(install(JB_KEY), /read browser version/);
+    const record = env.store[`repo:${JB_KEY}`];
+    assert.deepEqual(record.installError, previous);
+    assert.match(record.error, /read browser version/);
+  });
+}
+
 // ---- CWS: add, check, view ----
 
 // Contract: check = GET update2/crx?response=updatecheck&acceptformat=crx3&prodversion=<browser>&x=id=..&v=..&uc.

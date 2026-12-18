@@ -12,6 +12,13 @@ const ID = "a".repeat(32);
 const OTHER = "b".repeat(32);
 const GENERIC = friendly("something no rule knows").text;
 
+test("a popup row without a retry action does not direct users to a missing Update button", () => {
+  for (const message of [`download url:${ID} 1.0: HTTP 503 from example.org`, "verify example.crx: digest mismatch",
+    `install cws:${ID}: downloaded 1 bytes, the update server announced 2`]) {
+    assert.doesNotMatch(friendly(message, { retry: null }).text, /Tap Update/);
+  }
+});
+
 const CASES = [
   // install/update failures kept on the record (manager.js installError)
   ["download o/r 1.0: interrupted", "The download was interrupted, so nothing was installed. Check the connection, then try again."],

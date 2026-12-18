@@ -777,12 +777,20 @@ async function querySources(records, onResult = async () => {}) {
   const fail = (key, error, fetched = false) => settle(key, { error, fetched });
   const cws = records.filter((r) => r.source === "cws");
   if (cws.length) {
-    const missing = await missingOriginsOf([CWS_ORIGINS[0]]);
-    if (missing.length) {
-      for (const r of cws) await fail(repoKey(r), new Error(`no host permission for ${missing.join(", ")}`));
+    let batches;
+    let setupError;
+    try {
+      const missing = await missingOriginsOf([CWS_ORIGINS[0]]);
+      if (missing.length) throw new Error(`no host permission for ${missing.join(", ")}`);
+      batches = cwsCheckBatches(cws.map((r) => r.id), await browserVersion());
+    } catch (e) {
+      setupError = e;
+    }
+    if (setupError) {
+      // Permission and browser version lookups are shared by all CWS checks.
+      for (const r of cws) await fail(repoKey(r), setupError);
     } else {
-      const version = await browserVersion();
-      for (const batch of cwsCheckBatches(cws.map((r) => r.id), version)) {
+      for (const batch of batches) {
         let apps = null;
         let batchError = null;
         let fetched = false;
@@ -2010,8 +2018,10 @@ export async function reconcileInstalls({ startedAt = null } = {}) {
         const uninstalled = !ext && e.fromVersion != null;
         const applied = !!ext && orderOrNull(ext.version, e.version) > 0;
         if (uninstalled || applied || (startedAt !== null && promptTime(e) < startedAt)) {
-          if (ext && sameVersion(ext.version, e.version)) await startedBuildUnknown(e, ext);
-          if (!uninstalled && !applied && startedAt !== null && promptTime(e) < startedAt && e.repoKey) {
+          if (ext && sameVersion(ext.version, e.version)) {
+            // The build is either known to run or indistinguishable from a same-version rebuild.
+            await startedBuildUnknown(e, ext);
+          } else if (!uninstalled && !applied && e.repoKey) {
             await setInstallFailureLocked(e.repoKey, e.version, `update ${e.repoKey}: the browser did not apply ${e.version}`, now);
           }
           await storeInstall(await endEntry(e));
@@ -2129,7 +2139,7 @@ async function prepare(bytes, keyPkcs8, name, verifyOptions = {}) {
 
 function identityError(key, record) {
   const c = record.identityChange;
-  return new Error(`install ${key}: ${c.asset}${c.tag ? ` (${c.tag})` : ""} installs as extension ${c.to}, not as the installed ${c.from}; confirm the identity change first`);
+  return installRefusal(`install ${key}: ${c.asset}${c.tag ? ` (${c.tag})` : ""} installs as extension ${c.to}, not as the installed ${c.from}; confirm the identity change first`);
 }
 
 // Inside handOff's lock, for an install of tracked repo key: links the record
@@ -2254,11 +2264,11 @@ async function rememberInstallFailure(key, error, version = null) {
   await withStateLock(() => setInstallFailureLocked(key, version, error));
 }
 
-// Precondition refusals change nothing (the record already says why: another
-// card follows the ID, an identity change waits, no release matches, the update
-// is held); only an attempted install/update that failed is kept on the record.
-const NOT_INSTALL_FAILURE = /is already tracked|confirm the identity change first|not a GitHub repo, so there is no release|no release |template .* matches \d+ assets|updates are paused|is held back until|has no signing key|no file key is stored|is not tracked|is no longer tracked/;
-const keepInstallFailure = (e) => !e.held && !!e && !NOT_INSTALL_FAILURE.test(String(e.message || e));
+// A refusal leaves the last install failure intact. Never classify by message:
+// an asset name can contain the same words as a refusal.
+function installRefusal(message) {
+  return Object.assign(new Error(message), { installRefused: true });
+}
 
 async function clearInstallFailure(key) {
   if (!key) return;
@@ -2283,39 +2293,46 @@ const withoutInstallError = ({ installError, ...rest }) => rest;
 // version, name, accessReview } and nothing was installed, unless
 // options.acceptAccess (the accessReview the user agreed to, "Install
 // anyway") includes all of what it asks for.
-export const installRelease = operation(async (key, tag, onProgress, options) => {
-  try {
-    const res = await installReleaseNow(key, tag, onProgress, options);
-    await clearInstallFailure(key);
-    return res;
-  } catch (e) {
-    if (keepInstallFailure(e)) await rememberInstallFailure(key, e);
-    throw e;
-  }
-});
+export const installRelease = operation(attemptInstall);
 
-// A source record whose re-check finds a newer version that is held back
-// installs nothing and returns null. installRelease inside an operation.
-async function installReleaseNow(key, tag, onProgress = () => {}, { acceptAccess = null } = {}) {
+async function attemptInstall(key, tag, onProgress, options) {
   const record = await getRepo(key);
   if (!isReleaseSource(record.source)) {
     if (tag) throw new Error(`install ${key}: not a GitHub repo, so there is no release ${tag}`);
-    return installSourceNow(key, onProgress, acceptAccess);
+    // Check failures belong to record.error. Even a rejected check must not
+    // replace an earlier install failure.
+    const error = (await checkSourcesNow([record])).get(key);
+    if (error) throw new Error(`install ${key}: ${error}`);
   }
+  let result;
+  try {
+    result = await installReleaseNow(key, record, tag, onProgress, options);
+  } catch (e) {
+    // Keep download, verification and hand-off failures for the next page, then
+    // propagate the original error (including its context and structured fields).
+    if (!e.held && !e.trackedKey && !e.installRefused) await rememberInstallFailure(key, e);
+    throw e;
+  }
+  if (!result.accessReview) await clearInstallFailure(key);
+  return result;
+}
+
+async function installReleaseNow(key, record, tag, onProgress = () => {}, { acceptAccess = null } = {}) {
+  if (!isReleaseSource(record.source)) return installSourceNow(key, onProgress, acceptAccess);
   if (record.identityChange) throw identityError(key, record);
   let release;
   if (tag) {
     release = (record.releases || []).find((r) => r.tag === tag);
-    if (!release) throw new Error(`install ${key}: no release ${tag}`);
+    if (!release) throw installRefusal(`install ${key}: no release ${tag}`);
   } else {
     const latest = latestFor(record);
-    if (!latest) throw new Error(`install ${key}: no release has an asset matching ${record.template}`);
+    if (!latest) throw installRefusal(`install ${key}: no release has an asset matching ${record.template}`);
     await refuseHeld(key);
     release = latest.release;
   }
   const assets = matchAssets(release, record.template);
   if (assets.length !== 1) {
-    throw new Error(`install ${key} ${release.tag}: template ${record.template} matches ${assets.length} assets`);
+    throw installRefusal(`install ${key} ${release.tag}: template ${record.template} matches ${assets.length} assets`);
   }
   const asset = assets[0];
   onProgress(`Downloading ${asset.name}…`);
@@ -2366,13 +2383,10 @@ export const installUpdate = operation(async (key, onProgress) => {
   const v = (await trackedView()).find((x) => x.key === key);
   if (!v || v.state !== "update" || !v.canInstall || handingOffLatest(v)) return null;
   try {
-    const res = await installReleaseNow(key, undefined, onProgress);
-    await clearInstallFailure(key);
-    return res;
+    return await attemptInstall(key, undefined, onProgress);
   } catch (e) {
     // A source's re-check found a newer version that is held back: nothing to update.
     if (e.held) return null;
-    if (keepInstallFailure(e)) await rememberInstallFailure(key, e);
     throw e;
   }
 });
@@ -2406,15 +2420,13 @@ export function takeUpdateRequest(token, now = Date.now()) {
   });
 }
 
-// Installs the newest build of a CWS or update-URL record: checks again
-// (CRX URLs are version-specific), downloads the announced codebase, checks
+// Installs a CWS or update-URL build after attemptInstall rechecked it
+// (CRX URLs are version-specific). Downloads the announced codebase, checks
 // its size and SHA-256 against the announcement, verifies the CRX (for the
 // CWS also Google's publisher proof), its ID (the record's) and its version
 // (the announced one), then hands it to the browser. Returns { extensionId, version, name }.
 async function installSourceNow(key, onProgress, acceptAccess = null) {
   const what = `install ${key}`;
-  const error = (await checkSourcesNow([await getRepo(key)])).get(key);
-  if (error) throw new Error(`${what}: ${error}`);
   const record = await getRepo(key);
   const cws = record.source === "cws";
   if (record.unavailable) {

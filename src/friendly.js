@@ -12,6 +12,9 @@ const ServerName = (host) => serverName(host).replace(/^the /, "The ");
 // " as <key>" for a GitHub repo; a store, self-hosted or forge key is not worth reading.
 const asKey = (key) => (/^(?:cws|url|gitlab|forgejo):/.test(key) ? "" : ` as ${key}`);
 
+// A popup row without a retry button passes null.
+const retryHint = ({ retry }) => retry === null ? "Open Extainium for details." : `Tap ${retry || "Update"} to retry.`;
+
 const RULES = [
   // sharelist.js parseShareList / manager.js addListEntry, saveList. First: an
   // invalid line's message quotes the line, which may hold any words.
@@ -89,7 +92,7 @@ const RULES = [
   [/(?:^|: )(?:check|preview) (?:cws|url):\S+: HTTP (\d+) from (\S+)/, (m) =>
     `${ServerName(m[2])} did not answer (HTTP ${m[1]}). Try again later.`],
   [/^download (?:cws|url):\S+ \S+: HTTP (\d+) from (\S+)/, (m, ctx) =>
-    `The download from ${serverName(m[2])} failed (HTTP ${m[1]}). Tap ${ctx.retry || "Update"} to retry.`],
+    `The download from ${serverName(m[2])} failed (HTTP ${m[1]}). ${retryHint(ctx)}`],
   // store answers about the extension itself
   [/the Chrome Web Store does not know this extension/, () =>
     "The Chrome Web Store does not know this extension. It was removed from the store, or the ID is wrong."],
@@ -108,7 +111,7 @@ const RULES = [
     "The update server sent an answer Extainium cannot use. Try again later; if it stays, the extension's update feed has changed."],
   // the download is not what the server announced
   [/^install (?:cws|url):\S+: (?:downloaded \d+ bytes, the update server announced|the download's sha256 \S+ does not match)/, (m, ctx) =>
-    `The download was incomplete or changed on the way, so it was not installed. Tap ${ctx.retry || "Update"} to retry.`],
+    `The download was incomplete or changed on the way, so it was not installed. ${retryHint(ctx)}`],
   [/^install (?:cws|url):\S+: the download from (\S+) is not a CRX file/, (m) =>
     `${ServerName(m[1])} sent something that is not an extension file, so nothing was installed. Try again later.`],
   [/no proof is signed with Google's publisher key|publisher proof/, () =>
@@ -222,7 +225,7 @@ const RULES = [
   [/^update \S+: the browser did not apply (\S+)$/, (m) =>
     `The browser did not apply ${m[1]} after a restart. Try the update again.`],
   [/^download |^accept download|download of .* interrupted|download #\d+ of .* vanished|^verify (?!zip)/, (m, ctx) =>
-    `The download or its check failed. Tap ${ctx.retry || "Update"} to retry.`],
+    `The download or its check failed. ${retryHint(ctx)}`],
   // crx.js, zip.js: package parsing
   [/^parse CRX|^protobuf|^extension ID|^import signing key|^parse zip|^read zip entry|^verify zip|^read manifest|^normalize extension zip/, () =>
     "This is not a valid extension package (.crx or .zip), or the file is damaged."],
