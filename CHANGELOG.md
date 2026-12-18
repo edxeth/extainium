@@ -5,6 +5,16 @@ All notable changes to Extainium are listed here. Versions match the
 
 ## [0.3.0] - 2026-12-18
 
+Thanks to [@hongkongkiwi](https://github.com/hongkongkiwi) for the reports
+and pull requests behind these changes:
+
+- **Open in Extainium** and **Track this extension** on store listings
+  build on [#14](https://github.com/edxeth/extainium/pull/14).
+- Refusing a second card for one extension ID and naming store items in the
+  Add preview come from the review findings in [#12](https://github.com/edxeth/extainium/issues/12) and
+  [#13](https://github.com/edxeth/extainium/pull/13).
+- **Use Add to Chrome** answers the request in [#1](https://github.com/edxeth/extainium/issues/1).
+
 ### New Features
 
 - **Open or track from a store listing**: on a store listing of an extension
@@ -78,6 +88,28 @@ All notable changes to Extainium are listed here. Versions match the
 
 ## [0.2.0] - 2026-12-17
 
+Thanks to [@hongkongkiwi](https://github.com/hongkongkiwi) for these contributions.
+We adapted the following work from their pull requests and
+[their fork of Extainium](https://github.com/hongkongkiwi-browser/extainium):
+
+- Microsoft Edge Add-ons listings, from [#4](https://github.com/edxeth/extainium/pull/4).
+- Store versions with a leading zero, such as `1.03`, from
+  [#5](https://github.com/edxeth/extainium/pull/5). They reported the bug in [#2](https://github.com/edxeth/extainium/issues/2).
+- **Add this page**, the **+** badge and the page button, from
+  [#3](https://github.com/edxeth/extainium/pull/3), [#7](https://github.com/edxeth/extainium/pull/7) and the GitHub page support in
+  [#11](https://github.com/edxeth/extainium/pull/11).
+- **Update** and **Update all** in the toolbar popup, from
+  [#8](https://github.com/edxeth/extainium/issues/8) and [#9](https://github.com/edxeth/extainium/pull/9).
+- The order of install prompts that share a timestamp, from
+  [#6](https://github.com/edxeth/extainium/pull/6). A later change orders them by when the browser
+  finished each download.
+- The CI workflow that runs the tests and builds a development package,
+  from the fork's
+  [`ci.yml`](https://github.com/hongkongkiwi-browser/extainium/commit/626634c036f8b1353897ab867765bb27da257417).
+
+The Add preview and the sections of the Extensions list follow their
+proposal in [#10](https://github.com/edxeth/extainium/issues/10) and [#11](https://github.com/edxeth/extainium/pull/11).
+
 ### New Features
 
 - **GitLab and Codeberg releases**: follow, install and update extensions
@@ -135,7 +167,7 @@ All notable changes to Extainium are listed here. Versions match the
   access to the two store sites; turning it off gives them back. In 0.2.0,
   Chrome Web Store listings use the toolbar instead.
 - Added release notes to GitHub cards: when a release is offered, **What's
-  new in <tag>** opens its notes (plain text, links clickable) before you
+  new in `<tag>`** opens its notes (plain text, links clickable) before you
   update. Long notes are cut; the notes link on the card has the full text.
 - Added **Wait before offering an update** under **Files & settings** >
   **Updates** (0 days by default): a newer version is offered only once it
@@ -197,7 +229,7 @@ All notable changes to Extainium are listed here. Versions match the
   you answered the browser's prompt. The service worker now records the end of
   the download as soon as the browser reports it, instead of waiting for the
   next periodic sweep.
-- Fixed a card that kept "Chromium has not applied <version> yet" after the
+- Fixed a card that kept "Chromium has not applied `<version>` yet" after the
   browser installed that version, for example after a cancelled prompt and a
   second install of the same file. A card now counts as installed only when
   the browser runs exactly that file.
@@ -273,9 +305,10 @@ other extensions off or on.
   install"; Extainium shows that setting when an install was blocked.
 - Added a two-column layout for desktop screens.
 - Added site access requests for these sources: the browser asks once per site
-  when you track a store or self-hosted extension. If an update server
-  forwards to another site, Extainium names that site and asks for it. An
-  answer or download is refused unless every step of a redirect is https.
+  when you track a store or self-hosted extension. If a redirect fails
+  because a site needs access, Extainium can ask for that access.
+  This version checks HTTPS on the final URL and on redirects the browser
+  reports. It cannot check redirects the browser does not report.
 
 ### Changed
 
