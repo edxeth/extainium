@@ -109,7 +109,15 @@ function attentionRow(v) {
   const why = review ? `${review.tag || review.version}: ${accessReviewText(review)} Review in Extainium.`
     : v.state === "identity-change"
     ? `${v.record.identityChange.tag || v.record.identityChange.asset} installs as a new extension. Review in Extainium.`
-    : `${v.source === "cws" ? "The Chrome Web Store" : v.sourceLabel || "Its update server"} offers no build to this browser. Review in Extainium.`;
+    : v.state === "not-installed"
+      ? "Not installed yet. Install it in Extainium."
+      : v.state === "no-asset" || v.state === "ambiguous"
+        ? "Choose the release file in Extainium."
+        : v.state === "unknown"
+          ? "This extension has not been checked successfully yet. Review in Extainium."
+          : v.record && v.record.error && v.state !== "not-offered"
+            ? `${friendly(v.record.error).text} Review in Extainium.`
+            : `${v.source === "cws" ? "The Chrome Web Store" : v.sourceLabel || "Its update server"} offers no build to this browser. Review in Extainium.`;
   return h("li", { "data-key": v.key },
     avatar(v),
     h("div", { className: "row-text" },

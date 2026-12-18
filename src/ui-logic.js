@@ -206,7 +206,12 @@ export function previewTitle(d) {
 export function popupSummary(view, hasResult = () => false) {
   const reviewing = (v) => v.state === "update" && heldLatest(v);
   const updates = view.filter((v) => v.state === "update" && !reviewing(v));
-  const attention = view.filter((v) => v.state === "identity-change" || v.state === "not-offered" || reviewing(v));
+  const attention = view.filter((v) => {
+    if (v.state === "update") return reviewing(v);
+    if (["not-applied", "paused", "waiting"].includes(v.state)) return false;
+    return ["identity-change", "not-offered", "unknown", "not-installed", "no-asset", "ambiguous"].includes(v.state)
+      || !!(v.record && v.record.error && !isConversionError(v.record.error));
+  });
   const notApplied = view.filter((v) => v.state === "not-applied");
   const held = view.filter((v) => v.state === "paused" || v.state === "waiting");
   const listed = new Set([...updates, ...attention, ...notApplied]);
@@ -231,6 +236,12 @@ export function nextHoldEnd(view) {
   const ends = view.filter((v) => v.state === "waiting" && v.hold).map((v) => v.hold.until);
   return ends.length ? Math.min(...ends) : null;
 }
+
+// Update all stops after a hand-off still waiting at the prompt when the
+// platform's prompt is modal and arrives at download completion (Android /
+// Titanium); on desktop the download completes only after the prompt is answered.
+export const pauseUpdateBatch = (platform, entry) =>
+  platform === "android" && !!entry && (entry.state === "not-applied" || !!entry.pendingInstall?.promptAt);
 
 // The release notes the card of trackedView entry v shows under "What's
 // new": v.notes (a GitHub record's latest release) while that release is an

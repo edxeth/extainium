@@ -510,7 +510,11 @@ const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const show = (v) => (JSON.stringify(v) ?? String(v)).slice(0, 80);
 
 async function checkKey(where, b64) {
-  if (typeof b64 !== "string" || !BASE64_RE.test(b64)) throw new Error(`${where}: key is not base64: ${show(b64)}`);
+  if (typeof b64 !== "string" || !BASE64_RE.test(b64)) {
+    // Never include key material in an error or log line.
+    const what = typeof b64 === "string" ? `${b64.length} characters` : typeof b64;
+    throw new Error(`${where}: key is not base64 (${what})`);
+  }
   const { spki } = await importSigningKey(base64Decode(b64)).catch((e) => {
     throw new Error(`${where}: key does not import (${e.message})`);
   });

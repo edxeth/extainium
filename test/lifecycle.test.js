@@ -381,6 +381,7 @@ test("a copy the browser still holds right after the install is deleted by a qui
     for (const v of Object.values(obj)) if (v && v.removeError) errors.push(v.removeError);
   };
   await browserInstalls(env, key.id, "1.0");
+  for (let i = 0; i < 100 && !env.removed.includes(1); i++) await new Promise((r) => setTimeout(r, 5));
   assert.deepEqual(env.removed, [1]);
   assert.deepEqual(env.erased, [1]);
   assert.deepEqual(errors, []);

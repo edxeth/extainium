@@ -3,6 +3,24 @@
 All notable changes to Extainium are listed here. Versions match the
 `version` in `src/manifest.json` and the GitHub releases.
 
+## [Unreleased]
+
+### Fixed
+
+- Treats a malware flag on an installable CWS/update answer (and its preview
+  with an installed extension) as not offered, and includes a CWS codebase's
+  host in the record's needed origins.
+- Allows linking a plain-HTTP `update_url` extension to a GitHub repo.
+- Preserves a confirmation the browser reported before a download call failed;
+  confirmation no longer waits for the copy-cleanup retry; unused-origin
+  cleanup runs under the operation lock; a failed alarm step no longer skips
+  the rest of the startup chain.
+- Caps zip inflation at the declared and overall limit; keeps key material out
+  of backup errors; maps wrapped or previously unmatched lib errors in
+  `friendly`.
+- Counts unknown, uninstalled, unready and failed records as needing attention
+  in the popup; Update all stops at the Android/Titanium installer prompt.
+
 ## [0.3.0] - 2026-12-18
 
 ### New Features

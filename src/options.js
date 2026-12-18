@@ -10,7 +10,7 @@ import { isReleaseSource } from "./lib/forges.js";
 import { friendly } from "./friendly.js";
 import {
   addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, isFileInstallEvent, listFilter, lookupGate, notAppliedText,
-  offersInstall, plural, popupUpdateOrigins, noPromptText, restartTip, updateTabToken, notesOf, noteSegments, nextHoldEnd, previewAfterLookup,
+  offersInstall, pauseUpdateBatch, plural, popupUpdateOrigins, noPromptText, restartTip, updateTabToken, notesOf, noteSegments, nextHoldEnd, previewAfterLookup,
   previewTitle,
 } from "./ui-logic.js";
 import { setTheme, startTheme } from "./theme.js";
@@ -1758,12 +1758,19 @@ async function runUpdateAll() {
   show(`Updating ${plural(keys.length, "extension", "extensions")} one at a time. Each card shows its progress.`);
   let skipped = 0;
   let held = 0;
+  let promptStopped = false;
   for (const key of keys) {
     await cardAct(key, (progress) => installUpdate(key, progress).then((done) => {
       if (!done) skipped++;
       else if (done.accessReview) held++;
       return null;
     }), "Update");
+    const entry = (await trackedView().catch(() => [])).find((v) => v.key === key);
+    if (pauseUpdateBatch(env.platform, entry)) {
+      promptStopped = true;
+      break;
+    }
   }
-  show(`Updates finished${skipped ? `; ${plural(skipped, "extension had", "extensions had")} nothing to update any more` : ""}${held ? `; ${plural(held, "update wants", "updates want")} new access and waits on its card` : ""}. A card that failed says why.`, close);
+  show(`Updates finished${promptStopped ? "; paused at the browser's Add extension prompt, update the rest after answering it"
+    : ""}${skipped ? `; ${plural(skipped, "extension had", "extensions had")} nothing to update any more` : ""}${held ? `; ${plural(held, "update wants", "updates want")} new access and waits on its card` : ""}. A card that failed says why.`, close);
 }

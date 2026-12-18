@@ -10,7 +10,7 @@ import { newRecord, newSourceRecord } from "../src/lib/store.js";
 import { CWS_ORIGINS } from "../src/lib/sources.js";
 import { updatesXml } from "../scripts/release-files.js";
 import {
-  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, restartTip, isFileInstallEvent, listFilter, listGroups, lookupGate, offersInstall, popupSummary,
+  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, restartTip, isFileInstallEvent, listFilter, listGroups, lookupGate, offersInstall, pauseUpdateBatch, popupSummary,
   previewTitle,
   popupUpdateOrigins, popupUpdates, updateQueue, updateTabHash, updateTabToken, waitingForBrowser,
 } from "../src/ui-logic.js";
@@ -103,6 +103,30 @@ test("the popup summary counts a store record the server offers no build of as n
   const summary = popupSummary(view);
   assert.deepEqual([summary.state, summary.attention.map((v) => v.key), summary.headline], ["attention", [`cws:${MV2_UBO}`], "1 extension needs attention"]);
   assert.equal(popupSummary([]).state, "empty");
+});
+
+test("the popup summary counts unknown, uninstalled, unready and failed records as needing attention", () => {
+  const view = [
+    { key: "unknown", state: "unknown", record: {} },
+    { key: "missing", state: "not-installed", record: {} },
+    { key: "noasset", state: "no-asset", record: {} },
+    { key: "amb", state: "ambiguous", record: {} },
+    { key: "failed", state: "current", record: { error: "check cws:abc: HTTP 503 from clients2.google.com" } },
+    { key: "ok", state: "current", record: { error: null } },
+    { key: "held", state: "paused", record: {} },
+  ];
+  const summary = popupSummary(view);
+  assert.equal(summary.state, "attention");
+  assert.deepEqual(summary.attention.map((v) => v.key), ["unknown", "missing", "noasset", "amb", "failed"]);
+  assert.deepEqual(summary.updates, []);
+});
+
+test("Update all pauses at the browser prompt only on Android", () => {
+  const pending = { state: "not-applied", pendingInstall: { promptAt: 1 } };
+  assert.equal(pauseUpdateBatch("android", pending), true);
+  assert.equal(pauseUpdateBatch("desktop", pending), false);
+  assert.equal(pauseUpdateBatch("android", { state: "update" }), false);
+  assert.equal(pauseUpdateBatch("android", undefined), false);
 });
 
 // Requirement: an update not applied yet is neither an update to install nor "all up to date".
