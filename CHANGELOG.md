@@ -5,21 +5,34 @@ All notable changes to Extainium are listed here. Versions match the
 
 ## [Unreleased]
 
+Thanks to [@hongkongkiwi](https://github.com/hongkongkiwi) for
+[#18](https://github.com/edxeth/extainium/pull/18), which addressed
+[#19](https://github.com/edxeth/extainium/issues/19).
+
 ### Fixed
 
-- Treats a malware flag on an installable CWS/update answer (and its preview
-  with an installed extension) as not offered, and includes a CWS codebase's
-  host in the record's needed origins.
-- Allows linking a plain-HTTP `update_url` extension to a GitHub repo.
-- Preserves a confirmation the browser reported before a download call failed;
-  confirmation no longer waits for the copy-cleanup retry; unused-origin
-  cleanup runs under the operation lock; a failed alarm step no longer skips
-  the rest of the startup chain.
-- Caps zip inflation at the declared and overall limit; keeps key material out
-  of backup errors; maps wrapped or previously unmatched lib errors in
-  `friendly`.
-- Counts unknown, uninstalled, unready and failed records as needing attention
-  in the popup; Update all stops at the Android/Titanium installer prompt.
+- A malware warning now appears on the card and in the Add preview even
+  when the extension is already installed. Extainium no longer offers a
+  flagged build for installation.
+- Chrome Web Store updates now ask for access to the download host when
+  it differs from the update server. Cleanup keeps permissions needed by
+  queued additions.
+- Installed extensions with a plain-HTTP `update_url` can now be linked
+  to a GitHub repository.
+- Extainium keeps browser installation confirmations while reporting
+  download or storage failures separately. Confirmation no longer waits
+  for a retry to delete the downloaded copy.
+- A failed alarm setup no longer prevents the remaining startup checks.
+- Extainium rejects ZIP archives that declare more than 256 MiB in total
+  before unpacking them. Each file must also fit its declared size.
+- Backup errors no longer expose signing key material. More errors explain
+  what to do next, including when saved data requires a newer version.
+- The popup no longer says everything is up to date when an extension
+  needs attention. When versions cannot be compared, it no longer says
+  the check failed.
+- On Android, **Update all** pauses when the current download can open
+  an installer prompt, not because of an older attempt. If Extainium
+  cannot read the installer state, it stops and shows the error.
 
 ## [0.3.0] - 2026-12-18
 
