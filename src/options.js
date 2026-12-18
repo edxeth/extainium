@@ -9,7 +9,7 @@ import { isPackageAsset, matchAssets } from "./lib/releases.js";
 import { isReleaseSource } from "./lib/forges.js";
 import { friendly } from "./friendly.js";
 import {
-  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, isFileInstallEvent, listFilter, lookupGate, notAppliedText,
+  addOrigins, askOrigins, canReloadSelf, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, isFileInstallEvent, listFilter, lookupGate, notAppliedText,
   offersInstall, pauseUpdateBatch, plural, popupUpdateOrigins, noPromptText, restartTip, updateTabToken, notesOf, noteSegments, nextHoldEnd, previewAfterLookup,
   previewTitle,
 } from "./ui-logic.js";
@@ -436,7 +436,8 @@ function accessNotice(v, review, title, needs) {
 // prompt appeared; the entry stays until
 // the browser's evidence resolves it or a browser start ends it. On desktop
 // a Not applied yet line has a tip on applying it now (restartTip).
-function pendingLine(pending, title) {
+function pendingLine(v, title) {
+  const pending = v.pendingInstall;
   if (pending.promptAt === null) {
     return h("p", { className: "card-status" }, h("span", { className: "spinner", "aria-hidden": "true" }),
       `Waiting for the browser to confirm ${pending.version}…`);
@@ -445,6 +446,14 @@ function pendingLine(pending, title) {
   return [
     h("p", { className: "card-status" }, pending.noPrompt ? noPromptText(pending.version) : notAppliedText(title, pending.version)),
     tip ? h("p", { className: "hint" }, tip) : null,
+    canReloadSelf(v, chrome.runtime.id)
+      ? h("div", { className: "card-actions" },
+          h("button", {
+            className: "primary", "data-ctl": "restart",
+            "aria-label": `Restart Extainium to apply ${pending.version}`,
+            onclick: () => chrome.runtime.reload(),
+          }, "Restart Extainium"))
+      : null,
   ];
 }
 
@@ -512,6 +521,8 @@ function card(v) {
   // to-do on the "No asset" card, not a failed check. Once a template is set it is stale.
   const converted = isConversionError(record.error);
   const checkError = converted ? null : record.error;
+  const installError = !status.error && !status.busy && record.installError
+    ? friendly(record.installError.message, { retry: "Update" }) : null;
   const failed = !!checkError;
 
   const installed = ext
@@ -635,8 +646,9 @@ function card(v) {
             h("button", { "data-ctl": "grant", "aria-label": `Allow access for ${title}`, onclick: check }, "Allow access")))
       : null,
     checkError ? errorLine("check-error", friendly(checkError, { retry: "Check" })) : null,
+    installError ? errorLine("install-error", installError) : null,
     status.text ? h("p", { className: "card-status" }, status.busy ? h("span", { className: "spinner", "aria-hidden": "true" }) : null, status.text) : null,
-    !status.busy && !status.text && pendingInstall ? pendingLine(pendingInstall, title) : null,
+    !status.busy && !status.text && pendingInstall ? pendingLine(v, title) : null,
     status.error ? errorLine("card-error", status.error) : null,
     review && !status.busy ? accessNotice(v, review, title, needs) : null,
     (releases && !record.template) || (canInstall && !review)

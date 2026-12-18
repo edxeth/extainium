@@ -681,6 +681,20 @@ test("the badge drops an update once its prompt showed and counts it again when 
   }
 });
 
+test("an update a browser start did not apply is recorded locally and cleared by the next hand-off", async () => {
+  const { env } = await updateSetup();
+  await installRelease(K);
+  await sleep(30);
+  await reconcileInstalls({ startedAt: Date.now() + 1 });
+  let [view] = await trackedView();
+  assert.equal(view.state, "update");
+  assert.equal(view.record.installError.version, "1.0");
+  assert.equal(view.record.installError.message, "update o/r: the browser did not apply 1.0");
+  await installRelease(K);
+  [view] = await trackedView();
+  assert.equal("installError" in view.record, false);
+});
+
 // F12 (lib side): an install from a file follows the same rules.
 test("handOffState is pending for every unconfirmed file install after its prompt, confirmed by evidence, and null once ended", async () => {
   const { env, key, crx } = await updateSetup();

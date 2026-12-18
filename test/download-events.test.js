@@ -130,6 +130,8 @@ test("an Update all tab's hand-off whose download is interrupted after the tab c
   assert.deepEqual([e.downloadDone, e.version, e.signedWith], [true, null, null], "ended: installs nothing");
   const [view] = await worker.trackedView();
   assert.deepEqual([view.state, view.pendingInstall], ["update", null], "offered again, no Waiting line");
+  assert.equal(view.record.installError.version, "1.0");
+  assert.match(view.record.installError.message, /^download o\/r 1\.0: interrupted$/);
 });
 
 // Desktop: no prompt held the download (refused, or saved as a plain file);

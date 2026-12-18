@@ -10,7 +10,7 @@ import { newRecord, newSourceRecord } from "../src/lib/store.js";
 import { CWS_ORIGINS } from "../src/lib/sources.js";
 import { updatesXml } from "../scripts/release-files.js";
 import {
-  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, restartTip, isFileInstallEvent, listFilter, listGroups, lookupGate, offersInstall, pauseUpdateBatch, popupSummary,
+  addOrigins, askOrigins, canReloadSelf, cardId, checkLine, fileInstallStatus, restartTip, isFileInstallEvent, isSelfEntry, listFilter, listGroups, lookupGate, notAppliedSuffix, offersInstall, pauseUpdateBatch, popupSummary,
   previewTitle,
   popupUpdateOrigins, popupUpdates, updateQueue, updateTabHash, updateTabToken, waitingForBrowser,
 } from "../src/ui-logic.js";
@@ -127,6 +127,27 @@ test("Update all pauses at the browser prompt only on Android", () => {
   assert.equal(pauseUpdateBatch("desktop", pending), false);
   assert.equal(pauseUpdateBatch("android", { state: "update" }), false);
   assert.equal(pauseUpdateBatch("android", undefined), false);
+});
+
+// Extainium's own pending update after its prompt offers Restart (reload), not
+// for another extension's hand-off, a download in progress, or an unprompted one.
+test("only Extainium's own prompted pending update offers a restart", () => {
+  const self = "s".repeat(32);
+  const v = {
+    record: { extensionId: self }, state: "not-applied",
+    pendingInstall: { version: "0.3.3", promptAt: 100 },
+  };
+  assert.equal(isSelfEntry(v, self), true);
+  assert.equal(isSelfEntry({ record: { id: self } }, self), true);
+  assert.equal(isSelfEntry({ record: { extensionId: "x" } }, self), false);
+  assert.equal(isSelfEntry(v, undefined), false);
+  assert.equal(canReloadSelf(v, self), true);
+  assert.equal(notAppliedSuffix(v, self), " · not applied yet · restart to apply");
+  assert.equal(canReloadSelf({ ...v, state: "update" }, self), false);
+  assert.equal(canReloadSelf({ ...v, pendingInstall: { version: "0.3.3", promptAt: null } }, self), false);
+  assert.equal(canReloadSelf({ ...v, pendingInstall: { version: "0.3.3", promptAt: 100, noPrompt: true } }, self), false);
+  assert.equal(canReloadSelf(v, "o".repeat(32)), false);
+  assert.equal(notAppliedSuffix({ ...v, record: { extensionId: "x" } }, self), " · not applied yet");
 });
 
 // Requirement: an update not applied yet is neither an update to install nor "all up to date".

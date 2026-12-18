@@ -109,6 +109,25 @@ test("installing a CWS record hands off the announced CRX after its checks; onIn
   assert.equal(view.pendingInstall, null);
 });
 
+test("a failed install is recorded on the record and the next successful install clears it", async () => {
+  const env = profile();
+  fakeGithub([]);
+  const crx = fixtureBytes("cws-just-black-3.crx");
+  const tampered = crx.slice();
+  tampered[tampered.length - 100] ^= 1;
+  fakeUpdateServers({ cws: { [JUST_BLACK]: REAL_APPS.get(JUST_BLACK) }, files: { [JUST_BLACK_CODEBASE]: tampered } });
+  await addRepo(JUST_BLACK);
+  await assert.rejects(installRelease(JB_KEY), /does not match the announced/);
+  let record = env.store[`repo:${JB_KEY}`];
+  assert.equal(record.installError.version, "3");
+  assert.match(record.installError.message, /does not match the announced/);
+  assert.ok(Number.isFinite(record.installError.at));
+  fakeUpdateServers({ cws: { [JUST_BLACK]: REAL_APPS.get(JUST_BLACK) }, files: { [JUST_BLACK_CODEBASE]: crx } });
+  await installRelease(JB_KEY);
+  record = env.store[`repo:${JB_KEY}`];
+  assert.equal("installError" in record, false, "the successful hand-off clears the failure");
+});
+
 test("a CWS download that differs from the announcement, lacks the publisher proof or is another extension is not handed off", async () => {
   const crx = fixtureBytes("cws-just-black-3.crx");
   const tampered = crx.slice();

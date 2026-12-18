@@ -493,6 +493,24 @@ export function waitingForBrowser(v) {
   return sameVersion(v.pendingInstall.version, v.latest.version);
 }
 
+// True when trackedView entry v is Extainium's own record (selfId is
+// chrome.runtime.id). A source record keeps its ID in extensionId and id; a
+// GitHub/forge record linked to Extainium keeps it in extensionId.
+export const isSelfEntry = (v, selfId) => !!selfId && !!v && !!v.record
+  && (v.record.extensionId === selfId || v.record.id === selfId);
+
+// True when v is Extainium's own hand-off after its prompt (not read as
+// unprompted) that the browser has not applied yet: reloading Extainium applies
+// its pending update (chrome.runtime.reload), without restarting the browser.
+export const canReloadSelf = (v, selfId) => isSelfEntry(v, selfId) && v.state === "not-applied"
+  && !!v.pendingInstall && v.pendingInstall.promptAt !== null && !v.pendingInstall.noPrompt;
+
+// The popup row's pending status tail: a self-update that a reload can apply
+// says to restart; other pending hand-offs keep the plain not-applied text.
+export const notAppliedSuffix = (v, selfId) => canReloadSelf(v, selfId)
+  ? " · not applied yet · restart to apply"
+  : " · not applied yet";
+
 // ---- Share list import (lib previewList items) ----
 
 // The host permissions the import asks for in its click: every host an entry

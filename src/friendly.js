@@ -215,6 +215,12 @@ const RULES = [
   [/^verify (?!zip:).*?: (?:the header has no signed crx_id|the signed crx_id has|an? (?:RSA|ECDSA) proof lacks|the key of (?:RSA|ECDSA) proof|the (?:RSA|ECDSA) signature of key|no proof's key derives)/, () =>
     "The file's signature does not check out: it may be damaged or tampered with, so it was not installed. Download it again, or ask its author."],
   // github.js getBytes / verify, install.js downloads
+  [/^download \S+(?: \S+)?: interrupted$/, () =>
+    "The download was interrupted, so nothing was installed. Check the connection, then try again."],
+  [/^download \S+: the download did not start$/, () =>
+    "The download did not start, so nothing was installed. Try the update again."],
+  [/^update \S+: the browser did not apply (\S+)$/, (m) =>
+    `The browser did not apply ${m[1]} after a restart. Try the update again.`],
   [/^download |^accept download|download of .* interrupted|download #\d+ of .* vanished|^verify (?!zip)/, (m, ctx) =>
     `The download or its check failed. Tap ${ctx.retry || "Update"} to retry.`],
   // crx.js, zip.js: package parsing

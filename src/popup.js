@@ -1,12 +1,13 @@
 import { installUpdate, requestUpdates, trackedView, whenQueued } from "./lib/manager.js";
 import { friendly } from "./friendly.js";
-import { cardId, checkLine, plural, popupPageOffer, popupSummary, popupUpdates, updateQueue, updateTabHash, waitingForBrowser } from "./ui-logic.js";
+import { canReloadSelf, cardId, checkLine, notAppliedSuffix, plural, popupPageOffer, popupSummary, popupUpdates, updateQueue, updateTabHash, waitingForBrowser } from "./ui-logic.js";
 import { startTheme } from "./theme.js";
 import { pageOptionsUrl } from "./page-button.js";
 import { listingAction, listingIdentityChanged } from "./store-listing-state.js";
 import { accessReviewOf, accessReviewText, nextHoldEnd } from "./ui-logic.js";
 
 const $ = (id) => document.getElementById(id);
+const selfId = chrome.runtime.id;
 
 function h(tag, props = {}, ...children) {
   const el = document.createElement(tag);
@@ -83,6 +84,27 @@ function updateButton(v) {
   }, busy ? "Updating…" : "Update");
 }
 
+// The popup's stored failure note for v (record.installError), unless the row
+// already shows its live Update result.
+function failureNote(v) {
+  const failure = v.record && v.record.installError;
+  if (!failure || updates.row(v.key)) return null;
+  const f = friendly(failure.message, { retry: "Update" });
+  return h("span", { className: "row-error error" }, f.text,
+    f.detail && f.detail !== f.text ? h("span", { className: "detail" }, f.detail) : null);
+}
+
+// A pending self-update the browser has not applied yet: reload Extainium to
+// apply its pending update without restarting the browser.
+function restartButton(v) {
+  const version = v.pendingInstall && v.pendingInstall.version;
+  return h("button", {
+    className: "row-action primary", "data-ctl": "restart",
+    "aria-label": `Restart Extainium to apply ${version || "the update"}`,
+    onclick: () => chrome.runtime.reload(),
+  }, "Restart");
+}
+
 function row(v, action = null) {
   // github: the release tag; cws, updateUrl: the CRX version.
   const latest = v.latest.tag || v.latest.version;
@@ -96,8 +118,9 @@ function row(v, action = null) {
         h("span", { "aria-hidden": "true" }, " → "), h("span", { className: "visually-hidden" }, ", latest "),
         h("span", { className: "to" }, latest),
         v.sourceLabel ? ` · ${v.sourceLabel}` : null,
-        v.state === "not-applied" ? " · not applied yet" : pending ? " · waiting for the browser" : null),
-      rowNote(v.key)),
+        v.state === "not-applied" ? notAppliedSuffix(v, selfId) : pending ? " · waiting for the browser" : null),
+      rowNote(v.key),
+      failureNote(v)),
     action);
 }
 
@@ -123,7 +146,8 @@ function attentionRow(v) {
     h("div", { className: "row-text" },
       h("strong", {}, titleOf(v)),
       h("span", { className: "versions-line attention" }, why),
-      rowNote(v.key)));
+      rowNote(v.key),
+      failureNote(v)));
 }
 
 // An entry no other row lists (current or held now) that its row's Update
@@ -134,7 +158,8 @@ function resultRow(v) {
     h("div", { className: "row-text" },
       h("strong", {}, titleOf(v)),
       v.ext ? h("span", { className: "versions-line" }, h("span", { className: "visually-hidden" }, "Installed "), v.ext.version) : null,
-      rowNote(v.key)));
+      rowNote(v.key),
+      failureNote(v)));
 }
 
 // The updates listed now, for Update all.
@@ -168,7 +193,7 @@ async function renderNow() {
   // Rows are rebuilt: focus goes back to the same control of the same row.
   const active = document.activeElement;
   const focusKey = active && active.dataset && active.dataset.ctl && active.closest("[data-key]")?.dataset.key;
-  $("updates").replaceChildren(...listed.map((v) => row(v, updateButton(v))), ...attention.map(attentionRow), ...notApplied.map((v) => row(v)), ...results.map(resultRow));
+  $("updates").replaceChildren(...listed.map((v) => row(v, updateButton(v))), ...attention.map(attentionRow), ...notApplied.map((v) => row(v, canReloadSelf(v, selfId) ? restartButton(v) : null)), ...results.map(resultRow));
   if (focusKey && !active.isConnected) {
     $("updates").querySelector(`[data-key="${CSS.escape(focusKey)}"] [data-ctl="${CSS.escape(active.dataset.ctl)}"]`)?.focus({ preventScroll: true });
   }
