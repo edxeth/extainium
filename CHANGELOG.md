@@ -5,15 +5,15 @@ All notable changes to Extainium are listed here. Versions match the
 
 ## [Unreleased]
 
-- The optional **Add to Extainium** button now includes Chrome Web Store
-  listings where the browser allows it. The toolbar remains available
-  when the browser restricts changes to store pages.
-- On a store listing of an extension you already track (from any source),
-  the toolbar icon shows **✓** and the popup offers **Open in Extainium**,
-  which opens its card; for an installed extension you don't track yet it
-  offers **Track this extension**. Other supported pages keep **+**.
-  The page button keeps its generic label so the site doesn't learn your
-  tracking status. Tracking still requires confirmation in the preview.
+### Added
+
+- Added **✓** and **Open in Extainium** on a store listing of an extension
+  you already track (from any source, matched by its ID): the toolbar icon
+  shows **✓** and the popup's button opens its card. For an installed
+  extension you don't track yet the popup offers **Track this extension**.
+  Other supported pages keep **+**. The page button keeps its generic label
+  so the site doesn't learn your tracking status, and tracking still
+  requires confirmation in the preview.
 - Added **Use Add to Chrome**, an optional setting under the page button
   (off by default, Chrome Web Store only): when Extainium recognizes a
   listing's enabled **Add to Chrome** button, tapping it opens Extainium's
@@ -21,6 +21,46 @@ All notable changes to Extainium are listed here. Versions match the
   installed without confirmation. Otherwise the separate **Add to
   Extainium** button shows. No new permissions; browser restrictions on
   store pages still apply.
+- Added names for store items that are not installed yet: the readable part
+  of a Chrome Web Store or Edge Add-ons link (`…/detail/<name>/<id>`) names
+  the item in the Add preview and on its card, also when the link comes
+  from the page you are on, instead of only its extension ID. The browser's
+  name replaces it once the extension is installed; the ID still decides
+  what is tracked.
+
+### Changed
+
+- The optional **Add to Extainium** button now includes Chrome Web Store
+  listings where the browser allows it. The toolbar remains available
+  when the browser restricts changes to store pages. A browser that refuses
+  the button on the Chrome Web Store keeps it on the other sites.
+
+### Fixed
+
+- Fixed duplicate tracking when confirming an ID change, installing a
+  release or tracking a local file. If another card already tracks the ID,
+  Extainium now refuses the change and keeps any pending ID change for review.
+- Fixed invalid release file choices creating a tracked entry. Extainium
+  now asks you to choose a valid file before adding the repository.
+- Fixed the ID change notice of an extension installed from a local file
+  suggesting pre-releases or another release file; it now says to choose a
+  file signed with the extension's original key.
+- Fixed a GitHub, GitLab or Codeberg card showing up to date after a browser restart that may
+  have applied a different build of the same version than the one Extainium
+  last confirmed. The card now offers the latest release again unless it is
+  older than the confirmed one, and keeps showing a hand-off that is still
+  uncertain.
+- Fixed the check for new access before an update relying on the access
+  recorded for a build that may no longer be running (after such a restart,
+  or after the browser installed that version from outside Extainium). An
+  update that asks for access the running build may not hold is now shown
+  for review again.
+- Fixed the result of a popup row's **Update** disappearing when its
+  re-check found the extension already current; the row now stays with its
+  message or error.
+- Fixed Edge Add-ons cards labelling their store listing link **Update
+  feed** and showing the listing as **Update URL**; the link now reads
+  **Store page** and the facts show the Edge update address.
 
 ## [0.2.0] - 2026-12-17
 
