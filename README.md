@@ -96,7 +96,7 @@ stays dismissed across updates.
   browser prompt, so it cannot run the whole list itself. A popup update that
   needs access to a site also continues in that tab, which asks for the
   access first (**Allow and update**). A failed update says why on its row or
-  card.
+  card and stays there until a later attempt succeeds.
 - **More access:** before an update goes to the browser, Extainium compares
   the access the new version asks for (permissions, host permissions,
   content script sites) with what the installed extension holds, as the
@@ -310,6 +310,14 @@ install or the new version; after a browser restart without it, the card
 offers the update again. When two different builds of one version wait, the
 browser's report does not say which one it installed, so Extainium records
 only the version. Extainium never turns other extensions off or on.
+
+For Extainium's own pending update, the popup row and card also offer
+**Restart Extainium**: it reloads Extainium (`chrome.runtime.reload()`), which
+applies Chromium's pending update without restarting the browser. If it is
+still pending after that, restart the browser with `chrome://restart`. A
+download the browser interrupted or an update a browser restart did not apply
+is kept locally as a failed update on the card and popup, with the reason and a
+retry hint, until the next successful hand-off.
 
 ### How the install works on Titanium
 

@@ -9,8 +9,8 @@ import { isPackageAsset, matchAssets } from "./lib/releases.js";
 import { isReleaseSource } from "./lib/forges.js";
 import { friendly } from "./friendly.js";
 import {
-  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, isFileInstallEvent, listFilter, lookupGate, notAppliedText,
-  offersInstall, runUpdateBatch, plural, popupUpdateOrigins, noPromptText, restartTip, updateTabToken, notesOf, noteSegments, nextHoldEnd, previewAfterLookup,
+  addOrigins, askOrigins, canReloadSelf, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, isFileInstallEvent, listFilter, lookupGate, notAppliedText,
+  cardErrors, installLabelFor, runUpdateBatch, plural, popupUpdateOrigins, noPromptText, restartTip, updateTabToken, notesOf, noteSegments, nextHoldEnd, previewAfterLookup,
   previewTitle, sourceLatest,
 } from "./ui-logic.js";
 import { setTheme, startTheme } from "./theme.js";
@@ -242,7 +242,7 @@ async function cardAct(key, fn, retry) {
     console.error(e);
     const error = friendly(e, { retry });
     announce(error.text, true);
-    set({ error });
+    set({ error, checkError: e.checkError });
   }
   await render();
   focusMemo = null;
@@ -436,7 +436,8 @@ function accessNotice(v, review, title, needs) {
 // prompt appeared; the entry stays until
 // the browser's evidence resolves it or a browser start ends it. On desktop
 // a Not applied yet line has a tip on applying it now (restartTip).
-function pendingLine(pending, title) {
+function pendingLine(v, title) {
+  const pending = v.pendingInstall;
   if (pending.promptAt === null) {
     return h("p", { className: "card-status" }, h("span", { className: "spinner", "aria-hidden": "true" }),
       `Waiting for the browser to confirm ${pending.version}…`);
@@ -445,6 +446,14 @@ function pendingLine(pending, title) {
   return [
     h("p", { className: "card-status" }, pending.noPrompt ? noPromptText(pending.version) : notAppliedText(title, pending.version)),
     tip ? h("p", { className: "hint" }, tip) : null,
+    canReloadSelf(v, chrome.runtime.id)
+      ? h("div", { className: "card-actions" },
+          h("button", {
+            className: "primary", "data-ctl": "restart",
+            "aria-label": `Restart Extainium to apply ${pending.version}`,
+            onclick: () => chrome.runtime.reload(),
+          }, "Restart Extainium"))
+      : null,
   ];
 }
 
@@ -505,19 +514,18 @@ function card(v) {
   const name = v.repoName || title;
   const needs = v.needsOrigins || [];
   const titleId = `title-${key}`;
-  const installLabel = state === "update" ? "Update" : state === "not-installed" ? "Install" : state === "not-applied" ? "Install again" : "Reinstall";
   const identity = state === "identity-change";
   const link = releases ? null : storeLinks(v);
-  // The lib's canInstall: a downloadable build (a self-hosted "noupdate" has none).
-  const canInstall = offersInstall(v);
   // An update held for more access: its notice holds the install actions.
   // Also on a held-back card for a release picked under More, and for a release
   // other than an installable latest (accessReviewOf decides).
   const review = !identity ? accessReviewOf(v) : null;
+  const installLabel = installLabelFor(v, review);
   // A migration that could not convert the pattern asks for the asset again: a
   // to-do on the "No asset" card, not a failed check. Once a template is set it is stale.
   const converted = isConversionError(record.error);
-  const checkError = converted ? null : record.error;
+  const { check: checkError, install, live } = cardErrors(record, status);
+  const installError = install ? friendly(install, { retry: installLabel }) : null;
   const failed = !!checkError;
 
   const installed = ext
@@ -636,14 +644,15 @@ function card(v) {
             h("button", { "data-ctl": "grant", "aria-label": `Allow access for ${title}`, onclick: check }, "Allow access")))
       : null,
     checkError ? errorLine("check-error", friendly(checkError, { retry: "Check" })) : null,
+    installError ? errorLine("install-error", installError) : null,
     status.text ? h("p", { className: "card-status" }, status.busy ? h("span", { className: "spinner", "aria-hidden": "true" }) : null, status.text) : null,
-    !status.busy && !status.text && pendingInstall ? pendingLine(pendingInstall, title) : null,
-    status.error ? errorLine("card-error", status.error) : null,
+    !status.busy && !status.text && pendingInstall ? pendingLine(v, title) : null,
+    live ? errorLine("card-error", live) : null,
     review && !status.busy ? accessNotice(v, review, title, needs) : null,
-    (releases && !record.template) || (canInstall && !review)
+    (releases && !record.template) || installLabel
       ? h("div", { className: "card-actions" },
           releases && !record.template ? h("button", { className: "primary", "data-ctl": "choose-main", "aria-label": `Choose asset for ${title}`, onclick: () => openPicker(key) }, "Choose asset") : null,
-          canInstall && !review
+          installLabel
             ? h("button", {
                 className: state === "update" || state === "not-installed" ? "primary" : "",
                 "data-ctl": "install", "aria-label": `${installLabel} ${title}`,

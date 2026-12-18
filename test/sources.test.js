@@ -59,6 +59,40 @@ const browserInstalls = (env, id, version, name = "Example") => {
 const appXml = (id, { version = "1.0", codebase = `https://clients2.googleusercontent.com/crx/blobs/X/${id.toUpperCase()}.crx`, hash = "0".repeat(64), size = 1 } = {}) =>
   `<app appid="${id}" cohort="1::" cohortname="" status="ok"><updatecheck _esbAllowlist="true" codebase="${codebase}" fp="1.${hash}" hash_sha256="${hash}" protected="0" size="${size}" status="ok" version="${version}"/></app>`;
 
+for (const [key, source] of [
+  [JB_KEY, newSourceRecord("cws", JUST_BLACK)],
+  [`url:${UBO}`, newSourceRecord("updateUrl", UBO, { updateUrl: UBO_UPDATE_URL })],
+]) {
+  test(`a failed preliminary ${source.source} check records only a check error`, async () => {
+    const env = profile({ grant: false });
+    env.store[`repo:${key}`] = source;
+    await assert.rejects(installRelease(key), (e) => {
+      assert.match(e.message, /no host permission/);
+      assert.equal(e.checkError, env.store[`repo:${key}`].error);
+      return true;
+    });
+    const record = env.store[`repo:${key}`];
+    assert.match(record.error, /no host permission/);
+    assert.equal(record.installError, undefined);
+  });
+}
+
+for (const install of [installRelease, manager.installUpdate]) {
+  test(`a browser version lookup failure preserves the previous install failure via ${install === installRelease ? "installRelease" : "installUpdate"}`, async () => {
+    const env = profile({ extensions: [cwsExt(JUST_BLACK, "1.0")] });
+    const previous = { at: 1, version: "2.0", message: "verify archive: signature failed" };
+    env.store[`repo:${JB_KEY}`] = {
+      ...newSourceRecord("cws", JUST_BLACK), installError: previous,
+      latest: { version: "2.0", codebase: JUST_BLACK_CODEBASE, size: null, hash: null },
+    };
+    env.userAgent = "No version";
+    await assert.rejects(install(JB_KEY), /read browser version/);
+    const record = env.store[`repo:${JB_KEY}`];
+    assert.deepEqual(record.installError, previous);
+    assert.match(record.error, /read browser version/);
+  });
+}
+
 // ---- CWS: add, check, view ----
 
 // Contract: check = GET update2/crx?response=updatecheck&acceptformat=crx3&prodversion=<browser>&x=id=..&v=..&uc.
@@ -109,6 +143,25 @@ test("installing a CWS record hands off the announced CRX after its checks; onIn
   assert.equal(view.pendingInstall, null);
 });
 
+test("a failed install is recorded on the record and the next successful install clears it", async () => {
+  const env = profile();
+  fakeGithub([]);
+  const crx = fixtureBytes("cws-just-black-3.crx");
+  const tampered = crx.slice();
+  tampered[tampered.length - 100] ^= 1;
+  fakeUpdateServers({ cws: { [JUST_BLACK]: REAL_APPS.get(JUST_BLACK) }, files: { [JUST_BLACK_CODEBASE]: tampered } });
+  await addRepo(JUST_BLACK);
+  await assert.rejects(installRelease(JB_KEY), /does not match the announced/);
+  let record = env.store[`repo:${JB_KEY}`];
+  assert.equal(record.installError.version, "3");
+  assert.match(record.installError.message, /does not match the announced/);
+  assert.ok(Number.isFinite(record.installError.at));
+  fakeUpdateServers({ cws: { [JUST_BLACK]: REAL_APPS.get(JUST_BLACK) }, files: { [JUST_BLACK_CODEBASE]: crx } });
+  await installRelease(JB_KEY);
+  record = env.store[`repo:${JB_KEY}`];
+  assert.equal("installError" in record, false, "the successful hand-off clears the failure");
+});
+
 test("a CWS download that differs from the announcement, lacks the publisher proof or is another extension is not handed off", async () => {
   const crx = fixtureBytes("cws-just-black-3.crx");
   const tampered = crx.slice();
@@ -152,7 +205,10 @@ test("a store answer of noupdate shows the extension as not offered, keeps the m
   ]);
   assert.equal(views[0].title, "uBlock Origin");
   assert.deepEqual(views.map((v) => v.canInstall), [false, false]);
+  const previous = { at: 1, version: "2", message: "verify archive: signature failed" };
+  env.store[`repo:cws:${MV2_UBO}`].installError = previous;
   await assert.rejects(installRelease(`cws:${MV2_UBO}`), /^Error: install cws:\w+: the Chrome Web Store offers no build of this extension to this browser$/);
+  assert.deepEqual(env.store[`repo:cws:${MV2_UBO}`].installError, previous);
   assert.equal(env.handedOff.length, 0);
 });
 

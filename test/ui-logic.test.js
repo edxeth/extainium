@@ -10,9 +10,9 @@ import { newRecord, newSourceRecord } from "../src/lib/store.js";
 import { CWS_ORIGINS, EDGE_UPDATE_URL } from "../src/lib/sources.js";
 import { updatesXml } from "../scripts/release-files.js";
 import {
-  addOrigins, askOrigins, cardId, checkLine, fileInstallStatus, restartTip, isFileInstallEvent, listFilter, listGroups, lookupGate, offersInstall, popupSummary, runUpdateBatch,
+  addOrigins, askOrigins, canReloadSelf, cardId, checkLine, fileInstallStatus, restartTip, isFileInstallEvent, isSelfEntry, listFilter, listGroups, lookupGate, notAppliedSuffix, installLabelFor, offersInstall, runUpdateBatch, popupSummary,
   previewTitle, sourceLatest,
-  popupUpdateOrigins, popupUpdates, updateQueue, updateTabHash, updateTabToken, waitingForBrowser,
+  cardErrors, popupRowErrors, popupUpdateOrigins, popupUpdates, updateQueue, updateTabHash, updateTabToken, waitingForBrowser,
 } from "../src/ui-logic.js";
 import { fakeChrome, fakeGithub } from "./helpers/fake-chrome.js";
 import { JUST_BLACK, REAL_APPS, fakeUpdateServers, fixtureText } from "./helpers/fake-update.js";
@@ -103,6 +103,19 @@ test("card ids differ for every two record keys, also where GitHub names differ 
   );
   fc.assert(fc.property(key, key, (a, b) => a === b || cardId(a) !== cardId(b)));
   fc.assert(fc.property(key, (k) => /^card-[A-Za-z0-9_]*$/.test(cardId(k))));
+});
+
+test("the saved failure names the card's install action only when offered", () => {
+  const view = { canInstall: true, state: "current" };
+  assert.equal(installLabelFor(view, null), "Reinstall");
+  assert.equal(installLabelFor({ ...view, state: "update" }, null), "Update");
+  assert.equal(installLabelFor({ ...view, state: "not-applied" }, null), "Install again");
+  assert.equal(installLabelFor({ ...view, state: "not-installed" }, null), "Install");
+  for (const state of ["paused", "waiting", "identity-change"]) {
+    assert.equal(installLabelFor({ ...view, state }, null), null);
+  }
+  assert.equal(installLabelFor({ ...view, canInstall: false }, null), null);
+  assert.equal(installLabelFor(view, { version: "2" }), null);
 });
 
 // ---- F6: a card offers an install only for a downloadable build ----
@@ -200,6 +213,27 @@ test("Update all ignores stale prompts after failures, holds and skips, then sto
   });
   assert.deepEqual(started, ["failed", "review", "skip", "current"]);
   assert.deepEqual(result, { held: 1, skipped: 1, promptStopped: true });
+});
+
+// Extainium's own pending update after its prompt offers Restart (reload), not
+// for another extension's hand-off, a download in progress, or an unprompted one.
+test("only Extainium's own prompted pending update offers a restart", () => {
+  const self = "s".repeat(32);
+  const v = {
+    record: { extensionId: self }, state: "not-applied",
+    pendingInstall: { version: "0.3.3", promptAt: 100 },
+  };
+  assert.equal(isSelfEntry(v, self), true);
+  assert.equal(isSelfEntry({ record: { id: self } }, self), true);
+  assert.equal(isSelfEntry({ record: { extensionId: "x" } }, self), false);
+  assert.equal(isSelfEntry(v, undefined), false);
+  assert.equal(canReloadSelf(v, self), true);
+  assert.equal(notAppliedSuffix(v, self), " · not applied yet · restart to apply");
+  assert.equal(canReloadSelf({ ...v, state: "update" }, self), false);
+  assert.equal(canReloadSelf({ ...v, pendingInstall: { version: "0.3.3", promptAt: null } }, self), false);
+  assert.equal(canReloadSelf({ ...v, pendingInstall: { version: "0.3.3", promptAt: 100, noPrompt: true } }, self), false);
+  assert.equal(canReloadSelf(v, "o".repeat(32)), false);
+  assert.equal(notAppliedSuffix({ ...v, record: { extensionId: "x" } }, self), " · not applied yet");
 });
 
 // Requirement: an update not applied yet is neither an update to install nor "all up to date".
@@ -318,7 +352,7 @@ test("a popup row shows its step, its wait, a skipped update and its error", asy
 
 // Review #9 F3: a popup Update whose install-time re-check leaves the record
 // current and then throws keeps its named error in a result row while the
-// popup is open: no Update action, not counted in the headline, listed once.
+// popup is open: no Update action, not an install failure, listed once.
 test("a popup Update that fails after its re-check found the record current keeps its error in a result row", async () => {
   profile([{ id: RSA_ID, version: "0.9", name: "Example", enabled: true, installType: "normal", updateUrl: SELF_URL }]);
   fakeUpdateServers({ files: { [SELF_URL]: updatesXml({ appid: RSA_ID, version: "1.0", codebase: "https://example.org/ext/x.crx" }) } });
@@ -334,9 +368,12 @@ test("a popup Update that fails after its re-check found the record current keep
   const view = await trackedView();
   const summary = popupSummary(view, (k) => !!u.row(k));
   assert.equal(view[0].state, "current");
+  // A recheck that found no update made no install attempt.
+  assert.equal(view[0].record.installError, undefined);
   assert.deepEqual([summary.state, summary.headline, summary.updates, summary.attention, summary.notApplied],
     ["current", "All up to date", [], [], []]);
   assert.deepEqual(summary.results.map((x) => x.key), [key]);
+  assert.deepEqual(popupSummary(view).results, []);
   // An entry already listed (update, attention, not applied yet) is not listed again as a result;
   // without a row result nothing is.
   const s = (key, state) => ({ key, state });
@@ -344,6 +381,71 @@ test("a popup Update that fails after its re-check found the record current keep
     (k) => k !== "f");
   assert.deepEqual(mixed.results.map((x) => x.key), ["d", "e"]);
   assert.deepEqual(popupSummary([s("d", "current")]).results, []);
+});
+
+test("a failed recheck shows once alongside the earlier install failure on the card and popup", () => {
+  const check = "check url:x: HTTP 503 from example.org";
+  const record = { error: check, installError: { message: "verify archive: signature failed" } };
+  const error = Object.assign(new Error("install url:x: " + check), { checkError: check });
+  const status = { error: { detail: error.message }, checkError: check };
+  assert.deepEqual(cardErrors(record, status), { check, install: record.installError.message, live: null });
+  assert.deepEqual(popupRowErrors({ record }, { error }, check), [record.installError.message]);
+  const distinct = { detail: "save template failed" };
+  assert.deepEqual(cardErrors(record, { error: distinct }), { check, install: record.installError.message, live: distinct });
+  assert.equal(cardErrors(record, { error: { detail: record.installError.message } }).live, null);
+});
+
+test("a live skip or distinct error keeps the stored failure visible without repeating it", () => {
+  const v = { state: "waiting", record: { installError: { message: "download failed" } } };
+  assert.deepEqual(popupRowErrors(v, { text: "Nothing to update any more." }), ["download failed"]);
+  assert.deepEqual(popupRowErrors(v, { error: new Error("check failed") }), ["check failed", "download failed"]);
+  assert.deepEqual(popupRowErrors(v, { error: new Error("download failed") }), ["download failed"]);
+});
+
+// PR #21 P2: a failure kept on the record (installError) shows on its current,
+// paused or held-back entry after the popup reopens: one result row each,
+// without an Update (nor in Update all), and the headline names the failures
+// instead of "All up to date". Rows already listed keep their failure there.
+test("the popup lists stored install failures of current and held entries once, without an update", () => {
+  const failure = { at: 1, version: "2", message: "download o/r 2: interrupted" };
+  const s = (key, state, installError) => ({ key, state, record: installError ? { installError } : {} });
+  const view = [s("cur", "current", failure), s("p", "paused", failure), s("w", "waiting", failure), s("ok", "current"),
+    s("up", "update", failure), s("gone", "not-installed", failure), s("na", "not-applied", failure)];
+  const summary = popupSummary(view);
+  assert.deepEqual(summary.results.map((v) => v.key), ["cur", "p", "w"]);
+  assert.deepEqual(summary.updates.map((v) => v.key), ["up"]);
+  assert.deepEqual(summary.attention.map((v) => v.key), ["gone"]);
+  assert.deepEqual(summary.notApplied.map((v) => v.key), ["na"]);
+  assert.equal(summary.heldLine, "2 updates held back");
+  const onlyStored = popupSummary([s("cur", "current", failure), s("p", "paused", failure), s("ok", "current")]);
+  assert.deepEqual([onlyStored.state, onlyStored.headline], ["failed", "2 installs failed"]);
+  assert.equal(popupSummary([s("w", "waiting", failure)]).headline, "1 install failed");
+  // A live row result without a stored failure keeps the success headline.
+  const live = popupSummary([s("cur", "current")], () => true);
+  assert.deepEqual([live.state, live.headline, live.results.map((v) => v.key)], ["current", "All up to date", ["cur"]]);
+});
+
+// PR #21 P2, for any view: an entry is on at most one popup row, an entry with
+// a stored failure is on one, only "update" entries get an Update, and
+// "All up to date" never shows while any entry keeps a stored failure.
+test("popup rows list each entry at most once and never hide a stored failure behind All up to date", () => {
+  const STATES = ["update", "identity-change", "not-offered", "unknown", "not-installed", "no-asset", "ambiguous", "not-applied", "paused", "waiting", "current"];
+  const entry = fc.record({
+    state: fc.constantFrom(...STATES),
+    error: fc.option(fc.constantFrom("check x: HTTP 503", "x could not be converted to a file name template"), { nil: null }),
+    installError: fc.option(fc.record({ at: fc.nat(), version: fc.constant("2"), message: fc.string() }), { nil: undefined }),
+    live: fc.boolean(),
+  });
+  fc.assert(fc.property(fc.array(entry), (items) => {
+    const view = items.map((e, i) => ({ key: `k${i}`, state: e.state, record: { error: e.error, ...(e.installError ? { installError: e.installError } : {}) } }));
+    const live = new Set(items.flatMap((e, i) => (e.live ? [`k${i}`] : [])));
+    const summary = popupSummary(view, (k) => live.has(k));
+    const rows = [...summary.updates, ...summary.attention, ...summary.notApplied, ...summary.results].map((v) => v.key);
+    assert.equal(new Set(rows).size, rows.length, "an entry on two rows");
+    for (const v of view) if (v.record.installError) assert.ok(rows.includes(v.key), `${v.key}'s stored failure has no row`);
+    for (const v of summary.updates) assert.equal(v.state, "update");
+    if (view.some((v) => v.record.installError)) assert.notEqual(summary.headline, "All up to date");
+  }));
 });
 
 // Requirement: Update all installs Extainium itself last: once its update applies,

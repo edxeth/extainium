@@ -59,6 +59,40 @@ test("an update request is taken once, only with its token and before it expires
 
 // ---- F2: an update runs only while it is still offered, decided under the operation lock ----
 
+for (const clearing of [true, false]) {
+  test(`Android Update all stops when storage fails while ${clearing ? "clearing" : "saving"} a failure after download starts`, T, async () => {
+    const env = profile();
+    if (clearing) env.store["repo:" + K].installError = { at: 1, message: "previous", version: "1" };
+    let failedId = false;
+    env.hooks.beforeSet = (changes) => {
+      const entry = Object.entries(changes).find(([key]) => key.startsWith("install:"))?.[1];
+      if (!clearing && entry?.downloadId != null && !failedId) {
+        failedId = true;
+        throw new Error("cannot save download ID");
+      }
+      const repo = changes["repo:" + K];
+      if (repo && env.handedOff.length && (clearing ? !repo.installError : repo.installError)) {
+        throw new Error("cannot save failure state");
+      }
+    };
+    const started = [];
+    const result = await runUpdateBatch([K, "next"], "android", {
+      async cardAct(key, act) {
+        started.push(key);
+        if (key === K) await assert.rejects(act(), (e) => {
+          assert.match(e.message, /cannot save failure state/);
+          if (!clearing) assert.match(e.message, /cannot save download ID/);
+          assert.equal(e.handOffToken, entries(env)[0].token);
+          return true;
+        });
+      },
+      installUpdate, handOffState: manager.handOffState,
+    });
+    assert.equal(result.promptStopped, true);
+    assert.deepEqual(started, [K]);
+  });
+}
+
 // Requirement: two queues (tabs, or the popup row and a tab) that both saw the
 // same update hand it to the browser once.
 test("two concurrent updates of the same record hand it off once", T, async () => {

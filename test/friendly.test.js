@@ -12,7 +12,18 @@ const ID = "a".repeat(32);
 const OTHER = "b".repeat(32);
 const GENERIC = friendly("something no rule knows").text;
 
+test("a popup row without a retry action does not direct users to a missing Update button", () => {
+  for (const message of [`download url:${ID} 1.0: HTTP 503 from example.org`, "verify example.crx: digest mismatch",
+    `install cws:${ID}: downloaded 1 bytes, the update server announced 2`]) {
+    assert.doesNotMatch(friendly(message, { retry: null }).text, /Tap Update/);
+  }
+});
+
 const CASES = [
+  // install/update failures kept on the record (manager.js installError)
+  ["download o/r 1.0: interrupted", "The download was interrupted, so nothing was installed. Check the connection, then try again."],
+  ["download o/r: the download did not start", "The download did not start, so nothing was installed. Try the update again."],
+  ["update o/r: the browser did not apply 1.0", "The browser did not apply 1.0 after a restart. Try the update again."],
   // network and HTTP (net.js fetchFrom)
   [`check cws:${ID}: cannot reach clients2.google.com (Failed to fetch)`, "Cannot reach the Chrome Web Store. Check the connection, then try again."],
   [`check url:${ID}: cannot reach example.org (Failed to fetch)`, "Cannot reach example.org. Check the connection, then try again."],

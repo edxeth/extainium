@@ -7,7 +7,19 @@ All notable changes to Extainium are listed here. Versions match the
 
 Thanks to [@hongkongkiwi](https://github.com/hongkongkiwi) for
 [#18](https://github.com/edxeth/extainium/pull/18), which addressed
-[#19](https://github.com/edxeth/extainium/issues/19).
+[#19](https://github.com/edxeth/extainium/issues/19), and for the
+self-update and install failure tracking in
+[#21](https://github.com/edxeth/extainium/pull/21).
+
+### Added
+
+- When Extainium's own update is waiting to apply, use **Restart Extainium**
+  in the popup or on its card to reload the extension without restarting
+  the browser.
+- The popup and extension card now show why an install or update failed,
+  even after you reopen them or pause updates. The message clears when
+  Extainium hands a new install to the browser or the browser confirms one.
+  Checking for updates or reviewing new permissions keeps the message.
 
 ### Fixed
 
