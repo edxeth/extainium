@@ -3,7 +3,13 @@
 All notable changes to Extainium are listed here. Versions match the
 `version` in `src/manifest.json` and the GitHub releases.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-18
+
+### New Features
+
+- **Restart Extainium**: when Extainium's own update is waiting, restart
+  just the extension from the popup or its card instead of the whole
+  browser.
 
 Thanks to [@hongkongkiwi](https://github.com/hongkongkiwi) for
 [#18](https://github.com/edxeth/extainium/pull/18), which addressed
@@ -393,7 +399,8 @@ First public release. Extainium is a fork of jqssun's
 - Added self-updates from this repository's latest release.
 - Added clean-up of the downloaded `.crx` copies after each install.
 
-[Unreleased]: https://github.com/edxeth/extainium/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/edxeth/extainium/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/edxeth/extainium/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/edxeth/extainium/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/edxeth/extainium/compare/v0.1.21...v0.2.0
 [0.1.21]: https://github.com/edxeth/extainium/compare/v0.1.20...v0.1.21
