@@ -66,7 +66,11 @@ for (const [key, source] of [
   test(`a failed preliminary ${source.source} check records only a check error`, async () => {
     const env = profile({ grant: false });
     env.store[`repo:${key}`] = source;
-    await assert.rejects(installRelease(key), /no host permission/);
+    await assert.rejects(installRelease(key), (e) => {
+      assert.match(e.message, /no host permission/);
+      assert.equal(e.checkError, env.store[`repo:${key}`].error);
+      return true;
+    });
     const record = env.store[`repo:${key}`];
     assert.match(record.error, /no host permission/);
     assert.equal(record.installError, undefined);
@@ -201,7 +205,10 @@ test("a store answer of noupdate shows the extension as not offered, keeps the m
   ]);
   assert.equal(views[0].title, "uBlock Origin");
   assert.deepEqual(views.map((v) => v.canInstall), [false, false]);
+  const previous = { at: 1, version: "2", message: "verify archive: signature failed" };
+  env.store[`repo:cws:${MV2_UBO}`].installError = previous;
   await assert.rejects(installRelease(`cws:${MV2_UBO}`), /^Error: install cws:\w+: the Chrome Web Store offers no build of this extension to this browser$/);
+  assert.deepEqual(env.store[`repo:cws:${MV2_UBO}`].installError, previous);
   assert.equal(env.handedOff.length, 0);
 });
 

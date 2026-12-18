@@ -7,6 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { runUpdateBatch } from "../src/ui-logic.js";
 import * as manager from "../src/lib/manager.js";
 import { newRecord } from "../src/lib/store.js";
 import { fakeChrome, fakeGithub } from "./helpers/fake-chrome.js";
@@ -58,6 +59,40 @@ test("an update request is taken once, only with its token and before it expires
 
 // ---- F2: an update runs only while it is still offered, decided under the operation lock ----
 
+for (const clearing of [true, false]) {
+  test(`Android Update all stops when storage fails while ${clearing ? "clearing" : "saving"} a failure after download starts`, T, async () => {
+    const env = profile();
+    if (clearing) env.store["repo:" + K].installError = { at: 1, message: "previous", version: "1" };
+    let failedId = false;
+    env.hooks.beforeSet = (changes) => {
+      const entry = Object.entries(changes).find(([key]) => key.startsWith("install:"))?.[1];
+      if (!clearing && entry?.downloadId != null && !failedId) {
+        failedId = true;
+        throw new Error("cannot save download ID");
+      }
+      const repo = changes["repo:" + K];
+      if (repo && env.handedOff.length && (clearing ? !repo.installError : repo.installError)) {
+        throw new Error("cannot save failure state");
+      }
+    };
+    const started = [];
+    const result = await runUpdateBatch([K, "next"], "android", {
+      async cardAct(key, act) {
+        started.push(key);
+        if (key === K) await assert.rejects(act(), (e) => {
+          assert.match(e.message, /cannot save failure state/);
+          if (!clearing) assert.match(e.message, /cannot save download ID/);
+          assert.equal(e.handOffToken, entries(env)[0].token);
+          return true;
+        });
+      },
+      installUpdate, handOffState: manager.handOffState,
+    });
+    assert.equal(result.promptStopped, true);
+    assert.deepEqual(started, [K]);
+  });
+}
+
 // Requirement: two queues (tabs, or the popup row and a tab) that both saw the
 // same update hand it to the browser once.
 test("two concurrent updates of the same record hand it off once", T, async () => {
@@ -66,7 +101,10 @@ test("two concurrent updates of the same record hand it off once", T, async () =
   const [a, b] = await Promise.all([installUpdate(K), installUpdate(K)]);
   assert.equal(env.handedOff.length, 1, "one hand-off");
   assert.deepEqual([a && a.version, b], ["1.0", null], "the second finds nothing to update");
-  assert.equal((await trackedView())[0].state, "not-applied");
+  const [view] = await trackedView();
+  assert.equal(view.state, "not-applied");
+  assert.equal(a.token, entries(env)[0].token);
+  assert.equal(await manager.handOffState(a.token), "pending");
 });
 
 // Requirement: a queued update skips a record whose latest build is already in
@@ -90,6 +128,24 @@ test("an update of a record that offers none installs nothing", T, async () => {
   assert.equal(await installUpdate(K), null);
   assert.equal(await installUpdate("no/such"), null);
   assert.equal(env.handedOff.length, 0);
+});
+
+test("an interrupted download cannot prompt and does not pause Android Update all", T, async () => {
+  const env = profile();
+  env.newDownloadState = "interrupted";
+  const started = [];
+  await runUpdateBatch([K, "next"], "android", {
+    async cardAct(key, act) {
+      if (key === K) await assert.rejects(act(), { code: "DOWNLOAD_INTERRUPTED" });
+      else await act();
+    },
+    installUpdate(key, progress) {
+      started.push(key);
+      return installUpdate(key, progress);
+    },
+    handOffState: manager.handOffState,
+  });
+  assert.deepEqual(started, [K, "next"]);
 });
 
 // ---- F3: a hand-off whose page went away after the browser started its download ----

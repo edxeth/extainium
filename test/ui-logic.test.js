@@ -7,17 +7,17 @@ import assert from "node:assert/strict";
 import fc from "fast-check";
 import * as manager from "../src/lib/manager.js";
 import { newRecord, newSourceRecord } from "../src/lib/store.js";
-import { CWS_ORIGINS } from "../src/lib/sources.js";
+import { CWS_ORIGINS, EDGE_UPDATE_URL } from "../src/lib/sources.js";
 import { updatesXml } from "../scripts/release-files.js";
 import {
-  addOrigins, askOrigins, canReloadSelf, cardId, checkLine, fileInstallStatus, restartTip, isFileInstallEvent, isSelfEntry, listFilter, listGroups, lookupGate, notAppliedSuffix, offersInstall, pauseUpdateBatch, popupSummary,
-  previewTitle,
-  popupRowErrors, popupUpdateOrigins, popupUpdates, updateQueue, updateTabHash, updateTabToken, waitingForBrowser,
+  addOrigins, askOrigins, canReloadSelf, cardId, checkLine, fileInstallStatus, restartTip, isFileInstallEvent, isSelfEntry, listFilter, listGroups, lookupGate, notAppliedSuffix, installLabelFor, offersInstall, runUpdateBatch, popupSummary,
+  previewTitle, sourceLatest,
+  cardErrors, popupRowErrors, popupUpdateOrigins, popupUpdates, updateQueue, updateTabHash, updateTabToken, waitingForBrowser,
 } from "../src/ui-logic.js";
 import { fakeChrome, fakeGithub } from "./helpers/fake-chrome.js";
 import { JUST_BLACK, REAL_APPS, fakeUpdateServers, fixtureText } from "./helpers/fake-update.js";
 
-const { checkAll, checkRepo, removeRepo, setTemplate, trackInstalled, trackedView } = manager;
+const { checkAll, checkRepo, previewAdd, removeRepo, setTemplate, trackInstalled, trackedView } = manager;
 const ID = "a".repeat(32);
 const MV2_UBO = "cjpalhdlnbpafiamejdnhcphjbkeiagm"; // the store answers noupdate (fixture)
 const RSA_ID = JSON.parse(fixtureText("crx-fixtures.json"))["signed-rsa.crx"];
@@ -33,6 +33,36 @@ function profile(extensions = []) {
   fakeGithub([]);
   return env;
 }
+
+// ---- Malware flag on an installed update-URL item (card and Add preview Latest tile) ----
+
+// An update-URL server's noupdate for the installed version keeps that version as latest
+// (manager foundOf); with _malware="true" the Latest tile says flagged, not the version.
+test("the Latest tile of a card and an Add preview shows the malware flag over a kept version", async () => {
+  const EDGE_ID = "d".repeat(32);
+  const env = profile([
+    { id: RSA_ID, version: "0.9", name: "Example", enabled: true, installType: "normal", updateUrl: SELF_URL },
+    { id: EDGE_ID, version: "2.0.3", name: "Edge item", enabled: true, installType: "normal" },
+  ]);
+  env.granted.add("https://edge.microsoft.com/*");
+  const flagged = (id) => `<?xml version="1.0"?><gupdate xmlns="http://www.google.com/update2/response" protocol="2.0"><app appid="${id}"><updatecheck status="noupdate" _malware="true"/></app></gupdate>`;
+  fakeUpdateServers({ files: { [SELF_URL]: flagged(RSA_ID), [EDGE_UPDATE_URL]: flagged(EDGE_ID) } });
+  const p = await previewAdd(`https://microsoftedge.microsoft.com/addons/detail/edge-item/${EDGE_ID}`);
+  assert.deepEqual([p.latest && p.latest.version, p.installed.version], ["2.0.3", "2.0.3"], "the preview keeps the installed version");
+  assert.deepEqual(sourceLatest(p.latest, p.unavailable), { note: "Not offered: the store flags it as malware" });
+  await trackInstalled(RSA_ID);
+  const [view] = await trackedView();
+  assert.deepEqual([view.latest && view.latest.version, view.ext.version], ["0.9", "0.9"], "the card keeps the installed version");
+  assert.deepEqual(sourceLatest(view.latest, view.record.unavailable), { note: "Not offered: the store flags it as malware" });
+});
+
+test("the Latest tile shows the version for an unflagged noupdate and a build, not offered without one, nothing before a check", () => {
+  assert.deepEqual(sourceLatest({ version: "0.9", codebase: null, size: null, hash: null }, null), { version: "0.9", size: null });
+  assert.deepEqual(sourceLatest({ version: "3", size: 6593 }, null), { version: "3", size: 6593 });
+  assert.deepEqual(sourceLatest(null, { malware: false }), { note: "Not offered to this browser" });
+  assert.deepEqual(sourceLatest(null, { malware: true }), { note: "Not offered: the store flags it as malware" });
+  assert.equal(sourceLatest(null, null), null);
+});
 
 // ---- F1: Add requests the store's hosts in its gesture ----
 
@@ -73,6 +103,19 @@ test("card ids differ for every two record keys, also where GitHub names differ 
   );
   fc.assert(fc.property(key, key, (a, b) => a === b || cardId(a) !== cardId(b)));
   fc.assert(fc.property(key, (k) => /^card-[A-Za-z0-9_]*$/.test(cardId(k))));
+});
+
+test("the saved failure names the card's install action only when offered", () => {
+  const view = { canInstall: true, state: "current" };
+  assert.equal(installLabelFor(view, null), "Reinstall");
+  assert.equal(installLabelFor({ ...view, state: "update" }, null), "Update");
+  assert.equal(installLabelFor({ ...view, state: "not-applied" }, null), "Install again");
+  assert.equal(installLabelFor({ ...view, state: "not-installed" }, null), "Install");
+  for (const state of ["paused", "waiting", "identity-change"]) {
+    assert.equal(installLabelFor({ ...view, state }, null), null);
+  }
+  assert.equal(installLabelFor({ ...view, canInstall: false }, null), null);
+  assert.equal(installLabelFor(view, { version: "2" }), null);
 });
 
 // ---- F6: a card offers an install only for a downloadable build ----
@@ -121,12 +164,55 @@ test("the popup summary counts unknown, uninstalled, unready and failed records 
   assert.deepEqual(summary.updates, []);
 });
 
-test("Update all pauses at the browser prompt only on Android", () => {
-  const pending = { state: "not-applied", pendingInstall: { promptAt: 1 } };
-  assert.equal(pauseUpdateBatch("android", pending), true);
-  assert.equal(pauseUpdateBatch("desktop", pending), false);
-  assert.equal(pauseUpdateBatch("android", { state: "update" }), false);
-  assert.equal(pauseUpdateBatch("android", undefined), false);
+test("Update all pauses at the browser prompt only on Android", async () => {
+  for (const [platform, state, pause] of [
+    ["android", "pending", true], ["desktop", "pending", false],
+    // Build confirmation or a removed entry cannot rule out this download's prompt.
+    ["android", "confirmed", true], ["android", null, true], ["android", "no-prompt", false],
+  ]) {
+    const { promptStopped } = await runUpdateBatch(["a"], platform, {
+      cardAct: (_, act) => act(),
+      installUpdate: async () => ({ token: "now" }),
+      handOffState: async () => state,
+    });
+    assert.equal(promptStopped, pause, platform + " " + state);
+  }
+});
+
+test("Update all stops before the next install if reading installer state fails", async () => {
+  const started = [];
+  const failure = new Error("storage unavailable");
+  await assert.rejects(runUpdateBatch(["a", "b"], "android", {
+    cardAct: (_, act) => act(),
+    installUpdate: async (key) => { started.push(key); return { token: "now" }; },
+    handOffState: async () => { throw failure; },
+  }), (error) => error === failure);
+  assert.deepEqual(started, ["a"]);
+});
+
+test("Update all ignores stale prompts after failures, holds and skips, then stops at its own prompt", async () => {
+  const started = [];
+  const failure = new Error("download failed");
+  const result = await runUpdateBatch(["failed", "review", "skip", "current", "next"], "android", {
+    async cardAct(key, act) {
+      // The card displays its own download error and lets the queue continue.
+      if (key === "failed") await assert.rejects(act(), (error) => error === failure);
+      else await act();
+    },
+    async installUpdate(key) {
+      started.push(key);
+      if (key === "failed") throw failure;
+      if (key === "review") return { accessReview: {} };
+      if (key === "skip") return null;
+      return { token: "now" };
+    },
+    handOffState: async (token) => {
+      assert.equal(token, "now");
+      return "pending";
+    },
+  });
+  assert.deepEqual(started, ["failed", "review", "skip", "current"]);
+  assert.deepEqual(result, { held: 1, skipped: 1, promptStopped: true });
 });
 
 // Extainium's own pending update after its prompt offers Restart (reload), not
@@ -266,7 +352,7 @@ test("a popup row shows its step, its wait, a skipped update and its error", asy
 
 // Review #9 F3: a popup Update whose install-time re-check leaves the record
 // current and then throws keeps its named error in a result row while the
-// popup is open: no Update action, counted as a failure, listed once.
+// popup is open: no Update action, not an install failure, listed once.
 test("a popup Update that fails after its re-check found the record current keeps its error in a result row", async () => {
   profile([{ id: RSA_ID, version: "0.9", name: "Example", enabled: true, installType: "normal", updateUrl: SELF_URL }]);
   fakeUpdateServers({ files: { [SELF_URL]: updatesXml({ appid: RSA_ID, version: "1.0", codebase: "https://example.org/ext/x.crx" }) } });
@@ -282,13 +368,12 @@ test("a popup Update that fails after its re-check found the record current keep
   const view = await trackedView();
   const summary = popupSummary(view, (k) => !!u.row(k));
   assert.equal(view[0].state, "current");
-  // The failure is kept on the record (installError), so the headline names it
-  // instead of "All up to date" (PR #21 P2), and it stays after reopening.
-  assert.match(view[0].record.installError.message, /offers nothing newer/);
+  // A recheck that found no update made no install attempt.
+  assert.equal(view[0].record.installError, undefined);
   assert.deepEqual([summary.state, summary.headline, summary.updates, summary.attention, summary.notApplied],
-    ["failed", "1 install failed", [], [], []]);
+    ["current", "All up to date", [], [], []]);
   assert.deepEqual(summary.results.map((x) => x.key), [key]);
-  assert.deepEqual(popupSummary(view).results.map((x) => x.key), [key]);
+  assert.deepEqual(popupSummary(view).results, []);
   // An entry already listed (update, attention, not applied yet) is not listed again as a result;
   // without a row result nothing is.
   const s = (key, state) => ({ key, state });
@@ -296,6 +381,18 @@ test("a popup Update that fails after its re-check found the record current keep
     (k) => k !== "f");
   assert.deepEqual(mixed.results.map((x) => x.key), ["d", "e"]);
   assert.deepEqual(popupSummary([s("d", "current")]).results, []);
+});
+
+test("a failed recheck shows once alongside the earlier install failure on the card and popup", () => {
+  const check = "check url:x: HTTP 503 from example.org";
+  const record = { error: check, installError: { message: "verify archive: signature failed" } };
+  const error = Object.assign(new Error("install url:x: " + check), { checkError: check });
+  const status = { error: { detail: error.message }, checkError: check };
+  assert.deepEqual(cardErrors(record, status), { check, install: record.installError.message, live: null });
+  assert.deepEqual(popupRowErrors({ record }, { error }, check), [record.installError.message]);
+  const distinct = { detail: "save template failed" };
+  assert.deepEqual(cardErrors(record, { error: distinct }), { check, install: record.installError.message, live: distinct });
+  assert.equal(cardErrors(record, { error: { detail: record.installError.message } }).live, null);
 });
 
 test("a live skip or distinct error keeps the stored failure visible without repeating it", () => {

@@ -126,7 +126,7 @@ const CASES = [
   [`confirm identity change of o/r: no identity change is pending`,
     "There is no extension ID change waiting to be confirmed."],
   ["migrate storage: unknown schema 9",
-    "Extainium's saved data uses a format this version does not know. Update Extainium, or restore a backup under Files & settings."],
+    "Extainium's saved data uses a format this version does not know. Update Extainium to a version that supports this data format."],
   ["fetch o/r releases: next page link leaves https://api.github.com: https://evil.test/",
     "GitHub sent a repository link Extainium cannot follow. Try again later."],
   ["derive asset template: name contains {version}",

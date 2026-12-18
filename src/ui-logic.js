@@ -75,6 +75,21 @@ export const cardId = (key) => `card-${key.replace(/[^a-z0-9]/gi, (c) => `_${c.c
 // "not-applied" card keeps it: the prompt may have been cancelled.
 export const offersInstall = (v) => !!v.canInstall && !["identity-change", "paused", "waiting"].includes(v.state);
 
+// Use the same label for the card button and the retry hint, or neither.
+export function installLabelFor(v, review) {
+  if (review || !offersInstall(v)) return null;
+  if (v.state === "update") return "Update";
+  if (v.state === "not-installed") return "Install";
+  return v.state === "not-applied" ? "Install again" : "Reinstall";
+}
+
+// The card and Add preview keep the installed version in its own tile.
+// A "noupdate" answer can also repeat it as latest alongside a malware flag.
+export function sourceLatest(latest, unavailable) {
+  if (unavailable) return { note: unavailable.malware ? "Not offered: the store flags it as malware" : "Not offered to this browser" };
+  return latest ? { version: latest.version, size: latest.size } : null;
+}
+
 // Set by the storage migration when a 0.1 regex pattern had no template form:
 // a to-do on the card, not a failed check.
 export const isConversionError = (msg) => /could not be converted to a file name template/.test(msg || "");
@@ -192,8 +207,18 @@ export function previewTitle(d) {
   return typeof d.name === "string" && d.name.trim() ? d.name.trim() : d.id;
 }
 
-export function popupRowErrors(v, live) {
-  const current = live?.error;
+// A card action can report the same check or install failure the record
+// already shows. Keep unrelated failures, even after another action fails.
+export function cardErrors(record, status) {
+  const check = isConversionError(record.error) ? null : record.error;
+  const install = status.busy ? null : record.installError?.message;
+  const detail = status.error?.detail;
+  const repeated = (check && (check === detail || check === status.checkError)) || (install && install === detail);
+  return { check, install, live: repeated ? null : status.error };
+}
+
+export function popupRowErrors(v, live, shownCheck = null) {
+  const current = shownCheck && live?.error?.checkError === shownCheck ? null : live?.error;
   const stored = v.record?.installError?.message;
   const messages = current ? [current.message || String(current)] : [];
   if (stored && stored !== messages[0]) messages.push(stored);
@@ -251,11 +276,35 @@ export function nextHoldEnd(view) {
   return ends.length ? Math.min(...ends) : null;
 }
 
-// Update all stops after a hand-off still waiting at the prompt when the
-// platform's prompt is modal and arrives at download completion (Android /
-// Titanium); on desktop the download completes only after the prompt is answered.
-export const pauseUpdateBatch = (platform, entry) =>
-  platform === "android" && !!entry && (entry.state === "not-applied" || !!entry.pendingInstall?.promptAt);
+// cardAct displays failures on the card. A started download can still
+// prompt on Android. Read that exact token outside cardAct:
+// if the browser state is unreadable, the whole queue must stop.
+export async function runUpdateBatch(keys, platform, { cardAct, installUpdate, handOffState }) {
+  let skipped = 0;
+  let held = 0;
+  for (const key of keys) {
+    let token;
+    await cardAct(key, async (progress) => {
+      let done;
+      try {
+        done = await installUpdate(key, progress);
+      } catch (error) {
+        // The card displays the failure, but a started download may still prompt.
+        token = error.handOffToken;
+        throw error;
+      }
+      if (!done) skipped++;
+      else if (done.accessReview) held++;
+      else token = done.token;
+    }, "Update");
+    // A matching CRX may already run, or an earlier same-version event may
+    // have confirmed and retired this entry. Neither rules out a new prompt.
+    if (platform === "android" && token && await handOffState(token) !== "no-prompt") {
+      return { skipped, held, promptStopped: true };
+    }
+  }
+  return { skipped, held, promptStopped: false };
+}
 
 // The release notes the card of trackedView entry v shows under "What's
 // new": v.notes (a GitHub record's latest release) while that release is an

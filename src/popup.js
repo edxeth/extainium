@@ -57,9 +57,9 @@ const updates = popupUpdates({
 });
 
 // Keep live progress and the stored failure together, with one accessible note.
-function rowNote(v, canRetry = false) {
+function rowNote(v, canRetry = false, shownCheck = null) {
   const live = updates.row(v.key);
-  const errors = popupRowErrors(v, live);
+  const errors = popupRowErrors(v, live, shownCheck);
   if (!live?.text && !errors.length) return null;
   return h("span", { id: `note-${cardId(v.key)}` },
     live?.text ? h("span", { className: "row-step" }, live.text) : null,
@@ -128,16 +128,17 @@ function attentionRow(v) {
       : v.state === "no-asset" || v.state === "ambiguous"
         ? "Choose the release file in Extainium."
         : v.state === "unknown"
-          ? "This extension has not been checked successfully yet. Review in Extainium."
-          : v.record && v.record.error && v.state !== "not-offered"
-            ? `${friendly(v.record.error).text} Review in Extainium.`
-            : `${v.source === "cws" ? "The Chrome Web Store" : v.sourceLabel || "Its update server"} offers no build to this browser. Review in Extainium.`;
+          ? "Extainium can’t tell whether an update is available. Review in Extainium."
+          : v.state === "not-offered"
+            ? `${v.source === "cws" ? "The Chrome Web Store" : v.sourceLabel || "Its update server"} offers no build to this browser. Review in Extainium.`
+            : null;
+  const shownCheck = why ? null : v.record.error;
   return h("li", { "data-key": v.key },
     avatar(v),
     h("div", { className: "row-text" },
       h("strong", {}, titleOf(v)),
-      h("span", { className: "versions-line attention" }, why),
-      rowNote(v)));
+      h("span", { className: "versions-line attention" }, why || `${friendly(shownCheck).text} Review in Extainium.`),
+      rowNote(v, false, shownCheck)));
 }
 
 // An entry no other row lists (current or held now) that its row's Update
