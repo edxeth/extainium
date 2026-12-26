@@ -7,9 +7,21 @@ import {
   HOLD_ALARM, SWEEP_ALARM, checkAll, confirmOwnInstall, handleExtensionInstalled, handleExtensionUninstalled, noteDownloadChanged, reconcileInstalls, refreshBadge,
   releaseUnusedOrigins, sweepDownloads, trackSelf,
 } from "./lib/manager.js";
+import { MCP_RECONNECT_ALARM, MCP_SETTINGS_KEY, createMcpBridge } from "./lib/mcp-bridge.js";
 
 const ALARM = "check-updates";
 const PERIOD_MINUTES = 6 * 60;
+const mcpBridge = createMcpBridge({
+  onStatusChange: (status) => {
+    try {
+      const p = chrome.runtime.sendMessage({ type: "mcp-status-changed", status });
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    } catch {
+      // No extension page listening.
+    }
+  },
+});
+const syncMcp = (opts) => step("sync MCP bridge", () => mcpBridge.sync(opts))();
 
 async function ensureAlarm() {
   if (!(await chrome.alarms.get(ALARM))) {
@@ -50,12 +62,22 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   else if (alarm.name === SWEEP_ALARM) sweep().then(() => reconcile());
   // A minimum-release-age wait ended: that update counts in the badge now.
   else if (alarm.name === HOLD_ALARM) step("refresh badge", refreshBadge)();
+  else if (alarm.name === MCP_RECONNECT_ALARM) syncMcp();
 });
 
 // The popup closes while a check runs, so it asks the service worker.
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (msg && msg.type === "check" && fromOwnPage(sender)) {
+  if (!msg || !fromOwnPage(sender)) return undefined;
+  if (msg.type === "check") {
     checkAll().then(sendResponse, (e) => sendResponse({ error: e.message }));
+    return true;
+  }
+  if (msg.type === "mcp-status") {
+    sendResponse(mcpBridge.status());
+    return false;
+  }
+  if (msg.type === "mcp-reconnect") {
+    mcpBridge.sync({ forceReconnect: true }).then(sendResponse, (e) => sendResponse({ error: e.message }));
     return true;
   }
 });
@@ -112,6 +134,12 @@ chrome.permissions.onRemoved.addListener(discovery);
 const listings = step("refresh store listing badges", refreshListingTabs);
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && listingIdentityChanged(changes)) listings();
+  if (area === "local" && MCP_SETTINGS_KEY in changes) syncMcp({ forceReconnect: true });
 });
 chrome.management.onInstalled.addListener(listings);
 chrome.management.onUninstalled.addListener(listings);
+
+// Opt-in local MCP bridge: only connects when enabled in Options.
+chrome.runtime.onInstalled.addListener(() => syncMcp());
+chrome.runtime.onStartup.addListener(() => syncMcp());
+syncMcp();
