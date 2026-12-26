@@ -7,6 +7,7 @@
 // Never bypasses accessReview or browser install prompts.
 
 import {
+  addListEntry,
   addRepo,
   browserVersion,
   checkAll,
@@ -18,6 +19,7 @@ import {
   installUpdate,
   installedOverview,
   previewAdd,
+  previewList,
   removeRepo,
   setMinReleaseAge,
   setPaused,
@@ -153,6 +155,25 @@ export const MCP_TOOLS = Object.freeze([
     description: "Export the safe shareable extension list JSON (sources, templates, prerelease settings; no keys or tokens).",
     readOnly: true,
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "get_pending_reviews",
+    description: "List all tracked extensions that currently have a pending permission/access review or identity change, including the exact added permissions, host permissions, and content scripts.",
+    readOnly: true,
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "import_share_list",
+    description: "Import a shareable extension list JSON or newline-separated list of repos/store URLs/IDs, adding any new entries that do not require additional host permissions.",
+    readOnly: false,
+    inputSchema: {
+      type: "object",
+      properties: {
+        text: { type: "string", description: "Share-list JSON or newline-separated list of repos, store URLs, or extension IDs." },
+      },
+      required: ["text"],
+      additionalProperties: false,
+    },
   },
   {
     name: "check_updates",
@@ -393,6 +414,8 @@ const DEFAULT_DISPATCH_DEPS = {
   trackedView,
   installedOverview,
   previewAdd,
+  previewList,
+  addListEntry,
   environment,
   browserVersion,
   getSettings,
@@ -473,6 +496,55 @@ export async function dispatchTool(name, args = {}, deps = DEFAULT_DISPATCH_DEPS
     }
     case "export_share_list": {
       return await d.exportList();
+    }
+    case "get_pending_reviews": {
+      const views = await d.trackedView();
+      const pending = views
+        .filter((v) => v.review || (v.record && v.record.identityChange))
+        .map((v) => ({
+          key: v.key,
+          title: v.title,
+          state: v.state,
+          installedVersion: v.ext?.version || v.record?.installed?.version || null,
+          latestTag: v.latest?.tag || null,
+          identityChange: v.record?.identityChange || null,
+          accessReview: v.review || null,
+        }));
+      return { count: pending.length, pending };
+    }
+    case "import_share_list": {
+      const text = requireString(args, "text");
+      const preview = await d.previewList(text);
+      const items = Array.isArray(preview) ? preview : (preview?.entries || []);
+      const added = [];
+      const skipped = [];
+      const failed = [];
+      for (const item of items) {
+        const inputLabel = item.text || item.item?.raw || item.raw || item.key || "";
+        const isAdd = item.status === "add" || item.status === "new";
+        if (!isAdd) {
+          skipped.push({ input: inputLabel, status: item.status });
+          continue;
+        }
+        if (Array.isArray(item.needsOrigins) && item.needsOrigins.length) {
+          failed.push({
+            input: inputLabel,
+            needsPermission: true,
+            origins: item.needsOrigins,
+            error: `Host permission required (${item.needsOrigins.join(", ")}). Open Extainium Options to grant access.`,
+          });
+          continue;
+        }
+        try {
+          const entryToAdd = item.entry || item;
+          const res = await d.addListEntry(entryToAdd);
+          const key = typeof res === "string" ? res : (res?.key || item.key || null);
+          added.push({ key, input: inputLabel });
+        } catch (e) {
+          failed.push({ input: inputLabel, error: e instanceof Error ? e.message : String(e) });
+        }
+      }
+      return { added, skipped, failed };
     }
     case "check_updates": {
       const key = args && args.key !== undefined ? requireString(args, "key") : null;
@@ -637,6 +709,54 @@ export async function dispatchTool(name, args = {}, deps = DEFAULT_DISPATCH_DEPS
   }
 }
 
+export const MCP_RESOURCES = Object.freeze([
+  {
+    uri: "extainium://tracked",
+    name: "Tracked Extensions",
+    description: "Live sanitized list of all extensions tracked by Extainium.",
+    mimeType: "application/json",
+  },
+  {
+    uri: "extainium://installed",
+    name: "Installed Extensions",
+    description: "Live list of extensions installed in the browser and their tracking status.",
+    mimeType: "application/json",
+  },
+  {
+    uri: "extainium://environment",
+    name: "Extainium Environment",
+    description: "Browser platform, version, and safe Extainium settings.",
+    mimeType: "application/json",
+  },
+  {
+    uri: "extainium://share-list",
+    name: "Shareable Extension List",
+    description: "Safe shareable extension list JSON (no signing keys or tokens).",
+    mimeType: "application/json",
+  },
+]);
+
+export async function readResource(uri, deps = {}) {
+  const map = {
+    "extainium://tracked": "list_tracked",
+    "extainium://installed": "list_installed",
+    "extainium://environment": "get_environment",
+    "extainium://share-list": "export_share_list",
+  };
+  const tool = map[uri];
+  if (!tool) throw new Error(`Unknown MCP resource: ${uri}`);
+  const data = await dispatchTool(tool, {}, deps);
+  return {
+    contents: [
+      {
+        uri,
+        mimeType: "application/json",
+        text: JSON.stringify(data, null, 2),
+      },
+    ],
+  };
+}
+
 export function listToolsForSettings(mcp) {
   return MCP_TOOLS.filter((t) => t.readOnly || mcp.allowMutations).map(({ name, description, inputSchema }) => ({
     name,
@@ -782,6 +902,12 @@ export function createMcpBridge(overrides = {}) {
         const args = (params && params.arguments) || {};
         const result = await dispatch(name, args);
         reply({ result });
+      } else if (method === "resources/list") {
+        reply({ result: { resources: MCP_RESOURCES } });
+      } else if (method === "resources/read") {
+        const uri = params && params.uri;
+        const result = await (overrides.readResource ?? readResource)(uri);
+        reply({ result });
       } else {
         reply({ error: { code: -32601, message: `Unsupported bridge method: ${method}` } });
       }
@@ -897,5 +1023,19 @@ export function createMcpBridge(overrides = {}) {
     return clearAlarm();
   }
 
-  return { sync, status, stop };
+  function notifyResourceUpdated(uri) {
+    if (!ws || ws.readyState !== 1) return false;
+    try {
+      ws.send(JSON.stringify({
+        type: "notification",
+        method: "notifications/resources/updated",
+        params: { uri },
+      }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  return { sync, status, stop, notifyResourceUpdated };
 }

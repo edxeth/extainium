@@ -135,9 +135,15 @@ const listings = step("refresh store listing badges", refreshListingTabs);
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && listingIdentityChanged(changes)) listings();
   if (area === "local" && MCP_SETTINGS_KEY in changes) syncMcp({ forceReconnect: true });
+  if (area === "local" && Object.keys(changes).some((k) => k.startsWith("repo:") || k === "lastCheck")) {
+    mcpBridge.notifyResourceUpdated("extainium://tracked");
+  }
 });
 chrome.management.onInstalled.addListener(listings);
 chrome.management.onUninstalled.addListener(listings);
+for (const ev of ["onInstalled", "onUninstalled", "onEnabled", "onDisabled"]) {
+  chrome.management[ev]?.addListener?.(() => mcpBridge.notifyResourceUpdated("extainium://installed"));
+}
 
 // Opt-in local MCP bridge: only connects when enabled in Options.
 chrome.runtime.onInstalled.addListener(() => syncMcp());
