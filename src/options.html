@@ -273,6 +273,34 @@
         <div id="historyList" class="subgroup"></div>
       </section>
 
+      <section class="group" aria-labelledby="mcpHeading">
+        <h2 id="mcpHeading">MCP server</h2>
+        <label class="switch"><input type="checkbox" id="mcpEnabled" aria-describedby="mcpHint"><span>Enable local MCP bridge</span></label>
+        <p id="mcpHint" class="hint">Lets local AI agents (such as Claude Code, Codex, or Cursor) inspect and manage tracked extensions through Extainium’s on-demand stdio adapter. Connects only to 127.0.0.1. Signing keys, GitHub tokens, and backup exports are never exposed.</p>
+        <label class="switch"><input type="checkbox" id="mcpAllowMutations" aria-describedby="mcpMutationsHint"><span>Allow mutating tools (check, add, update, remove, settings)</span></label>
+        <p id="mcpMutationsHint" class="hint">Off by default (read-only). Even when enabled, permission access reviews and browser install prompts still require your confirmation.</p>
+        <form id="mcpPortForm">
+          <label for="mcpPort">Local port</label>
+          <div class="field">
+            <input type="number" id="mcpPort" min="1024" max="65535" step="1" inputmode="numeric" aria-describedby="mcpPortHint">
+            <button class="btn">Save</button>
+          </div>
+          <p id="mcpPortHint" class="hint">Loopback port shared with the local stdio MCP adapter (default 18473). For Android Titanium, forward with <code>adb reverse tcp:18473 tcp:18473</code>.</p>
+        </form>
+        <label for="mcpToken">Bearer token</label>
+        <div class="field">
+          <input type="password" id="mcpToken" readonly autocomplete="off" aria-describedby="mcpTokenHint">
+          <button type="button" id="mcpCopyToken" class="btn">Copy</button>
+          <button type="button" id="mcpRegenToken" class="btn">Regenerate</button>
+        </div>
+        <p id="mcpTokenHint" class="hint">Pass as <code>EXTAINIUM_MCP_TOKEN</code> when configuring your MCP client.</p>
+        <div class="actions">
+          <button type="button" id="mcpReconnect" class="btn">Reconnect</button>
+          <button type="button" id="mcpCopyConfig" class="btn">Copy MCP config</button>
+        </div>
+        <p id="mcpStatus" class="inline-status"></p>
+      </section>
+
       <section class="group" aria-labelledby="themeHeading">
         <h2 id="themeHeading">Theme</h2>
         <select id="theme" aria-labelledby="themeHeading">
