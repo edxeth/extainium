@@ -567,7 +567,7 @@ async function checkRepoNow(key) {
   if (isForgeSource(record.source)) return checkForgeNow(key, record);
   if (sourceOf(record) !== "github") {
     const error = (await checkSourcesNow([record])).get(key);
-    if (error) throw new Error(error);
+    if (error) throw error;
     return getRepo(key);
   }
   const { githubToken } = await getSettings();
@@ -615,6 +615,13 @@ function notesOf(record, releases) {
   return record.latestNotes && record.latestNotes.tag === release.tag ? record.latestNotes : null;
 }
 
+// A failed permission check does not replace the last fetch's redirect origins.
+function missingHostError(missing, prefix = "") {
+  return Object.assign(new Error(`${prefix}no host permission for ${missing.join(", ")}`), {
+    neededOrigins: missing, beforeFetch: true,
+  });
+}
+
 // Checks a GitLab or Forgejo record: reads its release pages up to the first
 // that holds what it needs (hasEligible), as a GitHub check does, without
 // GitHub's feed and ETag cache (one API request per page, anonymous). Needs
@@ -626,11 +633,11 @@ async function checkForgeNow(key, record) {
   let res;
   try {
     const missing = await missingOriginsOf(forgeOrigins(record));
-    if (missing.length) throw new Error(`check ${key}: no host permission for ${missing.join(", ")}`);
+    if (missing.length) throw missingHostError(missing, `check ${key}: `);
     res = await fetchForgeReleases(record, { enough: (releases) => hasEligible(record, releases), maxPages: MAX_RELEASE_PAGES });
   } catch (e) {
     await patchRepo(key, { error: e.message, checkedAt });
-    if (e.neededOrigins) await rememberOrigins(key, e.neededOrigins);
+    if (!e.beforeFetch && e.neededOrigins) await rememberOrigins(key, e.neededOrigins);
     throw e;
   }
   return patchRepo(key, {
@@ -693,7 +700,7 @@ async function checkAllNow() {
     }
   }
   for (const error of (await checkSourcesNow(records.filter((x) => !isReleaseSource(x.source)))).values()) {
-    if (error) errors.push(error);
+    if (error) errors.push(error.message);
   }
   const updates = await refreshBadge();
   await chrome.storage.local.set({ lastCheck: { at: Date.now(), updates } });
@@ -721,7 +728,7 @@ function foundOf(result, installedVersion) {
 
 // Checks CWS and update-URL records (querySources) and stores each result:
 // what was found, or the error. One failure does not stop the others.
-// Returns Map(key -> error message or null).
+// Returns Map(key -> Error or null). Only the message is persisted.
 async function checkSourcesNow(records) {
   const results = new Map();
   const checkedAt = Date.now();
@@ -737,14 +744,16 @@ async function checkSourcesNow(records) {
       return;
     }
     const error = `check ${key}: ${answer.error.message}`;
-    results.set(key, error);
+    results.set(key, Object.assign(new Error(error, { cause: answer.error }), {
+      neededOrigins: answer.error.neededOrigins,
+    }));
     // An older record's stored version keeps its last successful sighting
     // bound (holdSince), which this failed check must not move.
     await updateRepo(key, (r) => ({ ...r, latestSeen: legacySeen(r, Date.now()), error, checkedAt }));
     // The origins a fetch failure names (error.neededOrigins), or none after
     // an answer, replace the remembered ones; a failure before any fetch leaves them.
     const origins = answer.error.neededOrigins || (answer.fetched ? [] : null);
-    if (origins) await rememberOrigins(key, origins);
+    if (!answer.error.beforeFetch && origins) await rememberOrigins(key, origins);
   });
   return results;
 }
@@ -793,7 +802,7 @@ async function querySources(records, onResult = async () => {}) {
     let setupError;
     try {
       const missing = await missingOriginsOf([CWS_ORIGINS[0]]);
-      if (missing.length) throw new Error(`no host permission for ${missing.join(", ")}`);
+      if (missing.length) throw missingHostError(missing);
       batches = cwsCheckBatches(cws.map((r) => r.id), await browserVersion());
     } catch (e) {
       setupError = e;
@@ -834,7 +843,7 @@ async function querySources(records, onResult = async () => {}) {
     let fetched = false;
     try {
       const missing = await missingOriginsOf([originOf(record.updateUrl)]);
-      if (missing.length) throw new Error(`no host permission for ${missing.join(", ")}`);
+      if (missing.length) throw missingHostError(missing);
       const ext = (await installedExtensions()).get(record.id);
       const version = ext ? ext.version : null;
       const url = updateUrlCheckUrl(record.updateUrl, record.id, version || "0.0.0.0");
@@ -2351,7 +2360,7 @@ async function attemptInstall(key, tag, onProgress, options) {
     // Check failures belong to record.error. Even a rejected check must not
     // replace an earlier install failure.
     const error = (await checkSourcesNow([record])).get(key);
-    if (error) throw Object.assign(new Error(`install ${key}: ${error}`), { checkError: error });
+    if (error) throw Object.assign(new Error(`install ${key}: ${error.message}`, { cause: error }), { checkError: error.message, neededOrigins: error.neededOrigins });
   }
   let result;
   try {
@@ -2491,14 +2500,14 @@ async function installSourceNow(key, onProgress, acceptAccess = null) {
   // younger than the minimum release age): it is refused before any review or hand-off.
   await refuseHeld(key);
   const missing = await missingOriginsOf([originOf(latest.codebase)]);
-  if (missing.length) throw new Error(`${what}: no host permission for ${missing.join(", ")}`);
+  if (missing.length) throw missingHostError(missing, `${what}: `);
   onProgress(`Downloading ${record.name || record.id} ${latest.version}…`);
   let bytes;
   try {
     bytes = new Uint8Array(await (await fetchFrom(latest.codebase)).arrayBuffer());
   } catch (e) {
     await rememberOrigins(key, e.neededOrigins || []);
-    throw new Error(`download ${key} ${latest.version}: ${e.message}`);
+    throw Object.assign(new Error(`download ${key} ${latest.version}: ${e.message}`, { cause: e }), { neededOrigins: e.neededOrigins });
   }
   if (latest.size !== null && bytes.length !== latest.size) {
     throw new Error(`${what}: downloaded ${bytes.length} bytes, the update server announced ${latest.size}`);

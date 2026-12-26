@@ -156,6 +156,16 @@ test("get_pending_reviews lists a pending access review, alone and together with
 
 // ---- Missing host permissions (error.neededOrigins, preview needsOrigins) ----
 
+test("check_updates reports a missing update server permission on the first check", async () => {
+  const env = await profile({});
+  for (const { key, record, hosts } of [KINDS.selfHosted, KINDS.forge, KINDS.store]) {
+    env.store["repo:" + key] = record();
+    const result = await dispatchTool("check_updates", { key });
+    assert.equal(result.needsPermission, true);
+    assert.deepEqual(result.origins, [hosts[0]]);
+  }
+});
+
 test("preview_add translates only failures that name missing origins", async () => {
   await profile({});
   const origins = [SELF_HOST];

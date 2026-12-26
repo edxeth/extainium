@@ -27,9 +27,6 @@ import {
   trackInstalled,
   trackedView,
 } from "./manager.js";
-import { forgeOrigins, isForgeSource } from "./forges.js";
-import { missingOriginsOf } from "./net.js";
-import { parseSourceInput } from "./sources.js";
 import { installInPage, installReleaseTool, installUpdateTool } from "./mcp-install.js";
 import { getSettings, withStateLock } from "./store.js";
 import { MIN_RELEASE_AGE_MAX_DAYS, checkMinReleaseAge } from "./hold.js";
@@ -554,7 +551,12 @@ export async function dispatchTool(name, args = {}, deps = DEFAULT_DISPATCH_DEPS
     case "check_updates": {
       const key = args && args.key !== undefined ? requireString(args, "key") : null;
       if (key) {
-        await d.checkRepo(key);
+        try {
+          await d.checkRepo(key);
+        } catch (e) {
+          if (!e.neededOrigins?.length) throw e;
+          return { checked: [], ...permissionNeeded(e.neededOrigins) };
+        }
         const view = (await d.trackedView()).find((v) => v.key === key);
         return { checked: [key], extension: view ? sanitizeTrackedView(view) : null };
       }
@@ -567,10 +569,6 @@ export async function dispatchTool(name, args = {}, deps = DEFAULT_DISPATCH_DEPS
       const assetChoice = args.assetName !== undefined || args.tag !== undefined
         ? { name: requireString(args, "assetName"), tag: requireString(args, "tag") }
         : null;
-      // addRepo assumes a forge project's instance is granted: its error for a missing one names no origins.
-      const parsed = parseSourceInput(input);
-      const missing = isForgeSource(parsed.source) ? await missingOriginsOf(forgeOrigins(parsed)) : [];
-      if (missing.length) return { added: false, ...permissionNeeded(missing) };
       try {
         const key = await d.addRepo(input, assetChoice);
         return { added: true, key, result: key };

@@ -10,7 +10,9 @@ import fc from "fast-check";
 import { base64Encode, extensionIdFromSpki } from "../src/lib/crx.js";
 import { buildZip, crc32 } from "../src/lib/zip.js";
 import * as manager from "../src/lib/manager.js";
-import { newRecord } from "../src/lib/store.js";
+import { newRecord, newSourceRecord } from "../src/lib/store.js";
+import { updatesXml } from "../scripts/release-files.js";
+import { fakeUpdateServers, fixtureBytes, fixtureText } from "./helpers/fake-update.js";
 import { dispatchTool, setMcpSettings } from "../src/lib/mcp-bridge.js";
 import { fakeChrome, fakeGithub } from "./helpers/fake-chrome.js";
 
@@ -90,6 +92,26 @@ async function profile({ installed = "1.0", permissions = ["storage"], record = 
   return env;
 }
 const update = () => dispatchTool("install_update", { key: K });
+
+for (const [tool, which] of [["install_update", "codebase"], ["install_update", "feed"], ["install_release", "codebase"]]) {
+  test(`${tool} returns missing origins on the first redirect of the ${which}`, T, async () => {
+    const env = await profile();
+    const id = JSON.parse(fixtureText("crx-fixtures.json"))["signed-rsa.crx"];
+    const url = "https://example.org/u.xml", crx = "https://example.org/x.crx";
+    env.granted.add("https://example.org/*");
+    env.install(id, "0.1", "Self");
+    const version = "1.0";
+    env.store["repo:url:" + id] = { ...newSourceRecord("updateUrl", id, { updateUrl: url }), latest: { version, codebase: crx, size: null, hash: null }, checkedAt: 1, latestSeen: { version, at: 1 } };
+    fakeUpdateServers({ files: { [url]: updatesXml({ appid: id, version, codebase: crx }), [crx]: fixtureBytes("signed-rsa.crx") },
+      redirects: which === "codebase" ? { [crx]: "https://cdn.example.net/x.crx" } : { [url]: "https://cdn.example.net/u.xml" } });
+    const result = await dispatchTool(tool, { key: "url:" + id });
+    assert.equal(result.needsPermission, true);
+    assert.deepEqual(result.origins, ["https://cdn.example.net/*"]);
+    assert.equal(result.handedOff, false);
+    assert.equal(env.handedOff.length, 0);
+  });
+}
+
 const timing = async () => (await import("../src/lib/mcp-install.js")).installPageTiming;
 async function withAnswerTime(ms, fn) {
   const t = await timing();

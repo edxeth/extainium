@@ -22,7 +22,7 @@ export const installPageTiming = { answerMs: 20_000 };
 const coded = (code, message) => Object.assign(new Error(message), { code });
 
 // The parts of an install error the worker needs, as a message can carry them.
-export const errorParts = (e) => ({ message: e.message, code: e.code, held: e.held, handOffToken: e.handOffToken });
+export const errorParts = (e) => ({ message: e.message, code: e.code, neededOrigins: e.neededOrigins, held: e.held, handOffToken: e.handOffToken });
 
 // Worker: runs request ({ key } for the offered update, { key, release: true,
 // tag? } for a release) in a new extension tab. Resolves with the manager's
@@ -131,6 +131,7 @@ async function handOffAnswer(key, d, run) {
   try {
     res = await run();
   } catch (e) {
+    if (e.neededOrigins?.length) return needsPermission(e.neededOrigins);
     if (e.held) return notHandedOff(await viewOf(key, d));
     // Bookkeeping failed after the download started: a retry could prompt twice.
     if (e.handOffToken) e.message += "; the browser may still show its install prompt";
