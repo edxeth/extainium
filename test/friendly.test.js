@@ -19,6 +19,21 @@ test("a popup row without a retry action does not direct users to a missing Upda
   }
 });
 
+test("expected sync errors give recovery advice by code, independent of the diagnostic", () => {
+  for (const kind of [
+    "provider-invalid", "passphrase-required", "envelope-invalid", "envelope-unsupported", "decrypt-failed",
+    "webdav-url-invalid", "webdav-url-insecure", "webdav-url-credentials", "token-required",
+    "gist-id-required", "gist-id-invalid", "gist-public", "gist-truncated", "gist-file-missing",
+    "gist-changed", "upload-too-large", "download-too-large", "permission-missing", "redirect",
+    "timeout", "network", "response-invalid", "auth-failed", "rate-limited", "not-found", "http-error",
+  ]) {
+    const code = "sync-" + kind;
+    const message = friendly({ code, message: "opaque diagnostic" }).text;
+    assert.notEqual(message, GENERIC, code);
+    assert.equal(friendly({ code, message: "Failed to fetch" }).text, message, code);
+  }
+});
+
 const CASES = [
   ["HTTP 404 from builds.example", "The request to builds.example failed (HTTP 404). Check the URL and try again."],
   ["read file name of https://builds.example/get: expected a .crx or .zip filename", "Use a URL with a valid .crx or .zip file name, or provide filename in the JSON feed."],
