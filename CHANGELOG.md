@@ -8,7 +8,8 @@ All notable changes to Extainium are listed here. Versions match the
 Thanks to [@hongkongkiwi](https://github.com/hongkongkiwi) for the checksum,
 rollback and history features in [#24](https://github.com/edxeth/extainium/pull/24)
 and for search, tags, sorting, health badges, bulk tracking and check
-schedules in [#25](https://github.com/edxeth/extainium/pull/25).
+schedules in [#25](https://github.com/edxeth/extainium/pull/25), and for
+the local MCP bridge in [#30](https://github.com/edxeth/extainium/pull/30).
 
 ### Added
 
@@ -33,6 +34,10 @@ schedules in [#25](https://github.com/edxeth/extainium/pull/25).
 - In **Files & settings**, choose how often to check for updates, from
   hourly to weekly, or select **Manual only**. The default is still every
   six hours. Backups include your choice.
+- Connect a local [MCP client](docs/mcp.md) to check tracked extensions,
+  follow changes and see pending permission reviews. The bridge is off by
+  default. Changes require a separate opt-in, and you still confirm
+  installations in the browser.
 
 ### Changed
 
