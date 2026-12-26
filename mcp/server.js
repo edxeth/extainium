@@ -50,6 +50,7 @@ export function createMcpAdapter({
   connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS,
   requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
   log = (msg) => process.stderr.write(`[extainium-mcp] ${msg}\n`),
+  onNotification = null,
 } = {}) {
   if (!token) {
     throw new Error(
@@ -148,6 +149,14 @@ export function createMcpAdapter({
           return;
         }
         if (msg.type === "pong") return;
+        if (msg.type === "notification" && typeof msg.method === "string") {
+          if (typeof onNotification === "function") {
+            try {
+              onNotification({ jsonrpc: "2.0", method: msg.method, params: msg.params || {} });
+            } catch {}
+          }
+          return;
+        }
 
         if (msg.id !== undefined && pending.has(msg.id)) {
           const entry = pending.get(msg.id);
@@ -198,7 +207,7 @@ export function createMcpAdapter({
         id,
         result: {
           protocolVersion,
-          capabilities: { tools: {} },
+          capabilities: { tools: {}, resources: {} },
           serverInfo: SERVER_INFO,
         },
       };
@@ -206,6 +215,28 @@ export function createMcpAdapter({
 
     if (method === "ping") {
       return { jsonrpc: "2.0", id, result: {} };
+    }
+
+    if (method === "resources/list") {
+      try {
+        const res = await callExtension("resources/list", {});
+        return { jsonrpc: "2.0", id, result: { resources: res.resources || [] } };
+      } catch (e) {
+        return { jsonrpc: "2.0", id, error: { code: -32000, message: e.message } };
+      }
+    }
+
+    if (method === "resources/read") {
+      const uri = params && typeof params.uri === "string" ? params.uri : "";
+      if (!uri) {
+        return { jsonrpc: "2.0", id, error: { code: -32602, message: "Missing resource uri" } };
+      }
+      try {
+        const res = await callExtension("resources/read", { uri });
+        return { jsonrpc: "2.0", id, result: { contents: res.contents || [] } };
+      } catch (e) {
+        return { jsonrpc: "2.0", id, error: { code: -32000, message: e.message } };
+      }
     }
 
     if (method === "tools/list") {
@@ -279,9 +310,13 @@ async function runCli() {
     process.exit(1);
   }
 
+  const writeOut = (obj) => {
+    if (obj) process.stdout.write(JSON.stringify(obj) + "\n");
+  };
+
   let adapter;
   try {
-    adapter = createMcpAdapter(opts);
+    adapter = createMcpAdapter({ ...opts, onNotification: writeOut });
     await adapter.start();
   } catch (e) {
     process.stderr.write(`[extainium-mcp] ${e.message}\n`);
@@ -289,9 +324,6 @@ async function runCli() {
   }
 
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-  const writeOut = (obj) => {
-    if (obj) process.stdout.write(JSON.stringify(obj) + "\n");
-  };
 
   rl.on("line", (line) => {
     const trimmed = line.trim();

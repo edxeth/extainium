@@ -147,7 +147,15 @@ test("parseCliArgs parses env and flags", () => {
 test("end-to-end loopback WebSocket bridge: auth rejection, initialize, tools/list, and tools/call", async () => {
   fakeChrome();
   const token = "a".repeat(64);
-  const adapter = createMcpAdapter({ port: 0, token, connectTimeoutMs: 3000, requestTimeoutMs: 3000, log() {} });
+  const notifications = [];
+  const adapter = createMcpAdapter({
+    port: 0,
+    token,
+    connectTimeoutMs: 3000,
+    requestTimeoutMs: 3000,
+    log() {},
+    onNotification: (n) => notifications.push(n),
+  });
   const { port } = await adapter.start();
 
   try {
@@ -188,7 +196,7 @@ test("end-to-end loopback WebSocket bridge: auth rejection, initialize, tools/li
         params: { protocolVersion: "2025-03-26" },
       });
       assert.equal(init.result.serverInfo.name, "extainium");
-      assert.deepEqual(init.result.capabilities, { tools: {} });
+      assert.deepEqual(init.result.capabilities, { tools: {}, resources: {} });
 
       const ping = await adapter.handleMcpMessage({ jsonrpc: "2.0", id: 2, method: "ping" });
       assert.deepEqual(ping.result, {});
@@ -196,7 +204,37 @@ test("end-to-end loopback WebSocket bridge: auth rejection, initialize, tools/li
       const list = await adapter.handleMcpMessage({ jsonrpc: "2.0", id: 3, method: "tools/list" });
       const names = list.result.tools.map((t) => t.name);
       assert.ok(names.includes("list_tracked"));
+      assert.ok(names.includes("get_pending_reviews"));
+      assert.ok(names.includes("import_share_list"));
       assert.ok(names.includes("set_paused"));
+
+      const resList = await adapter.handleMcpMessage({ jsonrpc: "2.0", id: 31, method: "resources/list" });
+      const uris = resList.result.resources.map((r) => r.uri);
+      assert.ok(uris.includes("extainium://tracked"));
+      assert.ok(uris.includes("extainium://environment"));
+
+      const resRead = await adapter.handleMcpMessage({
+        jsonrpc: "2.0",
+        id: 32,
+        method: "resources/read",
+        params: { uri: "extainium://environment" },
+      });
+      assert.equal(resRead.result.contents.length, 1);
+      assert.equal(resRead.result.contents[0].uri, "extainium://environment");
+      assert.equal(JSON.parse(resRead.result.contents[0].text).settings.mcpAllowMutations, true);
+
+      const reviewsCall = await adapter.handleMcpMessage({
+        jsonrpc: "2.0",
+        id: 33,
+        method: "tools/call",
+        params: { name: "get_pending_reviews", arguments: {} },
+      });
+      assert.equal(reviewsCall.result.isError, undefined);
+      assert.equal(reviewsCall.result.structuredContent.count, 0);
+
+      assert.equal(bridge.notifyResourceUpdated("extainium://tracked"), true);
+      await new Promise((r) => setTimeout(r, 80));
+      assert.ok(notifications.some((n) => n.method === "notifications/resources/updated" && n.params.uri === "extainium://tracked"));
 
       const envCall = await adapter.handleMcpMessage({
         jsonrpc: "2.0",

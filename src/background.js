@@ -135,6 +135,9 @@ const listings = step("refresh store listing badges", refreshListingTabs);
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && listingIdentityChanged(changes)) listings();
   if (area === "local" && MCP_SETTINGS_KEY in changes) syncMcp({ forceReconnect: true });
+  if (area === "local" && Object.keys(changes).some((k) => k.startsWith("repo:") || k === "lastCheck")) {
+    mcpBridge.notifyResourceUpdated("extainium://tracked");
+  }
 });
 chrome.management.onInstalled.addListener(listings);
 chrome.management.onUninstalled.addListener(listings);
