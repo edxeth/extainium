@@ -2,7 +2,7 @@
 // the node tests cover them (test/ui-logic.test.js). Imports only from lib/.
 
 import { CWS_ORIGINS, EDGE_UPDATE_URL, originOf, parseSourceInput } from "./lib/sources.js";
-import { sameVersion } from "./lib/releases.js";
+import { compareVersions, isExtensionVersion, sameVersion } from "./lib/releases.js";
 import { describeAccess } from "./lib/access.js";
 import { forgeOrigins, isForgeSource, isReleaseSource } from "./lib/forges.js";
 import { pageListing } from "./lib/pages.js";
@@ -608,6 +608,34 @@ export function accessReviewOf(v) {
   if ((v.state === "paused" || v.state === "waiting") && !r.explicit) return null;
   if (isReleaseSource(v.source)) return (v.record.releases || []).some((rel) => rel.tag === r.tag) ? r : null;
   return v.canInstall && v.latest && sameVersion(v.latest.version, r.version) ? r : null;
+}
+
+// Why the browser would refuse cached build (listRollbackBuilds) for trackedView
+// entry v, with what the user can do, or null: Chromium installs no version
+// lower than the installed one. installRollback decides again at the install.
+// selfId: chrome.runtime.id; uninstalling Extainium would delete the cache.
+export function rollbackBlocked(v, build, selfId) {
+  if (!v.ext || v.ext.id !== build.extensionId || !isExtensionVersion(build.version) || !isExtensionVersion(v.ext.version)) return null;
+  if (compareVersions(build.version, v.ext.version) >= 0) return null;
+  const why = `The browser does not install ${build.version} over the newer ${v.ext.version}.`;
+  return isSelfEntry(v, selfId) ? why
+    : `${why} To go back, uninstall the extension on the browser's extensions page first, which deletes its data, then roll back here. Remove on this card would delete the cached builds too.`;
+}
+
+// review (installRollback's accessReview, or undefined) while v's card shows
+// it, else null: the extension still runs the version it was compared with and
+// its build is still in builds (listRollbackBuilds of v).
+export function rollbackReviewOf(v, review, builds) {
+  if (!review || v.state === "identity-change" || !v.ext || v.ext.id !== review.extensionId || !sameVersion(v.ext.version, review.fromVersion)) return null;
+  return builds.some((b) => b.id === review.rollbackId) ? review : null;
+}
+
+// "Install anyway" on review, shown on v's card: installs the build it is
+// about, agreeing to its access. A rollback's is the cached build the user
+// picked, never the source's build of the same tag or version.
+export function resumeInstall(v, review, progress, { installRelease, installRollback }) {
+  if (review.rollbackId) return installRollback(v.key, review.rollbackId, progress, { acceptAccess: review });
+  return installRelease(v.key, isReleaseSource(v.source) ? review.tag : undefined, progress, { acceptAccess: review });
 }
 
 // True when v's latest build waits for an access review (accessReviewOf).

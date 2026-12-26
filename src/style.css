@@ -555,3 +555,5 @@ html:has(.sheet[open]) { overflow: hidden; }
 .health-badge { font-size: var(--fs-xs); padding: 2px 8px; border-radius: 999px; font-weight: 600; }
 .health-badge.warn { background: var(--warn-tint, rgba(217, 119, 6, 0.14)); color: var(--warn, #b45309); }
 .health-badge.err { background: var(--err-tint); color: var(--err); }
+.history-row { padding: 6px 0; border-bottom: 1px solid var(--border); font-size: var(--fs-sm); }
+.history-row:last-child { border-bottom: none; }
