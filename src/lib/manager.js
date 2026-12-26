@@ -3025,14 +3025,13 @@ export const setPaused = operation(async (key, paused) => {
 
 // ---- Extension quick toggle, profiles & pinned extensions ----
 
-export async function setExtensionEnabled(extensionId, enabled) {
-  await ready();
+export const setExtensionEnabled = operation(async (extensionId, enabled) => {
   const id = String(extensionId || "").trim();
   if (!id) throw new Error("extension ID is required");
   if (id === chrome.runtime.id && !enabled) throw new Error("cannot disable Extainium from itself");
   await chrome.management.setEnabled(id, !!enabled);
   return { id, enabled: !!enabled };
-}
+});
 
 export async function getProfiles() {
   await ready();
@@ -3053,16 +3052,22 @@ export const applyProfile = operation(async (name) => {
   if (!profile) throw new Error(`profile not found: ${name}`);
   const all = await chrome.management.getAll();
   const { toEnable, toDisable, skipped } = diffProfile(profile, all, chrome.runtime.id);
-  const enabled = [];
-  const disabled = [];
-  const errors = [];
-  for (const id of toEnable) {
-    try { await chrome.management.setEnabled(id, true); enabled.push(id); } catch (e) { errors.push(`${id}: ${e.message}`); }
+  // Enable first. If Chromium refuses a change, leave the rest untouched.
+  let changed = 0;
+  for (const [ids, enable] of [[toEnable, true], [toDisable, false]]) {
+    for (const id of ids) {
+      try {
+        await chrome.management.setEnabled(id, enable);
+      } catch (cause) {
+        const ext = all.find((item) => item.id === id);
+        throw new Error(
+          `Profile “${profile.name}” stopped after ${changed} of ${toEnable.length + toDisable.length} changes. ` +
+          `Could not ${enable ? "enable" : "disable"} ${ext.name} (${id}): ${cause.message}`, { cause });
+      }
+      changed++;
+    }
   }
-  for (const id of toDisable) {
-    try { await chrome.management.setEnabled(id, false); disabled.push(id); } catch (e) { errors.push(`${id}: ${e.message}`); }
-  }
-  return { name: profile.name, enabled, disabled, skipped, errors };
+  return { name: profile.name, enabled: toEnable, disabled: toDisable, skipped };
 });
 
 export async function getPinnedExtensions() {
@@ -3070,10 +3075,7 @@ export async function getPinnedExtensions() {
   return listPinned();
 }
 
-export async function togglePinExtension(extensionId) {
-  await ready();
-  return withStateLock(() => togglePinnedId(extensionId));
-}
+export const togglePinExtension = operation((extensionId) => withStateLock(() => togglePinnedId(extensionId)));
 
 // Sets the minimum release age (whole days, 0 = off; hold.js): an update
 // younger than that is not offered yet. Refreshes the badge.

@@ -77,6 +77,57 @@ const opRequests = (env) => env.locks.requests.filter((n) => n === OP).length;
 
 // ---- one operation at a time ----
 
+test("popup toggles and pin changes wait for an in-flight profile switch", async () => {
+  const env = profile();
+  const id = "a".repeat(32);
+  env.install(id, "1");
+  await page.saveCurrentProfile("Work");
+  env.extensions[0].enabled = false;
+  const started = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  const changes = [];
+  chrome.management.setEnabled = async (target, enabled) => {
+    if (enabled) {
+      started.resolve();
+      await gate.promise;
+    }
+    changes.push([target, enabled]);
+  };
+  const applying = page.applyProfile("Work");
+  await started.promise;
+  const toggle = popup.setExtensionEnabled(id, false);
+  const pin = popup.togglePinExtension(id);
+  await new Promise((resolve) => setImmediate(resolve));
+  const during = { changes: [...changes], pins: await page.getPinnedExtensions() };
+  gate.resolve();
+  await Promise.all([applying, toggle, pin]);
+  assert.deepEqual(during, { changes: [], pins: [] });
+  assert.deepEqual(changes, [[id, true], [id, false]]);
+  assert.deepEqual(await page.getPinnedExtensions(), [id]);
+});
+
+test("profile application identifies the first rejected change and stops before disabling others", async () => {
+  const env = profile();
+  const [a, b, c] = ["a", "b", "c"].map((x) => x.repeat(32));
+  env.install(a, "1");
+  env.install(b, "1", "Reader");
+  await page.saveCurrentProfile("Work");
+  for (const ext of env.extensions) ext.enabled = false;
+  env.install(c, "1");
+  const denied = new Error("Permission denied");
+  const changes = [];
+  chrome.management.setEnabled = async (id, enabled) => {
+    changes.push([id, enabled]);
+    if (id === b) throw denied;
+  };
+  await assert.rejects(page.applyProfile("Work"), (error) => {
+    assert.equal(error.cause, denied);
+    for (const detail of ["Reader", b, denied.message, "1 of 3"]) assert.ok(error.message.includes(detail));
+    return true;
+  });
+  assert.deepEqual(changes, [[a, true], [b, true]]);
+});
+
 test("a background check started in the service worker while a page hands off an install runs only after the hand-off's download completed", async () => {
   const { env, gh } = await trackedWithKey();
   const first = await startInFlight(env, "v1");
