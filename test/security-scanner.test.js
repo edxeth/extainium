@@ -12,7 +12,9 @@ import {
   scanArchive,
   scanManifest,
   scanScriptText,
+  shouldGateSecurityReport,
 } from "../src/lib/scanner.js";
+import { securityReviewOf } from "../src/ui-logic.js";
 
 const enc = new TextEncoder();
 
@@ -146,6 +148,19 @@ describe("local static security scanner & optional VirusTotal lookup", () => {
     }
   });
 
+  it("does not count omitted scripts as risk, however many", async () => {
+    const big = Array.from({ length: 25 }, (_, i) => zipEntry(`b${i}.js`, " ".repeat(11)));
+    const report = await scanArchive(buildZip([manifestEntry(), ...big]), { maxJsBytes: 10 });
+    assert.equal(report.riskLevel, "incomplete");
+    assert.equal(report.findings.length, 25);
+  });
+
+  it("lists the finding that made a build critical first, before any cut-off", async () => {
+    const minor = Array.from({ length: 120 }, (_, i) => zipEntry(`m${i}.js`, "document.cookie"));
+    const report = await scanArchive(buildZip([manifestEntry(), ...minor, zipEntry("z.js", "https://pastebin.com/raw/x")]), { maxJsFiles: 200 });
+    assert.equal(report.findings[0].file, "z.js");
+  });
+
   it("keeps a risk level above low when scripts were omitted", async () => {
     const report = await scanArchive(buildZip([manifestEntry({ permissions: ["debugger"] }), unreadable("bad.js")]));
     assert.equal(report.riskLevel, "medium");
@@ -216,5 +231,39 @@ describe("local static security scanner & optional VirusTotal lookup", () => {
     assert.equal(res.found, true);
     assert.equal(res.malicious, 2);
     assert.equal(res.suspicious, 1);
+  });
+
+  it("detects broad content_scripts, web_accessible_resources, coverage skips, and gates critical reports", async () => {
+    const findings = scanManifest({
+      manifest_version: 3,
+      content_scripts: [{ matches: ["<all_urls>"], js: ["cs.js"] }],
+      web_accessible_resources: [{ resources: ["img.png"], matches: ["<all_urls>"] }],
+    });
+    assert.ok(findings.some((f) => f.message.includes("content scripts")));
+    assert.ok(findings.some((f) => f.message.includes("web_accessible_resources")));
+
+    const bigZip = buildZip([
+      zipEntry("manifest.json", JSON.stringify({ manifest_version: 3, name: "Big", version: "1.0.0" })),
+      zipEntry("a.js", "console.log(1);"),
+      zipEntry("b.js", "console.log(2);"),
+    ]);
+    const report = await scanArchive(bigZip, { maxJsFiles: 1 });
+    assert.equal(report.skippedJsFiles, 1);
+    assert.ok(report.findings.some((f) => f.category === "coverage"));
+
+    assert.equal(shouldGateSecurityReport({ riskLevel: "high", vt: null }), false);
+    assert.equal(shouldGateSecurityReport({ riskLevel: "critical", vt: null }), true);
+    assert.equal(shouldGateSecurityReport({ riskLevel: "low", vt: { malicious: 1 } }), true);
+
+    const view = {
+      source: "github",
+      state: "update",
+      canInstall: true,
+      record: {
+        releases: [{ tag: "v2.0.0" }],
+        securityReview: { tag: "v2.0.0", riskLevel: "critical", score: 80, findings: [] },
+      },
+    };
+    assert.equal(securityReviewOf(view)?.tag, "v2.0.0");
   });
 });

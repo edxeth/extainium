@@ -1,5 +1,5 @@
 // An update that asks for more access than the installed extension holds is
-// not handed to the browser silently (manager.js reviewAccessNow): the card
+// not handed to the browser silently (manager.js reviewBuildNow): the card
 // shows what is new until the user installs it anyway or dismisses it.
 
 import { test } from "node:test";

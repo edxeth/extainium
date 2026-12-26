@@ -59,6 +59,11 @@ function browserUninstalls(env) {
   return manager.handleExtensionUninstalled(ID);
 }
 const shown = async () => (await trackedView())[0].securityReport;
+// installRelease as the user does it: a build held for its scan is confirmed.
+async function install(key, tag) {
+  const res = await installRelease(key, tag);
+  return res.securityReview ? installRelease(key, tag, undefined, { acceptSecurityRisk: res.securityReview }) : res;
+}
 
 // VirusTotal behind the current fetch: answers every hash with malicious: 1, after during().
 function virusTotal(during = async () => {}) {
@@ -90,7 +95,7 @@ test("a standalone ZIP signed with a kept file key reports the signed CRX hash",
 
 test("accepting the third identical attempt keeps its scan and VirusTotal lookup", async () => {
   const env = await tracking(CLEAN1);
-  for (let i = 0; i < 3; i++) await installRelease(K, "v0");
+  for (let i = 0; i < 3; i++) await install(K, "v0");
   await browserInstalls(env, "1.0");
   assert.equal((await shown())?.sha256, sha256(CLEAN1));
   await manager.reconcileInstalls({ startedAt: Date.now() + 1000 });
@@ -102,7 +107,7 @@ test("accepting the third identical attempt keeps its scan and VirusTotal lookup
 
 test("uninstalling between overlapping prompts cannot confirm the wrong remaining build", async () => {
   const env = await tracking(CLEAN1, REBUILT1, await build("1.0", "// third"));
-  for (const tag of ["v0", "v1", "v2"]) await installRelease(K, tag);
+  for (const tag of ["v0", "v1", "v2"]) await install(K, tag);
   await browserInstalls(env, "1.0");
   await browserUninstalls(env);
   await browserInstalls(env, "1.0");
@@ -111,10 +116,10 @@ test("uninstalling between overlapping prompts cannot confirm the wrong remainin
 
 test("three same-version prompts cannot identify the second accepted build by version alone", async () => {
   const env = await tracking(CLEAN1, REBUILT1);
-  await installRelease(K, "v0");
+  await install(K, "v0");
   await browserInstalls(env, "1.0");
   const original = await shown();
-  for (const tag of ["v0", "v1", "v0"]) await installRelease(K, tag);
+  for (const tag of ["v0", "v1", "v0"]) await install(K, tag);
   await browserInstalls(env, "1.0");
   await browserInstalls(env, "1.0");
   assert.equal(await shown(), null);
@@ -130,12 +135,12 @@ for (const [initial, later, accepted] of [
 ]) {
   test(`a new hand-off cannot resolve older unanswered prompts (${initial.join(", ")} then ${later})`, async () => {
     const env = await tracking(CLEAN1, REBUILT1, await build("1.0", "// third"), RISKY2);
-    for (const tag of initial) await installRelease(K, tag);
+    for (const tag of initial) await install(K, tag);
     for (let i = 0; i < accepted; i++) await browserInstalls(env, "1.0");
-    await installRelease(K, later);
+    await install(K, later);
     for (let i = accepted; i < initial.length; i++) await browserInstalls(env, "1.0");
     assert.equal(await shown(), null);
-    await installRelease(K, "v3");
+    await install(K, "v3");
     await browserInstalls(env, "2.0");
     assert.equal((await shown()).sha256, sha256(RISKY2));
   });
@@ -143,9 +148,9 @@ for (const [initial, later, accepted] of [
 
 test("a failed report write surfaces the error and cannot show the old report on the new build", async () => {
   const env = await tracking(CLEAN1, RISKY2);
-  await installRelease(K, "v0");
+  await install(K, "v0");
   await browserInstalls(env, "1.0");
-  await installRelease(K, "v1");
+  await install(K, "v1");
   const failure = new Error("storage write failed");
   env.hooks.beforeSet = async (data) => {
     if (data.securityReports) throw failure;
@@ -160,8 +165,8 @@ test("a failure to produce the report fails the install before anything is hande
   env.hooks.beforeGet = async (keys) => {
     if (keys === "securityReports") throw failure;
   };
-  for (const install of [() => installRelease(K), () => installFile(CLEAN1, "local.crx")]) {
-    await assert.rejects(install(), (error) => error === failure);
+  for (const attempt of [() => install(K), () => installFile(CLEAN1, "local.crx")]) {
+    await assert.rejects(attempt(), (error) => error === failure);
   }
   assert.equal(env.handedOff.length, 0);
   assert.deepEqual(Object.keys(env.store).filter((k) => k.startsWith("install:")), []);
@@ -169,21 +174,21 @@ test("a failure to produce the report fails the install before anything is hande
 
 test("a pending, failed or unapplied build neither shows its report nor becomes the build the next one is compared with", async () => {
   const env = await tracking(CLEAN1, RISKY2, RISKY3);
-  await installRelease(K, "v0");
+  await install(K, "v0");
   assert.equal(await shown(), null, "nothing is confirmed yet");
   await browserInstalls(env, "1.0");
   assert.equal((await shown()).sha256, sha256(CLEAN1));
 
-  await installRelease(K, "v1");
+  await install(K, "v1");
   assert.equal((await shown()).sha256, sha256(CLEAN1), "pending");
   await manager.reconcileInstalls({ startedAt: Date.now() + 1000 });
   assert.equal((await shown()).sha256, sha256(CLEAN1), "the browser started without applying it");
   env.newDownloadState = "interrupted";
-  await assert.rejects(installRelease(K, "v1"), /interrupted/);
+  await assert.rejects(install(K, "v1"), /interrupted/);
   assert.equal((await shown()).sha256, sha256(CLEAN1), "failed");
 
   env.newDownloadState = "complete";
-  await installRelease(K, "v2");
+  await install(K, "v2");
   await browserInstalls(env, "3.0");
   const report = await shown();
   assert.equal(report.sha256, sha256(RISKY3));
@@ -193,10 +198,10 @@ test("a pending, failed or unapplied build neither shows its report nor becomes 
 
 test("a build is compared with the one it replaced, also when that was confirmed after its hand-off", async () => {
   const env = await tracking(CLEAN1, RISKY2, RISKY3);
-  await installRelease(K, "v0");
+  await install(K, "v0");
   await browserInstalls(env, "1.0");
-  await installRelease(K, "v1");
-  await installRelease(K, "v2");
+  await install(K, "v1");
+  await install(K, "v2");
   await browserInstalls(env, "2.0");
   await browserInstalls(env, "3.0");
   assert.deepEqual((await shown()).diff, { addedFindings: [], addedDomains: [], riskIncreased: false });
@@ -204,12 +209,12 @@ test("a build is compared with the one it replaced, also when that was confirmed
 
 test("a build that may not be the one installed is not what the next one is compared with", async () => {
   const env = await tracking(CLEAN1, await build("2.0", "// other"), RISKY2, RISKY3);
-  await installRelease(K, "v0");
+  await install(K, "v0");
   await browserInstalls(env, "1.0");
-  await installRelease(K, "v1");
-  await installRelease(K, "v2");
+  await install(K, "v1");
+  await install(K, "v2");
   await browserInstalls(env, "2.0"); // either of the two
-  await installRelease(K, "v3");
+  await install(K, "v3");
   await browserInstalls(env, "3.0");
   assert.deepEqual((await shown()).diff.addedDomains, ["discord.com"]);
 });
@@ -218,13 +223,13 @@ for (const [what, change] of [
   ["an install from elsewhere", (env) => browserInstalls(env, "1.5")],
   // Chromium may apply a pending rebuild of the running version at its start without any event.
   ["a browser start with a rebuild pending", async () => {
-    await installRelease(K, "v1");
+    await install(K, "v1");
     await manager.reconcileInstalls({ startedAt: Date.now() + 1000 });
   }],
 ]) {
   test(`no report is shown or looked up after ${what}, as the running build is not known`, async () => {
     const env = await tracking(CLEAN1, REBUILT1);
-    await installRelease(K, "v0");
+    await install(K, "v0");
     await browserInstalls(env, "1.0");
     assert.equal((await shown()).sha256, sha256(CLEAN1));
     await setVtApiKey("key");
@@ -238,11 +243,11 @@ for (const [what, change] of [
 
 test("VirusTotal is asked only for the hash the user was shown", async () => {
   const env = await tracking(CLEAN1, RISKY2);
-  await installRelease(K, "v0");
+  await install(K, "v0");
   await browserInstalls(env, "1.0");
   await setVtApiKey("key");
   const asked = virusTotal();
-  await installRelease(K, "v1");
+  await install(K, "v1");
   await browserInstalls(env, "2.0");
   await assert.rejects(checkVirusTotal(K, sha256(CLEAN1)), { code: "VT_BUILD_CHANGED" });
   assert.deepEqual(asked, []);
@@ -257,9 +262,9 @@ for (const [what, change, after] of [
 ]) {
   test(`a VirusTotal result is dropped when the extension is ${what} during the lookup`, async () => {
     const env = await tracking(CLEAN1, RISKY2);
-    await installRelease(K, "v0");
+    await install(K, "v0");
     await browserInstalls(env, "1.0");
-    await installRelease(K, "v1");
+    await install(K, "v1");
     await setVtApiKey("key");
     virusTotal(() => change(env));
     await assert.rejects(checkVirusTotal(K, sha256(CLEAN1)), { code: "VT_BUILD_CHANGED" });
@@ -271,14 +276,14 @@ for (const [what, change, after] of [
 
 test("installing the running build again keeps its comparison and VirusTotal result", async () => {
   const env = await tracking(CLEAN1, RISKY2);
-  await installRelease(K, "v0");
+  await install(K, "v0");
   await browserInstalls(env, "1.0");
-  await installRelease(K, "v1");
+  await install(K, "v1");
   await browserInstalls(env, "2.0");
   await setVtApiKey("key");
   virusTotal();
   await checkVirusTotal(K, sha256(RISKY2));
-  await installRelease(K, "v1");
+  await install(K, "v1");
   await browserInstalls(env, "2.0");
   const report = await shown();
   assert.equal(report.vt.malicious, 1);
@@ -298,9 +303,9 @@ test("a tracked file shows the report of its confirmed install, also after a fir
 
 test("removing a repo deletes its report and the scan of its pending hand-off", async () => {
   const env = await tracking(CLEAN1, RISKY2);
-  await installRelease(K, "v0");
+  await install(K, "v0");
   await browserInstalls(env, "1.0");
-  await installRelease(K, "v1");
+  await install(K, "v1");
   await removeRepo(K, false);
   assert.doesNotMatch(JSON.stringify(env.store), /api\.one\.net|discord\.com/, "no scan result is left in storage");
   await track([CLEAN1, RISKY2]);
@@ -313,7 +318,7 @@ for (const [what, uninstall] of [
 ]) {
   test(`an extension uninstalled ${what} leaves no report to compare its next install with`, async () => {
     const env = await tracking(CLEAN1, RISKY2);
-    await installRelease(K, "v1");
+    await install(K, "v1");
     await browserInstalls(env, "2.0");
     await uninstall(env);
     const { securityReport } = await installFile(RISKY3, "local.crx"); // the same domain as RISKY2
@@ -358,7 +363,7 @@ test("property: the report shown is always the running build's", async () => {
     virusTotal(() => during());
     for (const c of commands) {
       if (c.op === "handOff") {
-        await installRelease(K, `v${c.n}`);
+        await install(K, `v${c.n}`);
         prompts.push(c.n);
       } else if (c.op === "accept") await accept(c.n);
       else if (c.op === "uninstall") {

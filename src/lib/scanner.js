@@ -162,6 +162,30 @@ export function scanManifest(manifest) {
     }
   }
 
+  if (Array.isArray(manifest.content_scripts)) {
+    const broadCs = manifest.content_scripts.some((cs) => cs && Array.isArray(cs.matches) && cs.matches.some((m) => BROAD_HOSTS.has(m)));
+    if (broadCs) {
+      findings.push({
+        severity: "medium",
+        category: "manifest",
+        message: "Injects content scripts into all websites",
+        file: "manifest.json",
+      });
+    }
+  }
+
+  if (Array.isArray(manifest.web_accessible_resources)) {
+    const broadWar = manifest.web_accessible_resources.some((war) => war && typeof war === "object" && Array.isArray(war.matches) && war.matches.some((m) => BROAD_HOSTS.has(m)));
+    if (broadWar) {
+      findings.push({
+        severity: "low",
+        category: "manifest",
+        message: "Exposes web_accessible_resources to all websites",
+        file: "manifest.json",
+      });
+    }
+  }
+
   return findings;
 }
 
@@ -209,7 +233,9 @@ async function installedEntries(bytes) {
 // Throws when the archive or its manifest cannot be read. Scripts left out of the
 // scan are counted in coverage: oversized (over maxJsBytes), overLimit (past the
 // first maxJsFiles) and failed (entry unreadable); jsFileCount counts the scanned
-// ones. With omissions, riskLevel is "incomplete" where it would be "low".
+// ones and skippedJsFiles the sum of the omissions. Omissions are also listed as
+// "coverage" findings, which do not count for score: they are no sign of risk.
+// With omissions, riskLevel is "incomplete" where it would be "low".
 export async function scanArchive(archiveBytes, { maxJsFiles = 80, maxJsBytes = 1024 * 1024, sha256 } = {}) {
   const bytes = archiveBytes instanceof Uint8Array ? archiveBytes : new Uint8Array(archiveBytes);
   const digest = sha256 ?? await sha256Hex(bytes);
@@ -219,12 +245,19 @@ export async function scanArchive(archiveBytes, { maxJsFiles = 80, maxJsBytes = 
   const domainSet = new Set();
   const decoder = new TextDecoder("utf-8", { fatal: true });
   const coverage = { oversized: 0, overLimit: 0, failed: 0 };
+  const omissions = [];
   let jsFileCount = 0;
 
   for (const entry of entries) {
     if (!/\.(?:m?js)$/i.test(entry.name)) continue;
     if (entry.uncompSize > maxJsBytes) {
       coverage.oversized++;
+      omissions.push({
+        severity: "low",
+        category: "coverage",
+        message: `Skipped oversized script (${Math.round(entry.uncompSize / 1024)} KB exceeds ${Math.round(maxJsBytes / 1024)} KB scan limit)`,
+        file: entry.name,
+      });
       continue;
     }
     if (jsFileCount + coverage.failed >= maxJsFiles) {
@@ -244,6 +277,15 @@ export async function scanArchive(archiveBytes, { maxJsFiles = 80, maxJsBytes = 
     jsFileCount++;
   }
 
+  if (coverage.overLimit > 0) {
+    omissions.push({
+      severity: "low",
+      category: "coverage",
+      message: `${coverage.overLimit} script file(s) were not scanned (limit: ${maxJsFiles} files)`,
+      file: "archive",
+    });
+  }
+
   // Deduplicate identical findings by (category, message, file)
   const seen = new Set();
   const uniqueFindings = [];
@@ -257,21 +299,29 @@ export async function scanArchive(archiveBytes, { maxJsFiles = 80, maxJsBytes = 
 
   const score = uniqueFindings.reduce((acc, f) => acc + (SEVERITY_WEIGHT[f.severity] || 0), 0);
   const foundLevel = computeRiskLevel(score, uniqueFindings);
-  const omitted = coverage.oversized + coverage.overLimit + coverage.failed > 0;
-  const riskLevel = foundLevel === "low" && omitted ? "incomplete" : foundLevel;
+  const skippedJsFiles = coverage.oversized + coverage.overLimit + coverage.failed;
+  const riskLevel = foundLevel === "low" && skippedJsFiles > 0 ? "incomplete" : foundLevel;
 
   return {
     scannedAt: Date.now(),
     sha256: digest,
     riskLevel,
     score,
-    findings: uniqueFindings.slice(0, 100),
+    // Most severe first, so no cut-off list hides what set the risk level.
+    findings: [...uniqueFindings, ...omissions].sort((a, b) => SEVERITY_WEIGHT[b.severity] - SEVERITY_WEIGHT[a.severity]).slice(0, 100),
     externalDomains: [...domainSet].sort().slice(0, 200),
     fileCount: entries.length,
     jsFileCount,
     coverage,
+    skippedJsFiles,
     vt: null,
   };
+}
+
+// True when the build of report may be handed to the browser only after the
+// user explicitly confirmed it: critical risk, or detections by VirusTotal.
+export function shouldGateSecurityReport(report) {
+  return report.riskLevel === "critical" || (report.vt?.malicious ?? 0) > 0;
 }
 
 // Compares a previous security report with a new one to highlight newly introduced risks or domains.

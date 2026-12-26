@@ -42,7 +42,7 @@ import {
   saveRollbackBuild,
 } from "./rollback.js";
 import { appendHistoryLocked, clearHistoryLocked, listHistory } from "./history.js";
-import { VT_ORIGIN, deleteSecurityReport, diffSecurityReports, getSecurityReport, listSecurityReports, lookupVirusTotal, saveSecurityReport, scanArchive } from "./scanner.js";
+import { VT_ORIGIN, deleteSecurityReport, diffSecurityReports, getSecurityReport, listSecurityReports, lookupVirusTotal, saveSecurityReport, scanArchive, shouldGateSecurityReport } from "./scanner.js";
 import {
   assetOrigin, downloadForgeAsset, fetchForgeReleases, forgeLabel, forgeName, forgeOrigins, forgeWebUrl, isForgeSource, isReleaseSource,
 } from "./forges.js";
@@ -1122,10 +1122,13 @@ async function checkNewRepo(key, undo = null, after = null) {
 const listExport = operation(async () => {
   const exts = await installedExtensions();
   const nameOf = (r) => (r.extensionId && exts.has(r.extensionId) ? exts.get(r.extensionId).name : r.name) || null;
-  const { records, secrets } = await withStateLock(async () => ({
-    records: await listRepos(),
-    secrets: [(await getSettings()).githubToken, ...Object.values(await listSigningKeys()), ...Object.values(await listFileKeys())],
-  }));
+  const { records, secrets } = await withStateLock(async () => {
+    const settings = await getSettings();
+    return {
+      records: await listRepos(),
+      secrets: [settings.githubToken, settings.vtApiKey, ...Object.values(await listSigningKeys()), ...Object.values(await listFileKeys())],
+    };
+  });
   const { list, omitted } = makeShareList(records, { nameOf, secrets });
   return { text: JSON.stringify(list, null, 2), omitted };
 });
@@ -1568,16 +1571,15 @@ async function deleteReleasedKeys(now = Date.now()) {
 // Inside an operation. claim: { key, keyPkcs8 (the repo key that signed the
 // CRX, or null), change } for an install of tracked repo key; linked (claimLocked) in the same locked step that records
 // the entry. newFileKey: the new key of a zip installed without a repo, kept
-// in the file-key store. The CRX is scanned first (scanArchive); a scan that
-// fails throws before anything is written or handed off.
+// in the file-key store. scan: the CRX's report by scanArchive, required, so no
+// build is handed off unscanned; its sha256 is the CRX's hash.
 // Returns { token, promptAt, confirmed, fromVersion, securityReport }
 // once the download completed: promptAt is when the prompt appeared, confirmed
 // is true when the browser already reported the install, fromVersion the
 // extension's version at the hand-off (null: not installed).
-async function handOff(crx, { repoKey: key, extensionId, manifest, installed, claim = null, newFileKey = null, action = null, verifiedHash = null }) {
+async function handOff(crx, { scan, repoKey: key, extensionId, manifest, installed, claim = null, newFileKey = null, action = null }) {
   const token = crypto.randomUUID();
-  const crxHash = verifiedHash ?? await sha256Hex(crx);
-  const scan = await scanArchive(crx, { sha256: crxHash });
+  const crxHash = scan.sha256;
   const exts = await installedExtensions();
   const fromVersion = exts.has(extensionId) ? exts.get(extensionId).version : null;
   const resolvedAction = action || (fromVersion ? "update" : "install");
@@ -1689,7 +1691,7 @@ async function finishHandOff({ token, key, fromVersion, failure, startedId }) {
     if (e.confirmedAt) e = await deleteCopy(e, { quiet: true });
     await storeInstall(e);
     await deleteReleasedKeys(now);
-    if (key) await endAccessReviewLocked(key);
+    if (key) await endReviewsLocked(key);
     return e;
   });
   // Not awaited: the install result does not wait for the cleanup retry.
@@ -2360,7 +2362,14 @@ async function claimLocked({ key, change }, extensionId, exts) {
 // the record keeps lastAccess { extensionId, version, permissions, hosts,
 // scripts }: the access of the package that runs, or null when the pending
 // packages of that version differ in access (the evidence names no build).
-// Both are absent in older records; lastAccess is in backups, accessReview is
+// A build whose scan needs a confirmation is held the same way (reviewBuildNow):
+// the record keeps securityReview { crxHash (sha256 of the CRX, the only build
+// a confirmation counts for), extensionId, version, tag, fromVersion (null:
+// not installed), explicit, riskLevel, score, malicious (VirusTotal
+// detections), findings (the most severe), acceptedAccess (the new access the
+// user agreed to before this question, or null), at } until the hand-off or
+// dismissSecurityReview. A record holds one of the two reviews at a time.
+// All are absent in older records; lastAccess is in backups, a review is
 // not (it names a build of this device's last attempt and is worked out again
 // at the next install).
 
@@ -2396,19 +2405,49 @@ function confirmedAccess(applied, id, version) {
   return same ? { extensionId: id, version, permissions: first.permissions, hosts: first.hosts, scripts: first.scripts } : null;
 }
 
-// Inside an operation, before the hand-off of the package with manifest that
-// installs as extensionId for tracked record key: when the package asks for
-// access the installed extension does not hold, and accept (an accessReview
-// the user agreed to, or null) does not include all of it, stores and returns
-// the record's accessReview. Returns null for a first install (the browser's
-// own prompt lists everything) and when nothing is new.
-async function reviewAccessNow(key, build, accept) {
-  const accessReview = await newAccessNow(key, build, accept);
-  if (accessReview) await patchRepo(key, { accessReview });
-  return accessReview;
+// Inside an operation, before the hand-off of crx, a build of tracked record
+// key: decides whether the user has to agree to it first. Returns one of
+// - { accessReview }: it asks for access the installed extension does not hold
+//   (newAccessNow) and that acceptAccess does not cover;
+// - { securityReview }: its scan needs a confirmation (shouldGateSecurityReport)
+//   and acceptSecurityRisk is not one for this CRX;
+// - { scan }: nothing to ask; the report that handOff takes.
+// acceptAccess, acceptSecurityRisk: the review the user agreed to, or null.
+// verifiedHash: the CRX's sha256 when it is already verified. The scan runs
+// once; when it fails this throws, before anything is written or handed off.
+async function reviewBuildNow(key, crx, build, { acceptAccess = null, acceptSecurityRisk = null, verifiedHash = null } = {}) {
+  const crxHash = verifiedHash ?? await sha256Hex(crx);
+  // Another build than the one confirmed is reviewed from the start, also its access.
+  const confirmed = acceptSecurityRisk?.crxHash === crxHash;
+  const acceptedAccess = confirmed ? acceptSecurityRisk.acceptedAccess : acceptAccess;
+  const accessReview = await newAccessNow(key, build, acceptedAccess);
+  if (accessReview) return { accessReview };
+  const scan = await scanArchive(crx, { sha256: crxHash });
+  const { extensionId, manifest, tag, explicit = false } = build;
+  const report = comparedReport(scan, await getSecurityReport(extensionId));
+  if (confirmed || !shouldGateSecurityReport(report)) return { scan };
+  const ext = (await installedExtensions()).get(extensionId);
+  return { securityReview: {
+    crxHash, extensionId, version: manifest.version, tag, fromVersion: ext ? ext.version : null, explicit,
+    riskLevel: report.riskLevel, score: report.score, malicious: report.vt?.malicious ?? 0, findings: report.findings.slice(0, 8),
+    acceptedAccess: acceptedAccess && { permissions: acceptedAccess.permissions, hosts: acceptedAccess.hosts, scripts: acceptedAccess.scripts },
+    at: Date.now(),
+  } };
 }
 
-// reviewAccessNow's decision alone: stores nothing.
+// reviewBuildNow for a build of the record's source. The review it returns, if
+// any, is kept on the record in place of an earlier one: the card asks about
+// one build at a time.
+async function reviewSourceBuildNow(key, crx, build, options) {
+  const { scan, accessReview = null, securityReview = null } = await reviewBuildNow(key, crx, build, options);
+  if (scan) return { scan };
+  await patchRepo(key, { accessReview, securityReview });
+  return { review: accessReview ? { accessReview } : { securityReview } };
+}
+
+// The review of access for reviewBuildNow, or null: for a first install (the
+// browser's own prompt lists everything), when nothing is new, and when accept
+// includes all that is. Stores nothing.
 async function newAccessNow(key, { extensionId, manifest, tag, explicit = false }, accept) {
   const ext = (await installedExtensions()).get(extensionId);
   if (!ext) return null;
@@ -2424,10 +2463,10 @@ async function newAccessNow(key, { extensionId, manifest, tag, explicit = false 
 }
 
 // Inside handOff's lock, once the download of a package of record key
-// completed: ends a review (the user agreed, or nothing was new).
-async function endAccessReviewLocked(key) {
+// completed: ends any pending access or security review (the user agreed, or nothing was new).
+async function endReviewsLocked(key) {
   const r = await findRepo(key);
-  if (r && r.accessReview) await putRepo({ ...r, accessReview: null });
+  if (r && (r.accessReview || r.securityReview)) await putRepo({ ...r, accessReview: null, securityReview: null });
 }
 
 // "Not now" on a card's access notice: forgets record key's accessReview. The
@@ -2435,6 +2474,12 @@ async function endAccessReviewLocked(key) {
 export const dismissAccessReview = operation((key) => withStateLock(async () => {
   const r = await findRepo(key);
   if (r && r.accessReview) await putRepo({ ...r, accessReview: null });
+}));
+
+// "Cancel" on a card's security review notice: forgets record key's securityReview.
+export const dismissSecurityReview = operation((key) => withStateLock(async () => {
+  const r = await findRepo(key);
+  if (r && r.securityReview) await putRepo({ ...r, securityReview: null });
 }));
 
 // The last failed install or update of record key, kept until a later attempt
@@ -2491,10 +2536,12 @@ const withoutInstallError = ({ installError, ...rest }) => rest;
 // A CWS or update-URL record (no tag) installs the newest build its server
 // announces (installSourceNow).
 // An update that asks for more access than the installed extension holds is
-// not handed off (reviewAccessNow): the result is then { extensionId,
+// not handed off (reviewBuildNow): the result is then { extensionId,
 // version, name, accessReview } and nothing was installed, unless
 // options.acceptAccess (the accessReview the user agreed to, "Install
-// anyway") includes all of what it asks for.
+// anyway") includes all of what it asks for. Likewise { ..., securityReview }
+// for a build whose scan needs a confirmation, unless
+// options.acceptSecurityRisk is the securityReview of that very CRX.
 export const installRelease = operation(async (key, tag, onProgress, options) => {
   const { token, ...result } = await attemptInstall(key, tag, onProgress, options);
   return result;
@@ -2519,12 +2566,12 @@ async function attemptInstall(key, tag, onProgress, options) {
     if (!e.held && !e.trackedKey && !e.installRefused) await saveInstallOutcome(key, e.handOffToken, e);
     throw e;
   }
-  if (!result.accessReview) await saveInstallOutcome(key, result.token);
+  if (!result.accessReview && !result.securityReview) await saveInstallOutcome(key, result.token);
   return result;
 }
 
-async function installReleaseNow(key, record, tag, onProgress = () => {}, { acceptAccess = null } = {}) {
-  if (!isReleaseSource(record.source)) return installSourceNow(key, onProgress, acceptAccess);
+async function installReleaseNow(key, record, tag, onProgress = () => {}, accept = {}) {
+  if (!isReleaseSource(record.source)) return installSourceNow(key, onProgress, accept);
   if (record.identityChange) throw identityError(key, record);
   let release;
   if (tag) {
@@ -2571,13 +2618,15 @@ async function installReleaseNow(key, record, tag, onProgress = () => {}, { acce
   } else if (record.extensionId !== extensionId) {
     await withStateLock(() => refuseTrackedLocked(`install ${key}`, key, extensionId));
   }
-  const accessReview = await reviewAccessNow(key, { extensionId, manifest, tag: release.tag, explicit: !!tag }, acceptAccess);
-  if (accessReview) return { extensionId, version: manifest.version, name: manifest.name, accessReview };
-  onProgress("Handing the CRX to the browser…");
-  const { token } = await handOff(crx, {
-    repoKey: key, extensionId, manifest,
+  const { scan, review } = await reviewSourceBuildNow(key, crx, { extensionId, manifest, tag: release.tag, explicit: !!tag }, {
+    ...accept,
     // Repacking a zip creates a new CRX with a different hash.
     verifiedHash: crx === bytes ? verifiedHash : null,
+  });
+  if (review) return { extensionId, version: manifest.version, name: manifest.name, ...review };
+  onProgress("Handing the CRX to the browser…");
+  const { token } = await handOff(crx, {
+    scan, repoKey: key, extensionId, manifest,
     installed: { tag: release.tag, digest: asset.digest, version: manifest.version },
     claim: { key, keyPkcs8, change: { tag: release.tag, asset: asset.name } },
   });
@@ -2591,7 +2640,7 @@ const handingOffLatest = (v) => !!v.pendingInstall && (isReleaseSource(v.source)
   ? v.pendingInstall.tag === v.latest.tag
   : sameVersion(v.pendingInstall.version, v.latest.version));
 
-// Updates record key as installRelease does (also its accessReview result), but only while trackedView still
+// Updates record key as installRelease does (also its accessReview and securityReview results), but only while trackedView still
 // offers that update, decided inside the operation (so under the lock that
 // orders it after any other install): its state is "update", it can install,
 // and its latest build is in no pending hand-off. Returns installRelease's
@@ -2645,7 +2694,7 @@ export function takeUpdateRequest(token, now = Date.now()) {
 // its size and SHA-256 against the announcement, verifies the CRX (for the
 // CWS also Google's publisher proof), its ID (the record's) and its version
 // (the announced one), then hands it to the browser. Returns { extensionId, version, name }.
-async function installSourceNow(key, onProgress, acceptAccess = null) {
+async function installSourceNow(key, onProgress, accept) {
   const what = `install ${key}`;
   const record = await getRepo(key);
   const cws = record.source === "cws";
@@ -2683,12 +2732,11 @@ async function installSourceNow(key, onProgress, acceptAccess = null) {
   }
   const name = (await manifestName(manifest, entries)) || record.name || record.id;
   await patchRepo(key, { name });
-  const accessReview = await reviewAccessNow(key, { extensionId, manifest, tag: null }, acceptAccess);
-  if (accessReview) return { extensionId, version: manifest.version, name, accessReview };
+  const { scan, review } = await reviewSourceBuildNow(key, crx, { extensionId, manifest, tag: null }, { ...accept, verifiedHash: digest });
+  if (review) return { extensionId, version: manifest.version, name, ...review };
   onProgress("Handing the CRX to the browser…");
   const { token } = await handOff(crx, {
-    repoKey: key, extensionId, manifest: { ...manifest, name },
-    verifiedHash: digest,
+    scan, repoKey: key, extensionId, manifest: { ...manifest, name },
     installed: { tag: null, digest: `sha256:${digest}`, version: manifest.version },
   });
   return { extensionId, version: manifest.version, name, token };
@@ -2808,6 +2856,7 @@ export const installFile = operation(async (bytes, filename, signWith) => {
   const { crx, extensionId, manifest } = await prepare(bytes, keyPkcs8, filename);
   const installed = { tag: null, digest: null, version: manifest.version };
   const { token, promptAt, confirmed, fromVersion, securityReport } = await handOff(crx, {
+    scan: await scanArchive(crx),
     repoKey: repo, extensionId, manifest: { ...manifest, name: manifest.name || filename }, installed,
     claim: repo ? { key: repo, keyPkcs8, change: { tag: null, asset: filename } } : null,
     newFileKey: repo || fileKeyId ? null : keyPkcs8,
@@ -2964,10 +3013,11 @@ export const clearRollbackCache = operation(async (key = null) => {
 // it (crx_installer.cc, CANT_DOWNGRADE_VERSION).
 // A build that asks for more access than the installed extension holds is not
 // handed off either: the result then has accessReview with rollbackId (id), to
-// pass as options.acceptAccess for this same build once the user agreed. It is
-// not stored on the record, whose accessReview names a build of the source
-// that installRelease installs.
-export const installRollback = operation(async (key, id, onProgress = () => {}, { acceptAccess = null } = {}) => {
+// pass as options.acceptAccess for this same build once the user agreed; one
+// whose scan needs a confirmation has securityReview with rollbackId, for
+// options.acceptSecurityRisk. Neither is stored on the record, whose reviews
+// name a build of the source that installRelease installs.
+export const installRollback = operation(async (key, id, onProgress = () => {}, accept = {}) => {
   await ready();
   const record = await getRepo(key);
   const cached = await getRollbackBuild(id);
@@ -2982,17 +3032,19 @@ export const installRollback = operation(async (key, id, onProgress = () => {}, 
   if (ext && orderOrNull(manifest.version, ext.version) < 0) {
     throw new Error(`rollback ${key}: version ${manifest.version} is lower than the installed ${ext.version}`);
   }
-  const accessReview = await newAccessNow(key, { extensionId, manifest, tag: cached.tag, explicit: true }, acceptAccess);
-  if (accessReview) return { extensionId, version: manifest.version, name: manifest.name, accessReview: { ...accessReview, rollbackId: id } };
+  const { scan, accessReview, securityReview } = await reviewBuildNow(key, crx, { extensionId, manifest, tag: cached.tag, explicit: true }, { ...accept, verifiedHash: cached.crxHash });
+  const held = { extensionId, version: manifest.version, name: manifest.name };
+  if (accessReview) return { ...held, accessReview: { ...accessReview, rollbackId: id } };
+  if (securityReview) return { ...held, securityReview: { ...securityReview, rollbackId: id } };
   onProgress("Handing cached CRX to the browser…");
   const { token } = await handOff(crx, {
+    scan,
     repoKey: key,
     extensionId,
     manifest,
     installed: { tag: cached.tag, digest: cached.digest, version: manifest.version },
     claim: { key, keyPkcs8: null, change: { tag: cached.tag, asset: `rollback-${manifest.version}.crx` } },
     action: "rollback",
-    verifiedHash: cached.crxHash,
   });
   return { extensionId, version: manifest.version, name: manifest.name, token };
 });
