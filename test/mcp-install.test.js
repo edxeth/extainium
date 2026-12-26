@@ -249,6 +249,21 @@ test("a call queued behind another operation at the deadline is in progress, and
   while (!env.handedOff.length) await new Promise((r) => setTimeout(r, 5));
 });
 
+test("an install tab cannot start a download after the adapter deadline while queued", T, async (t) => {
+  const env = await profile();
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  let result;
+  await navigator.locks.request("extainium-op", async () => {
+    result = dispatchTool("install_update", { key: K }, undefined, Date.now() + 5000);
+    while (!(await navigator.locks.query()).pending.some((l) => l.name === "extainium-op")) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    t.mock.timers.tick(5000);
+  });
+  await assert.rejects(result, { code: "OPERATION_EXPIRED" });
+  assert.equal(env.handedOff.length, 0);
+});
+
 test("a failed hand-off rejects with the browser's error code", T, async () => {
   const env = await profile();
   env.newDownloadState = "interrupted";

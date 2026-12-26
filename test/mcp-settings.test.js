@@ -31,6 +31,15 @@ function recordedBridge() {
   return { bridge, sockets, alarms };
 }
 
+test("non-boolean switch values cannot opt into MCP or mutations", async () => {
+  const env = fakeChrome();
+  for (const field of ["enabled", "allowMutations"]) {
+    env.store.mcpSettings = { enabled: true, token: TOKEN, allowMutations: true, [field]: "false" };
+    await assert.rejects(dispatchTool("set_min_release_age", { days: 7 }), /disabled|requires mutating/);
+    await assert.rejects(setMcpSettings({ [field]: "false" }), TypeError);
+  }
+});
+
 // Every JSON value storage can hold that is no whole number from 1024 to 65535.
 const outOfRange = fc.oneof(fc.integer({ max: 1023 }), fc.integer({ min: 65536 }));
 const invalidPort = fc.oneof(

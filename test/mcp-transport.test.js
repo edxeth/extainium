@@ -8,6 +8,8 @@ import net from "node:net";
 import { PassThrough, Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import fc from "fast-check";
+import { fakeChrome } from "./helpers/fake-chrome.js";
+import { getSettings } from "../src/lib/store.js";
 import { createMcpBridge } from "../src/lib/mcp-bridge.js";
 import { BoundedWriter } from "../mcp/bounded-writer.js";
 import { createMcpAdapter } from "../mcp/server.js";
@@ -15,7 +17,7 @@ import { createStdioTransport } from "../mcp/stdio.js";
 import { createLoopbackWsServer } from "../mcp/ws.js";
 
 const TOKEN = "a".repeat(64);
-const HELLO = JSON.stringify({ type: "hello", token: TOKEN });
+const HELLO = JSON.stringify({ type: "hello", token: TOKEN, protocol: 2 });
 const SERVER = fileURLToPath(new URL("../mcp/server.js", import.meta.url));
 
 // Rejects instead of hanging, so that a deadlock is a failed test.
@@ -138,6 +140,61 @@ let nextId = 1;
 const listTools = (adapter) => adapter.handleMcpMessage({ jsonrpc: "2.0", id: nextId++, method: "tools/list" });
 const callTool = (adapter, args = {}) => adapter.handleMcpMessage({
   jsonrpc: "2.0", id: nextId++, method: "tools/call", params: { name: "list_tracked", arguments: args },
+});
+
+test("an older extension cannot accept requests without queue deadlines", async (t) => {
+  const { port } = await startAdapter(t);
+  const peer = await rawClient(port);
+  t.after(() => peer.socket.destroy());
+  peer.socket.write(frame(JSON.stringify({ type: "hello", token: TOKEN, protocol: 1 })));
+  const reply = await peer.frame((f) => isWelcome(f) || isClose(f), "protocol response");
+  assert.ok(isClose(reply));
+  assert.equal(reply.payload.readUInt16BE(0), 4004);
+});
+
+test("an expired request never reaches dispatch and a legacy adapter is disconnected", async (t) => {
+  const hello = Promise.withResolvers();
+  const server = createLoopbackWsServer({ port: 0, onConnection(conn) {
+    conn.once("message", () => hello.resolve(conn));
+  } });
+  const { port } = await server.listen();
+  const dispatch = t.mock.fn();
+  const bridge = createMcpBridge({
+    getMcpSettings: async () => ({ enabled: true, port, token: TOKEN, allowMutations: true }),
+    dispatchTool: dispatch,
+  });
+  t.after(async () => { await bridge.stop(); await server.close(); });
+  await bridge.sync();
+  const conn = await within(3000, hello.promise, "hello");
+  const request = { id: 1, method: "tools/call", params: { name: "check_updates" } };
+  const reply = once(conn, "message");
+  conn.send(JSON.stringify({ ...request, deadline: Date.now() - 1 }));
+  const [answer] = await within(1000, reply, "expiry reply");
+  assert.ok(JSON.parse(answer).error);
+  const closed = once(conn, "close");
+  conn.send(JSON.stringify(request));
+  assert.equal((await within(1000, closed, "legacy adapter close"))[0], 4004);
+  assert.equal(dispatch.mock.callCount(), 0);
+});
+
+test("a sent call times out with an unknown outcome but cannot start after expiry in the manager queue", { timeout: 10000 }, async (t) => {
+  const env = fakeChrome();
+  const { adapter, port } = await startAdapter(t, { requestTimeoutMs: 1000 });
+  env.store.mcpSettings = { enabled: true, port, token: TOKEN, allowMutations: true };
+  const bridge = createMcpBridge();
+  t.after(() => bridge.stop());
+  await bridge.sync();
+  let response;
+  await navigator.locks.request("extainium-op", async () => {
+    const call = adapter.handleMcpMessage({
+      jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "set_min_release_age", arguments: { days: 7 } },
+    });
+    response = await call;
+    assert.ok((await navigator.locks.query()).pending.some((l) => l.name === "extainium-op"));
+  });
+  await navigator.locks.request("extainium-op", () => {});
+  assert.equal((await getSettings()).minReleaseAgeDays, 0);
+  assert.equal(response.result.structuredContent.outcome, "unknown");
 });
 
 test("a frame that is not JSON closes the extension's connection and fails its requests with the cause", async (t) => {

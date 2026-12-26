@@ -20,6 +20,7 @@ import {
   previewAdd,
   previewList,
   removeRepo,
+  runBeforeDeadline,
   setMinReleaseAge,
   setPaused,
   setPrereleases,
@@ -29,12 +30,12 @@ import {
 } from "./manager.js";
 import { installInPage, installReleaseTool, installUpdateTool } from "./mcp-install.js";
 import { getSettings, withStateLock } from "./store.js";
-import { MIN_RELEASE_AGE_MAX_DAYS, checkMinReleaseAge } from "./hold.js";
+import { MIN_RELEASE_AGE_MAX_DAYS } from "./hold.js";
 
 export const MCP_SETTINGS_KEY = "mcpSettings";
 export const MCP_RECONNECT_ALARM = "mcp-reconnect";
 export const MCP_DEFAULT_PORT = 18473;
-export const MCP_PROTOCOL_VERSION = 1;
+export const MCP_PROTOCOL_VERSION = 2;
 
 const MIN_PORT = 1024;
 const MAX_PORT = 65535;
@@ -73,10 +74,10 @@ export function generateMcpToken() {
 export function normalizeMcpSettings(raw) {
   const obj = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   return {
-    enabled: !!obj.enabled,
+    enabled: obj.enabled === true,
     port: obj.port === undefined ? MCP_DEFAULT_PORT : obj.port,
     token: typeof obj.token === "string" ? obj.token : "",
-    allowMutations: !!obj.allowMutations,
+    allowMutations: obj.allowMutations === true,
   };
 }
 
@@ -89,8 +90,11 @@ export function setMcpSettings(patch) {
   return withStateLock(async () => {
     const current = await getMcpSettings();
     const next = { ...current };
-    if ("enabled" in patch) next.enabled = !!patch.enabled;
-    if ("allowMutations" in patch) next.allowMutations = !!patch.allowMutations;
+    for (const field of ["enabled", "allowMutations"]) {
+      if (!(field in patch)) continue;
+      if (typeof patch[field] !== "boolean") throw new TypeError(`MCP ${field} must be a boolean`);
+      next[field] = patch[field];
+    }
     if ("port" in patch) next.port = validatePort(patch.port);
     if (patch.enabled) validatePort(next.port);
     if ("token" in patch) {
@@ -107,12 +111,17 @@ export function regenerateMcpToken() {
   return setMcpSettings({ token: generateMcpToken() });
 }
 
+const sourceInput = {
+  type: "string",
+  description: "GitHub owner/repo, GitHub/GitLab/Codeberg link, gitlab: or forgejo: project URL, Chrome Web Store link/ID, Edge Add-ons link or custom:https:// package/feed.",
+};
+
 // Tool catalog shared with the stdio adapter. Mutating tools are marked
 // readOnly: false and are rejected unless allowMutations is enabled.
 export const MCP_TOOLS = Object.freeze([
   {
     name: "list_tracked",
-    description: "List all extensions tracked by Extainium with update state, installed version, latest release, and errors.",
+    description: "Use once for cached update status across all tracked extensions. Includes installed.version, latest.tag or latest.version, holds, errors and checkedAt. Filter extensions locally; no refresh.",
     readOnly: true,
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
@@ -124,7 +133,7 @@ export const MCP_TOOLS = Object.freeze([
   },
   {
     name: "get_extension",
-    description: "Get detailed information for a single tracked extension, including cached releases, template, and release notes.",
+    description: "Get cached notes and up to 20 releases for one tracked key. For version comparisons and holds use list_tracked alone.",
     readOnly: true,
     inputSchema: {
       type: "object",
@@ -137,12 +146,12 @@ export const MCP_TOOLS = Object.freeze([
   },
   {
     name: "preview_add",
-    description: "Preview adding an extension from GitHub, GitLab, Forgejo, Chrome Web Store, Edge Add-ons, or a CRX update URL without modifying state.",
+    description: "Preview a source without tracking it. Check needsPermission and origins for missing permissions. Raw update XML URLs are not accepted.",
     readOnly: true,
     inputSchema: {
       type: "object",
       properties: {
-        input: { type: "string", description: "Repo (owner/repo), URL, Chrome Web Store URL/ID, or update XML URL." },
+        input: sourceInput,
       },
       required: ["input"],
       additionalProperties: false,
@@ -181,7 +190,7 @@ export const MCP_TOOLS = Object.freeze([
   },
   {
     name: "check_updates",
-    description: "Check for updates for one tracked extension (by key) or all tracked extensions (when key is omitted). Requires mutating MCP tools to be enabled.",
+    description: "Refresh cached status for one key or all tracked extensions. Inspect returned errors and states; checked does not mean every fetch succeeded.",
     readOnly: false,
     inputSchema: {
       type: "object",
@@ -193,12 +202,12 @@ export const MCP_TOOLS = Object.freeze([
   },
   {
     name: "add_extension",
-    description: "Start tracking a new extension by repo, URL, or store ID. Requires mutating MCP tools to be enabled and host access already granted if needed.",
+    description: "Track a source without installing it. Returns key on success. If needsPermission, grant origins in Options before retrying.",
     readOnly: false,
     inputSchema: {
       type: "object",
       properties: {
-        input: { type: "string", description: "Repo (owner/repo), URL, Chrome Web Store URL/ID, or update XML URL." },
+        input: sourceInput,
         assetName: { type: "string", description: "Optional release asset filename to derive the template from. Requires tag." },
         tag: { type: "string", description: "Tag of the release that holds assetName. Required with assetName, not allowed without it." },
       },
@@ -235,7 +244,7 @@ export const MCP_TOOLS = Object.freeze([
   },
   {
     name: "track_installed",
-    description: "Start tracking an already-installed browser extension by its extension ID.",
+    description: "Track an installed extension by ID via its store or update URL. If tracked and needsPermission are both true, grant access and recheck instead of adding again.",
     readOnly: false,
     inputSchema: {
       type: "object",
@@ -254,7 +263,7 @@ export const MCP_TOOLS = Object.freeze([
       type: "object",
       properties: {
         key: { type: "string", description: "Tracked extension key." },
-        uninstall: { type: "boolean", description: "Open the uninstall controls for manual confirmation (default false)." },
+        uninstall: { type: "boolean", description: "Open Options for confirmation (default false). Confirming can permanently delete the signing key." },
       },
       required: ["key"],
       additionalProperties: false,
@@ -296,7 +305,7 @@ export const MCP_TOOLS = Object.freeze([
       type: "object",
       properties: {
         key: { type: "string", description: "Tracked extension key." },
-        template: { type: "string", description: "Asset filename template (e.g. 'ext-<VER>.zip')." },
+        template: { type: "string", description: "Filename pattern, e.g. ext-{version}.zip. Use {version} for a version and * for any text." },
       },
       required: ["key", "template"],
       additionalProperties: false,
@@ -317,7 +326,7 @@ export const MCP_TOOLS = Object.freeze([
   },
   {
     name: "dismiss_access_review",
-    description: "Dismiss a pending permission access review notice on a tracked extension.",
+    description: "Dismiss a pending access review without approving permissions or installing.",
     readOnly: false,
     inputSchema: {
       type: "object",
@@ -437,9 +446,6 @@ const DEFAULT_DISPATCH_DEPS = {
   checkAll,
   checkRepo,
   addRepo,
-  // The worker cannot start a hand-off itself: an extension page does.
-  installUpdate: (key) => installInPage({ key }),
-  installRelease: (key, tag) => installInPage({ key, release: true, tag }),
   handOffState,
   trackInstalled,
   removeRepo,
@@ -451,8 +457,15 @@ const DEFAULT_DISPATCH_DEPS = {
   getMcpSettings,
 };
 
-export async function dispatchTool(name, args = {}, deps = DEFAULT_DISPATCH_DEPS) {
-  const d = { ...DEFAULT_DISPATCH_DEPS, ...deps };
+export async function dispatchTool(name, args = {}, deps = DEFAULT_DISPATCH_DEPS, deadline) {
+  const run = (fn, ...values) => runBeforeDeadline(deadline, fn, ...values);
+  const d = {
+    ...DEFAULT_DISPATCH_DEPS,
+    // The operation lock for an install is acquired in the extension tab.
+    installUpdate: (key) => installInPage({ key, deadline }),
+    installRelease: (key, tag) => installInPage({ key, release: true, tag, deadline }),
+    ...deps,
+  };
   const spec = TOOL_BY_NAME.get(name);
   if (!spec) throw new Error(`Unknown MCP tool: ${name}`);
 
@@ -530,7 +543,7 @@ export async function dispatchTool(name, args = {}, deps = DEFAULT_DISPATCH_DEPS
       const added = [];
       const skipped = [];
       const failed = [];
-      for (const item of await d.previewList(text)) {
+      for (const item of await run(d.previewList, text)) {
         const { text: input, key } = item;
         if (item.status !== "add") {
           skipped.push({ input, key, status: item.status, ...(item.error ? { error: item.error } : {}) });
@@ -541,8 +554,9 @@ export async function dispatchTool(name, args = {}, deps = DEFAULT_DISPATCH_DEPS
           continue;
         }
         try {
-          added.push({ input, key: await d.addListEntry(item.entry) });
+          added.push({ input, key: await run(d.addListEntry, item.entry) });
         } catch (e) {
+          if (e.code === "OPERATION_EXPIRED") throw e;
           // One entry's failure (nothing of it stays tracked) does not stop the others.
           failed.push({ input, key, error: e instanceof Error ? e.message : String(e), origins: neededOriginsOf(e) });
         }
@@ -553,7 +567,7 @@ export async function dispatchTool(name, args = {}, deps = DEFAULT_DISPATCH_DEPS
       const key = args && args.key !== undefined ? requireString(args, "key") : null;
       if (key) {
         try {
-          await d.checkRepo(key);
+          await run(d.checkRepo, key);
         } catch (e) {
           if (!e.neededOrigins?.length) throw e;
           return { checked: [], ...permissionNeeded(e.neededOrigins) };
@@ -561,7 +575,7 @@ export async function dispatchTool(name, args = {}, deps = DEFAULT_DISPATCH_DEPS
         const view = (await d.trackedView()).find((v) => v.key === key);
         return { checked: [key], extension: view ? sanitizeTrackedView(view) : null };
       }
-      await d.checkAll();
+      await run(d.checkAll);
       const views = await d.trackedView();
       return { checkedCount: views.length, extensions: views.map(sanitizeTrackedView) };
     }
@@ -571,7 +585,7 @@ export async function dispatchTool(name, args = {}, deps = DEFAULT_DISPATCH_DEPS
         ? { name: requireString(args, "assetName"), tag: requireString(args, "tag") }
         : null;
       try {
-        const key = await d.addRepo(input, assetChoice);
+        const key = await run(d.addRepo, input, assetChoice);
         return { added: true, key, result: key };
       } catch (e) {
         const origins = neededOriginsOf(e);
@@ -588,7 +602,7 @@ export async function dispatchTool(name, args = {}, deps = DEFAULT_DISPATCH_DEPS
     case "track_installed": {
       const extensionId = requireString(args, "extensionId");
       try {
-        const key = await d.trackInstalled(extensionId);
+        const key = await run(d.trackInstalled, extensionId);
         return { tracked: true, key, result: key };
       } catch (e) {
         const origins = neededOriginsOf(e);
@@ -613,35 +627,35 @@ export async function dispatchTool(name, args = {}, deps = DEFAULT_DISPATCH_DEPS
           message: "In Extainium Options, review the extension, select Also uninstall the extension, then tap Remove and uninstall.",
         };
       }
-      await d.removeRepo(key, false);
+      await run(d.removeRepo, key, false);
       return { removed: true, key, uninstalled: false };
     }
     case "set_paused": {
       const key = requireString(args, "key");
       const paused = requireBoolean(args, "paused");
-      await d.setPaused(key, paused);
+      await run(d.setPaused, key, paused);
       return { key, paused };
     }
     case "set_prereleases": {
       const key = requireString(args, "key");
       const includePrereleases = requireBoolean(args, "includePrereleases");
-      await d.setPrereleases(key, includePrereleases);
+      await run(d.setPrereleases, key, includePrereleases);
       return { key, includePrereleases };
     }
     case "set_template": {
       const key = requireString(args, "key");
       const template = requireString(args, "template");
-      await d.setTemplate(key, template);
+      await run(d.setTemplate, key, template);
       return { key, template };
     }
     case "set_min_release_age": {
-      const days = checkMinReleaseAge(args && args.days);
-      await d.setMinReleaseAge(days);
+      const days = args?.days;
+      await run(d.setMinReleaseAge, days);
       return { minReleaseAgeDays: days };
     }
     case "dismiss_access_review": {
       const key = requireString(args, "key");
-      await d.dismissAccessReview(key);
+      await run(d.dismissAccessReview, key);
       return { key, dismissed: true };
     }
     default:
@@ -819,6 +833,15 @@ export function createMcpBridge(overrides = {}) {
       return;
     }
     if (!msg || typeof msg !== "object") return;
+    if ((msg.type === "welcome" && msg.protocol !== MCP_PROTOCOL_VERSION)
+        || (msg.method !== undefined && !Number.isSafeInteger(msg.deadline))) {
+      closeSocket(4004, "Bridge protocol 2 required");
+      state = "disconnected";
+      setError("Update the Extainium extension and adapter together", "PROTOCOL_MISMATCH");
+      emitStatus();
+      scheduleReconnect(gen);
+      return;
+    }
     if (msg.type === "pong" || msg.type === "welcome") return;
     if (msg.type === "ping") {
       if (gen === generation && socket === ws && socket.readyState === 1) {
@@ -837,13 +860,17 @@ export function createMcpBridge(overrides = {}) {
     };
 
     try {
+      if (Date.now() >= msg.deadline) {
+        reply({ error: { code: -32000, message: "Request expired before dispatch" } });
+        return;
+      }
       if (method === "tools/list") {
         const mcp = await loadSettings();
         reply({ result: { tools: listToolsForSettings(mcp) } });
       } else if (method === "tools/call") {
         const name = params && params.name;
         const args = (params && params.arguments) || {};
-        const result = await dispatch(name, args);
+        const result = await dispatch(name, args, undefined, msg.deadline);
         reply({ result });
       } else if (method === "resources/list") {
         reply({ result: { resources: MCP_RESOURCES } });
@@ -934,7 +961,14 @@ export function createMcpBridge(overrides = {}) {
 
     socket.onmessage = (event) => {
       if (gen !== generation || socket !== ws) return;
-      handleMessage(socket, gen, event.data).catch(() => {});
+      handleMessage(socket, gen, event.data).catch((e) => {
+        if (gen !== generation || socket !== ws) return;
+        closeSocket(4003, "Message failed");
+        state = "disconnected";
+        setError(e.message, "MESSAGE_FAILED");
+        emitStatus();
+        scheduleReconnect(gen);
+      });
     };
 
     socket.onerror = () => {
@@ -950,6 +984,8 @@ export function createMcpBridge(overrides = {}) {
       state = "disconnected";
       if (event && event.code === 4001) {
         setError("Authentication failed: token mismatch with local MCP adapter");
+      } else if (event?.code === 4004) {
+        setError("Update the Extainium extension and adapter together", "PROTOCOL_MISMATCH");
       } else if (event && event.code === CLOSE_MALFORMED_JSON) {
         setError("The local MCP adapter received a frame that is not JSON", "MALFORMED_JSON");
       }

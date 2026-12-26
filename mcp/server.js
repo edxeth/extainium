@@ -16,7 +16,9 @@ function readManifestVersion() {
 }
 
 export const DEFAULT_PORT = 18473;
-export const DEFAULT_CONNECT_TIMEOUT_MS = 10000;
+// Allow the bridge's 15 s maximum reconnect delay plus startup and authentication.
+export const DEFAULT_CONNECT_TIMEOUT_MS = 25000;
+const BRIDGE_PROTOCOL = 2;
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30000;
 export const SERVER_INFO = Object.freeze({ name: "extainium", version: readManifestVersion() });
 const DEFAULT_PROTOCOL_VERSION = "2025-03-26";
@@ -34,6 +36,7 @@ function transportError(code, message, { cause, ...details } = {}) {
 function errorData(e) {
   if (typeof e.code !== "string") return undefined;
   const data = { code: e.code };
+  if (e.outcome) data.outcome = e.outcome;
   if (e.closeCode !== undefined) data.closeCode = e.closeCode;
   if (e.closeReason) data.closeReason = e.closeReason;
   if (e.cause?.code) data.causeCode = e.cause.code;
@@ -92,6 +95,9 @@ export function createMcpAdapter({
     );
   }
 
+  for (const [name, ms] of Object.entries({ connectTimeoutMs, requestTimeoutMs })) {
+    if (!Number.isInteger(ms) || ms < 1 || ms > 2 ** 31 - 1) throw new Error(`Invalid ${name}: ${ms}`);
+  }
   const subscriptions = new Set();
   let activeConn = null;
   let nextRpcId = 1;
@@ -110,7 +116,9 @@ export function createMcpAdapter({
   function rejectPending(error) {
     for (const [id, entry] of pending) {
       clearTimeout(entry.timer);
-      entry.reject(error);
+      entry.reject(transportError(error.code, `${error.message}. Outcome unknown; check state before retrying.`, {
+        ...error, cause: error.cause, outcome: "unknown",
+      }));
       pending.delete(id);
     }
   }
@@ -148,13 +156,14 @@ export function createMcpAdapter({
   async function requestExtension(method, params) {
     const conn = await waitForExtension();
     const id = nextRpcId++;
+    const deadline = Date.now() + requestTimeoutMs;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(id);
-        reject(transportError("REQUEST_TIMEOUT", `Extainium bridge request "${method}" timed out after ${requestTimeoutMs}ms`));
+        reject(transportError("REQUEST_TIMEOUT", `Extainium bridge request "${method}" timed out after ${requestTimeoutMs}ms. Outcome unknown; check state before retrying.`, { outcome: "unknown" }));
       }, requestTimeoutMs);
       pending.set(id, { resolve, reject, timer });
-      const sent = conn.send(JSON.stringify({ id, method, params }));
+      const sent = conn.send(JSON.stringify({ id, method, params, deadline }));
       if (!sent) {
         clearTimeout(timer);
         pending.delete(id);
@@ -192,12 +201,22 @@ export function createMcpAdapter({
             conn.close(4001, "Authentication failed");
             return;
           }
+          if (msg.protocol !== BRIDGE_PROTOCOL) {
+            conn.close(4004, "Bridge protocol 2 required");
+            if (!activeConn) {
+              for (const waiter of waiters.splice(0)) {
+                clearTimeout(waiter.timer);
+                waiter.reject(transportError("PROTOCOL_MISMATCH", "Update the Extainium extension and adapter together"));
+              }
+            }
+            return;
+          }
           authed = true;
           if (activeConn && activeConn !== conn) {
             activeConn.close(1000, "Replaced by newer extension connection");
           }
           activeConn = conn;
-          conn.send(JSON.stringify({ type: "welcome", protocol: 1 }));
+          conn.send(JSON.stringify({ type: "welcome", protocol: BRIDGE_PROTOCOL }));
           flushWaiters(conn);
           return;
         }
@@ -346,7 +365,7 @@ export function createMcpAdapter({
           result: {
             isError: true,
             content: [{ type: "text", text: e.message }],
-            ...(data && { _meta: { "extainium/error": data } }),
+            ...(data && { _meta: { "extainium/error": data }, structuredContent: { error: e.message, outcome: data.outcome ?? "not_started" } }),
           },
         };
       }

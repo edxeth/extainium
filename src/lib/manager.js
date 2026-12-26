@@ -70,12 +70,29 @@ let waitNotice = null;
 // until it records its hosts. Cleanup takes this lock exclusively to revoke.
 const ORIGIN_USE = "extainium-origin-use";
 
+// Like whenQueued, scope this to the operation started synchronously by call.
+// Capture the deadline before queuing, but check it inside the lock.
+let nextDeadline;
+export function runBeforeDeadline(deadline, call, ...args) {
+  nextDeadline = deadline;
+  try {
+    return call(...args);
+  } finally {
+    nextDeadline = undefined;
+  }
+}
+
 function operation(fn, reserveOrigins = false) {
   return (...args) => {
+    const deadline = nextDeadline;
+    nextDeadline = undefined;
     const onWait = waitNotice;
     waitNotice = null;
     const run = () => withOpLock(async () => {
       await ready();
+      if (deadline !== undefined && Date.now() >= deadline) {
+        throw Object.assign(new Error("Operation expired before starting"), { code: "OPERATION_EXPIRED" });
+      }
       return fn(...args);
     }, onWait);
     if (!reserveOrigins) return run();

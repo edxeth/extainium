@@ -1,7 +1,7 @@
 // The page the service worker opens for an MCP install (lib/mcp-install.js): it
 // takes the request its URL's token names, runs it with the lib's operations,
 // shows the outcome and reports it. A reload finds no request and installs nothing.
-import { installReleaseWithToken, installUpdate } from "./lib/manager.js";
+import { installReleaseWithToken, installUpdate, runBeforeDeadline } from "./lib/manager.js";
 import { REPORT_RESULT, TAKE_REQUEST, errorParts } from "./lib/mcp-install.js";
 import { friendly } from "./friendly.js";
 import { startTheme } from "./theme.js";
@@ -17,10 +17,12 @@ function outcome(result) {
   return `${result.name} ${result.version} was handed to the browser. Confirm its prompt if it is open.`;
 }
 
-async function run({ key, release, tag }) {
+async function run({ key, release, tag, deadline }) {
   $("key").textContent = tag ? `${key} ${tag}` : key;
   try {
-    const result = await (release ? installReleaseWithToken(key, tag, show) : installUpdate(key, show));
+    const result = await (release
+      ? runBeforeDeadline(deadline, installReleaseWithToken, key, tag, show)
+      : runBeforeDeadline(deadline, installUpdate, key, show));
     show(outcome(result));
     return { result };
   } catch (e) {

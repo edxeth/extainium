@@ -15,7 +15,15 @@ encrypted sync in [#27](https://github.com/edxeth/extainium/pull/27),
 extension profiles, quick toggles and popup search in
 [#28](https://github.com/edxeth/extainium/pull/28), the security scanner and
 optional VirusTotal checks in [#29](https://github.com/edxeth/extainium/pull/29),
-and the local MCP bridge in [#30](https://github.com/edxeth/extainium/pull/30).
+and the local MCP bridge in [#23](https://github.com/edxeth/extainium/pull/23)
+and [#30](https://github.com/edxeth/extainium/pull/30).
+
+### Breaking Changes
+
+- If you tried the preview MCP bridge, update the extension and local
+  adapter together. Protocol 2 prevents queued changes from starting
+  after the request deadline. If a call already started, check the
+  result in Extainium before retrying.
 
 ### Added
 
