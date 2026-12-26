@@ -48,7 +48,8 @@ contributed the new source and update options in
 - Connect a local [MCP client](docs/mcp.md) to check tracked extensions,
   follow changes and see pending permission reviews. The bridge is off by
   default. Changes require a separate opt-in, and you still confirm
-  installations in the browser.
+  installations in the browser. Uninstall requests open the extension’s
+  removal controls in Options for you to review.
 - In **Installed**, turn extensions on or off and pin them to the popup.
   Search the popup by name or extension ID to switch an unpinned extension.
 - Save the set of enabled extensions as a profile in **Installed**. Apply

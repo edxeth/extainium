@@ -1411,6 +1411,20 @@ async function renderNow() {
   await renderInstalledNow();
   await renderPicker();
   await renderHistory();
+
+  // An MCP uninstall request only reveals the control. The user must choose
+  // uninstall and tap Remove, including the usual signing-key confirmation.
+  const target = /^#uninstall=([a-p]{32})$/.exec(location.hash);
+  if (target && !addingFromPage) {
+    history.replaceState(null, "", location.pathname + location.search);
+    const item = view.find((v) => v.ext?.id === target[1]);
+    const control = item && $(cardId(item.key))?.querySelector('[data-ctl="uninstall"]');
+    if (!control) return showMessage("The extension is no longer available to uninstall.", true);
+    selectTab($("tabList"));
+    control.closest("details").open = true;
+    control.scrollIntoView({ block: "center" });
+    control.focus({ preventScroll: true });
+  }
 }
 
 // ---- top-level actions ----

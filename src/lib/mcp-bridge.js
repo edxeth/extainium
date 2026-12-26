@@ -248,13 +248,13 @@ export const MCP_TOOLS = Object.freeze([
   },
   {
     name: "remove_extension",
-    description: "Stop tracking an extension in Extainium (optionally also uninstalling it from the browser).",
+    description: "Stop tracking an extension. With uninstall: true, open Options for the user to confirm instead of removing anything.",
     readOnly: false,
     inputSchema: {
       type: "object",
       properties: {
         key: { type: "string", description: "Tracked extension key." },
-        uninstall: { type: "boolean", description: "Also request browser uninstall (default false)." },
+        uninstall: { type: "boolean", description: "Open the uninstall controls for manual confirmation (default false)." },
       },
       required: ["key"],
       additionalProperties: false,
@@ -601,8 +601,19 @@ export async function dispatchTool(name, args = {}, deps = DEFAULT_DISPATCH_DEPS
     case "remove_extension": {
       const key = requireString(args, "key");
       const uninstall = args && args.uninstall !== undefined ? requireBoolean(args, "uninstall") : false;
-      await d.removeRepo(key, uninstall);
-      return { removed: true, key, uninstalled: uninstall };
+      if (uninstall) {
+        const view = (await d.trackedView()).find((v) => v.key === key);
+        if (!view) throw new Error(`Tracked extension not found: ${key}`);
+        if (!view.ext) throw new Error(`Cannot uninstall ${key}: the extension is not installed`);
+        // Titanium requires a user gesture. Never fall back to untracking.
+        await chrome.tabs.create({ url: chrome.runtime.getURL("options.html#uninstall=" + view.ext.id) });
+        return {
+          key, removed: false, uninstalled: false, needsConfirmation: true,
+          message: "In Extainium Options, review the extension, select Also uninstall the extension, then tap Remove and uninstall.",
+        };
+      }
+      await d.removeRepo(key, false);
+      return { removed: true, key, uninstalled: false };
     }
     case "set_paused": {
       const key = requireString(args, "key");

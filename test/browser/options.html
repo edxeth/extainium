@@ -60,9 +60,13 @@ async function until(done) {
 }
 window.onerror = message => { document.title = "ERROR: " + message; };
 window.onunhandledrejection = e => { document.title = "ERROR: " + e.reason; };
+history.replaceState(null, "", "#uninstall=" + second.id);
 await import("../../src/options.js");
 const button = $("trackAllUnmanaged");
 await until(() => !button.hidden);
+const uninstall = document.querySelector(`[data-key="cws:${second.id}"] [data-ctl="uninstall"]`);
+await until(() => document.activeElement === uninstall);
+check(!uninstall.checked && uninstall.closest("details").open, "show the requested card without choosing uninstall");
 check(!$("checkInfo").textContent.includes("6 hours"), "manual schedule");
 data.settings = { checkIntervalHours: 12 };
 const previous = document.querySelector("#list .card");

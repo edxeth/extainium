@@ -34,6 +34,29 @@ async function profile({ extensions = [], granted = [] } = {}) {
 const tracked = (env) => Object.keys(env.store).filter((k) => k.startsWith("repo:")).map((k) => k.slice(5)).sort();
 const listOf = (...entries) => JSON.stringify({ format: "extainium-list", version: 1, entries });
 
+test("remove_extension leaves uninstall to Options and untracks only on an explicit separate call", async () => {
+  const env = await profile({ extensions: [{ id: RSA_ID, name: "Self", version: "1.0", enabled: true, installType: "normal" }] });
+  env.store["repo:" + SELF_KEY] = newSourceRecord("updateUrl", RSA_ID, { updateUrl: SELF_URL });
+  const result = await dispatchTool("remove_extension", { key: SELF_KEY, uninstall: true });
+  assert.equal(result.needsConfirmation, true);
+  assert.equal(result.removed, false);
+  assert.equal(result.uninstalled, false);
+  assert.deepEqual(env.createdTabs, [{ url: chrome.runtime.getURL("options.html#uninstall=" + RSA_ID) }]);
+  assert.deepEqual(tracked(env), [SELF_KEY]);
+  assert.deepEqual(env.uninstalled, []);
+  await dispatchTool("remove_extension", { key: SELF_KEY });
+  assert.deepEqual(tracked(env), []);
+  assert.deepEqual(env.uninstalled, []);
+});
+
+test("uninstall without an installed target does not remove its record", async () => {
+  const env = await profile();
+  env.store["repo:" + SELF_KEY] = newSourceRecord("updateUrl", RSA_ID, { updateUrl: SELF_URL });
+  await assert.rejects(dispatchTool("remove_extension", { key: SELF_KEY, uninstall: true }));
+  assert.deepEqual(tracked(env), [SELF_KEY]);
+  assert.deepEqual(env.createdTabs, []);
+});
+
 // ---- import_share_list ----
 
 // Every entry kind an import meets: the hosts it needs and whether its first check answers.

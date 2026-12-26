@@ -81,12 +81,20 @@ last for the stdio session. Changes while disconnected are not replayed.
 | `install_update` | Hand off the latest available update for a tracked extension to the browser |
 | `install_release` | Hand off a specific release tag (or latest build for non-release sources) |
 | `track_installed` | Track by browser `extensionId`. Check `tracked` and `key`: a record can be saved while it awaits host permission. |
-| `remove_extension` | Stop tracking an extension (optionally requesting browser uninstall) |
+| `remove_extension` | Stop tracking, or pass `uninstall: true` to open the existing uninstall controls in Options |
 | `set_paused` | Pause or resume update checks for a tracked extension |
 | `set_prereleases` | Include or exclude pre-releases for a tracked release-based extension |
 | `set_template` | Set the release asset filename template |
 | `set_min_release_age` | Set minimum release age in days (`0`–`365`) |
 | `dismiss_access_review` | Dismiss a pending permission access review notice |
+
+### Uninstall confirmation
+
+With `uninstall: true`, `remove_extension` returns `needsConfirmation: true`,
+`removed: false` and `uninstalled: false`. Nothing changes until you select
+**Also uninstall the extension** on the highlighted card and tap **Remove
+and uninstall**. Review any signing-key warning and confirm in the browser.
+Closing the tab leaves tracking intact. Check `list_tracked` for the outcome.
 
 ## Installation results
 
