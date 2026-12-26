@@ -6,7 +6,7 @@ import fc from "fast-check";
 import { extensionIdFromCrx } from "../src/lib/crx.js";
 import {
   NO_DOWNLOAD_ID_MS, PENDING_GRACE_MS, addRepo, checkRepo, chooseAsset, exportBackup, fileKeysView, handleExtensionInstalled, importBackup,
-  cleanupTiming, installFile, installRelease, removeRepo, setPrereleases, sweepDownloads, trackInstalledFile, trackedView,
+  cleanupTiming, installFile, installRelease, removeRepo, setPrereleases, setTrackRolling, sweepDownloads, trackInstalledFile, trackedView,
 } from "../src/lib/manager.js";
 import { newRecord, parseBackup } from "../src/lib/store.js";
 import { exportedKey, fakeChrome, fakeGithub, v1Backup } from "./helpers/fake-chrome.js";
@@ -36,6 +36,30 @@ const v1Record = (extra = {}) => ({
 });
 
 const zipRelease = (tag, extra = {}) => ({ tag, assets: [{ name: "example.zip", bytes: zip }], ...extra });
+
+for (const cached of [true, false]) {
+  test(`enabling rolling tracking uses the ${cached ? "cached" : "first checked"} same-tag release as a legacy baseline`, async () => {
+    const id = "a".repeat(32);
+    const env = fakeChrome({ extensions: [{ id, version: "1.0", name: "Example", enabled: true }] });
+    env.store.schema = 2;
+    env.store["repo:" + K] = {
+      ...newRecord("o", "r"), template: "example.zip", extensionId: id,
+      installed: { tag: "nightly", version: "1.0", digest: null },
+    };
+    const gh = fakeGithub([zipRelease("nightly", { publishedAt: "2026-01-01T00:00:00Z" })]);
+    if (cached) await checkRepo(K);
+    await setTrackRolling(K, true);
+    if (!cached) await checkRepo(K);
+    assert.equal((await trackedView())[0].state, "current");
+    gh.releases[0].publishedAt = "2026-02-01T00:00:00Z";
+    await checkRepo(K);
+    assert.equal((await trackedView())[0].state, "update");
+    await setTrackRolling(K, false);
+    assert.equal((await trackedView())[0].state, "current");
+    await setTrackRolling(K, true);
+    assert.equal((await trackedView())[0].state, "update");
+  });
+}
 
 async function storedKey() {
   return exportedKey(await exportBackup(), K);

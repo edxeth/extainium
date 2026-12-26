@@ -361,7 +361,7 @@ export function updateState(repo, ext) {
   if (!repo.latest.asset) return "ambiguous";
   if (!ext) return "not-installed";
   const mine = repo.installed && sameVersion(repo.installed.version, ext.version) ? repo.installed : null;
-  const latest = versionFromTag(repo.latest.tag);
+  const latest = repo.latest.release?.opaqueTag ? null : versionFromTag(repo.latest.tag);
   // Compare tag with tag when Extainium installed the running version, as
   // manifest versions often encode pre-releases differently ("1.77.1.3" for "1.77.1b3").
   const running = mine && mine.tag ? versionFromTag(mine.tag) : ext.version;
@@ -370,6 +370,12 @@ export function updateState(repo, ext) {
   if (order < 0) return "current";
   // Same release (or no comparable versions): a rebuild has another digest.
   if (mine && mine.digest && repo.latest.asset.digest) return mine.digest === repo.latest.asset.digest ? "current" : "update";
+  // Rolling / mutable tags (e.g. "nightly", "latest"): when opted in, compare publish timestamp.
+  if (repo.trackRolling && mine && mine.publishedAt && repo.latest.release?.publishedAt) {
+    const latestPub = Date.parse(repo.latest.release.publishedAt);
+    const installedPub = Date.parse(mine.publishedAt);
+    if (Number.isFinite(latestPub) && Number.isFinite(installedPub) && latestPub > installedPub) return "update";
+  }
   if (mine && mine.tag) return mine.tag === repo.latest.tag ? "current" : "update";
   return order === 0 ? "current" : "unknown";
 }

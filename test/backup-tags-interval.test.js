@@ -6,12 +6,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fc from "fast-check";
 import { exportBackup, importBackup, setCheckInterval, setTags } from "../src/lib/manager.js";
-import { getSettings, newForgeRecord, newRecord, newSourceRecord } from "../src/lib/store.js";
+import { getSettings, newCustomSourceRecord, newForgeRecord, newRecord, newSourceRecord } from "../src/lib/store.js";
 import { fakeChrome } from "./helpers/fake-chrome.js";
 
 const UPDATE_URL = "https://example.org/ext/update.xml";
 // One record of every kind a backup holds, by storage key.
 const KINDS = {
+  "repo:custom:https://example.org/latest.json": () => newCustomSourceRecord("https://example.org/latest.json"),
   "repo:o/r": () => ({ ...newRecord("o", "r"), extensionId: "a".repeat(32) }),
   "repo:gitlab:gitlab.com/g/p": () => ({ ...newForgeRecord("gitlab", "gitlab.com", "g/p"), extensionId: "b".repeat(32) }),
   ["repo:cws:" + "c".repeat(32)]: () => newSourceRecord("cws", "c".repeat(32)),
@@ -66,7 +67,7 @@ test("property: setting or importing a tag over 32 characters or more than 10 di
       const valid = tags.length <= 10 && tags.every((t) => t.length <= 32);
       profile({ [k]: ["old"] });
       const backup = JSON.parse(await exportBackup());
-      for (const r of [...backup.repos, ...(backup.forges || []), ...backup.sources]) r.tags = raw;
+      for (const r of [...backup.repos, ...(backup.forges || []), ...(backup.customSources || []), ...backup.sources]) r.tags = raw;
       for (const act of [() => setTags(k.slice("repo:".length), raw), () => importBackup(JSON.stringify(backup))]) {
         const env = profile({ [k]: ["old"] });
         const before = structuredClone(env.store);

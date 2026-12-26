@@ -166,7 +166,7 @@ test("file checks never decide the state: a stale check and a delete that report
   env.install(key.id, "1.0"); // applied while the browser started, no event
   await reconcileInstalls({ startedAt: Date.now() + 1 });
   const [view] = await trackedView();
-  assert.deepEqual([view.state, view.record.installed], ["current", { tag: "v1", digest: sha256(crx), version: "1.0" }]);
+  assert.deepEqual([view.state, view.record.installed], ["current", { tag: "v1", digest: sha256(crx), version: "1.0", publishedAt: "2026-01-01T00:00:00Z" }]);
   assert.deepEqual(entries(env), []);
 });
 
@@ -176,7 +176,7 @@ test("the install event of the pending version commits it and ends the entry", a
   await manager.handleExtensionInstalled({ id: key.id, version: "1.0" });
   const [view] = await trackedView();
   assert.equal(view.state, "current");
-  assert.deepEqual(view.record.installed, { tag: "v1", digest: sha256(crx), version: "1.0" });
+  assert.deepEqual(view.record.installed, { tag: "v1", digest: sha256(crx), version: "1.0", publishedAt: "2026-01-01T00:00:00Z" });
   assert.equal(view.pendingInstall, null);
   assert.deepEqual(entries(env), []);
 });
@@ -202,7 +202,7 @@ test("after a reinstall of the same build the browser reports, the card has no N
   };
   await installRelease(K); // B: Install again, added
   const [view] = await trackedView();
-  assert.deepEqual(view.record.installed, { tag: "v1", digest: sha256(crx), version: "1.0" });
+  assert.deepEqual(view.record.installed, { tag: "v1", digest: sha256(crx), version: "1.0", publishedAt: "2026-01-01T00:00:00Z" });
   assert.equal(view.state, "current");
   assert.equal(view.pendingInstall, null, "no pending install of the build the browser runs");
   await reconcileInstalls({ startedAt: Date.now() + 1 });
@@ -318,7 +318,7 @@ test("the same CRX handed off from a file and from the release: the card shows t
   addedWhileDownloading(env, key.id, "1.0");
   await installRelease(K);
   const [view] = await trackedView();
-  assert.deepEqual(view.record.installed, { tag: "v2", digest: sha256(crx), version: "1.0" });
+  assert.deepEqual(view.record.installed, { tag: "v2", digest: sha256(crx), version: "1.0", publishedAt: "2026-01-01T00:00:00Z" });
   assert.deepEqual([view.state, view.pendingInstall], ["current", null]);
   const b = entries(env).find((e) => e.repoKey === K && e.version && !e.confirmedAt);
   if (b) assert.equal(await manager.handOffState(b.token), "confirmed");
@@ -444,7 +444,7 @@ test("a comparison after a browser restart commits a pending update the browser 
   await reconcileInstalls({ startedAt: Date.now() + 1 });
   const [view] = await trackedView();
   assert.equal(view.state, "current");
-  assert.deepEqual(view.record.installed, { tag: "v1", digest: sha256(crx), version: "1.0" });
+  assert.deepEqual(view.record.installed, { tag: "v1", digest: sha256(crx), version: "1.0", publishedAt: "2026-01-01T00:00:00Z" });
   assert.deepEqual(entries(env), []);
 });
 
@@ -484,7 +484,7 @@ test("a comparison ends a pending entry whose extension was uninstalled or runs 
   assert.deepEqual(entries(env).map((e) => [e.fromVersion, e.version]), [[null, "1.0"]]);
   env.install(key.id, "1.0");
   await manager.handleExtensionInstalled({ id: key.id, version: "1.0" });
-  assert.deepEqual((await trackedView())[0].record.installed, { tag: "v1", digest: sha256(crx), version: "1.0" });
+  assert.deepEqual((await trackedView())[0].record.installed, { tag: "v1", digest: sha256(crx), version: "1.0", publishedAt: "2026-01-01T00:00:00Z" });
 });
 
 // Observed: two accepted updates while delayed; Chromium applies only the newest (one install event).

@@ -101,7 +101,7 @@ export async function verifySha256(bytes, expectedHex, name = "asset", source = 
   if (!HEX64.test(expected)) throw new Error(`verify ${name}: invalid expected sha256 digest "${expectedHex}"`);
   const actual = await sha256Hex(bytes);
   if (actual !== expected) {
-    throw new Error(`verify ${name}: sha256 digest mismatch: ${actual} does not match ${source} ${expected}`);
+    throw Object.assign(new Error(`verify ${name}: sha256 digest mismatch: ${actual} does not match ${source} ${expected}`), { code: "ASSET_DIGEST_MISMATCH" });
   }
   return { verified: true, sha256: actual };
 }

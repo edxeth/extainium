@@ -22,7 +22,7 @@ const originOf = (url) => {
 
 export const FORGE_SOURCES = ["gitlab", "forgejo"];
 // Sources whose records follow releases (GitHub records have no source field).
-export const isReleaseSource = (source) => source === undefined || source === "github" || FORGE_SOURCES.includes(source);
+export const isReleaseSource = (source) => source === undefined || source === "github" || source === "customUrl" || FORGE_SOURCES.includes(source);
 export const isForgeSource = (source) => FORGE_SOURCES.includes(source);
 
 // The instances known by host; any other needs the "gitlab:" or "forgejo:" prefix.
@@ -155,7 +155,7 @@ function webUrl(v) {
   if (typeof v !== "string" || v.length > 2048) return null;
   try {
     const u = new URL(v);
-    return /^https?:$/.test(u.protocol) && u.hostname && realHost(u.hostname) ? u.href : null;
+    return /^https?:$/.test(u.protocol) && u.hostname && realHost(u.hostname) && !u.username && !u.password ? u.href : null;
   } catch {
     return null;
   }
@@ -174,11 +174,23 @@ function resetTime(headers, now) {
   return null;
 }
 
+// The headers that send token, the access token of the instance r ({ source,
+// host }), with a request of url: none unless url is on the instance's exact
+// origin (https, host and port), as a release may name files anywhere.
+function forgeAuthHeaders({ source, host }, url, token) {
+  if (!token || new URL(url).origin !== new URL(base({ host })).origin) return {};
+  return source === "gitlab" ? { "PRIVATE-TOKEN": token } : { Authorization: `token ${token}` };
+}
+
 // fetchFrom for an API request: HTTP 429 (both forges' answer to an
 // exhausted anonymous limit) is a ForgeRateLimitError naming when it resets.
-async function apiGet(r, url, what) {
+async function apiGet(r, url, what, token = "") {
   try {
-    return await fetchFrom(url, { credentials: "omit", cache: "no-store", headers: { Accept: "application/json" } });
+    return await fetchFrom(url, {
+      credentials: "omit",
+      cache: "no-store",
+      headers: { Accept: "application/json", ...forgeAuthHeaders(r, url, token) },
+    });
   } catch (e) {
     if (e.status === 429) {
       const at = resetTime(e.headers, Date.now());
@@ -203,12 +215,26 @@ function nextLink(r, res, what) {
   return null;
 }
 
-// The file name of a URL's path, or null.
-function fileNameOf(url) {
+// The decoded file name of an absolute URL's path, or null when the path ends
+// in "/". Throws (error.code "FILE_NAME_ENCODING") when its percent-encoding is
+// not UTF-8 text.
+export function urlFileName(url) {
+  const name = new URL(url).pathname.split("/").at(-1);
   try {
-    const name = decodeURIComponent(new URL(url).pathname.split("/").at(-1));
-    return name || null;
-  } catch {
+    return decodeURIComponent(name) || null;
+  } catch (e) {
+    throw Object.assign(new Error(`read file name of ${url}: ${e.message}`), { code: "FILE_NAME_ENCODING" });
+  }
+}
+
+// urlFileName of a GitLab link's URL (any text), or null when it gives none:
+// the link's own name, or its URL as written, then names the file.
+function fileNameOf(url) {
+  if (!URL.canParse(url)) return null;
+  try {
+    return urlFileName(url);
+  } catch (e) {
+    if (e.code !== "FILE_NAME_ENCODING") throw e;
     return null;
   }
 }
@@ -272,12 +298,12 @@ export function simplifyForgeReleases(r, json, what = `${forgeKey(r)} releases`)
 // following Link rel="next" until enough(releasesSoFar) holds or maxPages
 // were read. Every error carries neededOrigins (net.js fetchFrom's; [] once
 // the server answered). Returns { pages: [{ url, next, releases }], releases (all pages) }.
-export async function fetchForgeReleases(r, { enough = () => true, maxPages = 5 } = {}) {
+export async function fetchForgeReleases(r, { enough = () => true, maxPages = 5, token = "" } = {}) {
   const what = `${forgeKey(r)} releases`;
   let url = releasesUrl(r);
   const pages = [];
   for (let i = 0; url && i < maxPages; i++) {
-    const res = await apiGet(r, url, what);
+    const res = await apiGet(r, url, what, token);
     let page;
     try {
       let json;
@@ -299,13 +325,21 @@ export async function fetchForgeReleases(r, { enough = () => true, maxPages = 5 
 
 // Downloads a release file (asset: { name, url }) through fetchFrom; head:
 // only the first 64 KiB, enough for a CRX header (a server that ignores the
-// Range header sends it all). Errors read "download <name>: ..." and carry
-// neededOrigins.
-export async function downloadForgeAsset(asset, { head = false } = {}) {
+// Range header sends it all). token: the access token of the instance source
+// and host name, sent only to that instance (forgeAuthHeaders). Errors read
+// "download <name>: ..." and carry neededOrigins.
+export async function downloadForgeAsset(asset, { head = false, token = "", source = "", host = "" } = {}) {
   const what = `download ${asset.name}`;
   if (!isHttps(asset.url)) throw Object.assign(new Error(`${what}: not an https URL: ${asset.url}`), { neededOrigins: [] });
   try {
-    const res = await fetchFrom(asset.url, head ? { headers: { Range: "bytes=0-65535" } } : {});
+    const headers = {
+      ...(head ? { Range: "bytes=0-65535" } : {}),
+      ...forgeAuthHeaders({ source, host }, asset.url, token),
+    };
+    // A custom URL may serve a different build at the same address.
+    const init = Object.keys(headers).length ? { headers } : {};
+    if (source === "customUrl") init.cache = "no-store";
+    const res = await fetchFrom(asset.url, init);
     return new Uint8Array(await res.arrayBuffer());
   } catch (e) {
     throw Object.assign(new Error(`${what}: ${e.message}`), { neededOrigins: e.neededOrigins || [] });

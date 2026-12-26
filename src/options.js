@@ -1,7 +1,7 @@
 import {
   addRepo, applyProfile, canBulkTrack, checkAll, checkRepo, chooseAsset, clearRollbackCache, clearUpdateHistory, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
   getPinnedExtensions, getProfiles, getUpdateHistory, handOffState, importBackup, installFile, installRelease, installRollback, installUpdate, installedOverview, linkInstalledToGithub, listRollbackBuilds, previewAdd, refreshBadge,
-  removeProfile, removeRepo, saveBackup, saveCurrentProfile, setCheckInterval, setExtensionEnabled, setGithubToken, setPrereleases, setTags, setTemplate, takeUpdateRequest, togglePinExtension, trackAllUnmanaged, trackInstalled, trackInstalledFile, trackedView,
+  removeProfile, removeRepo, saveBackup, saveCurrentProfile, setCheckInterval, setExtensionEnabled, setForgeToken, setGithubToken, setPrereleases, setTags, setTemplate, setTrackRolling, takeUpdateRequest, togglePinExtension, trackAllUnmanaged, trackInstalled, trackInstalledFile, trackedView,
   whenQueued, setMinReleaseAge, setPaused,
 } from "./lib/manager.js";
 import { getRepo, getSettings, MAX_TAG_LENGTH, MAX_TAGS_PER_RECORD, normalizeTags } from "./lib/store.js";
@@ -11,7 +11,7 @@ import { friendly } from "./friendly.js";
 import {
   addOrigins, askOrigins, canReloadSelf, cardId, checkLine, collectTags, extensionHealth, fileInstallStatus, filterAndSortView, hostOf, isConversionError, isFileInstallEvent, listFilter, lookupGate, notAppliedText,
   cardErrors, installLabelFor, runUpdateBatch, plural, popupUpdateOrigins, noPromptText, restartTip, updateTabToken, notesOf, noteSegments, nextHoldEnd, previewAfterLookup,
-  previewTitle, sourceLatest,
+  isReleasePreview, linkOrigins, previewChoice, previewTitle, sourceLatest,
 } from "./ui-logic.js";
 import { setTheme, startTheme } from "./theme.js";
 import { pageListing } from "./lib/pages.js";
@@ -304,8 +304,8 @@ async function renderPicker() {
   }
   const record = await getRepo(picker.key);
   const release = pickerRelease(record);
-  // A GitLab or Forgejo record names its project by path.
-  $("pickerTitle").textContent = `Choose asset · ${record.path || `${record.owner}/${record.repo}`}`;
+  const title = record.source === "customUrl" ? new URL(record.url).host : record.path || `${record.owner}/${record.repo}`;
+  $("pickerTitle").textContent = `Choose asset · ${title}`;
   if (!release) {
     $("pickerRelease").textContent = "No release with assets found.";
     $("pickerAssets").replaceChildren();
@@ -614,6 +614,9 @@ function card(v) {
       h("label", { className: "switch" },
         h("input", { type: "checkbox", "data-ctl": "pre", checked: record.includePrereleases, onchange: (e) => act(null, () => setPrereleases(key, e.target.checked), { card: key }) }),
         h("span", {}, "Include pre-releases")),
+      h("label", { className: "switch" },
+        h("input", { type: "checkbox", "data-ctl": "rolling", checked: !!record.trackRolling, onchange: (e) => act(null, () => setTrackRolling(key, e.target.checked), { card: key }) }),
+        h("span", {}, "Track rolling tags (detect re-published builds)")),
       pauseSwitch(key, record),
       tagsForm(key, record, title),
       identity ? null : olderReleases(key, record, title),
@@ -865,12 +868,12 @@ function removeControls(key, record, hasKey, name, title) {
 
 // ---- Installed tab ----
 // Every installed extension, grouped by kind, each row with one action: Track (store or own
-// update server), Link a GitHub repo (no update source), a link to its card (tracked), or
+// update server), Link repo (no update source), a link to its card (tracked), or
 // none (provided by the browser).
 
 let env = { platform: "android", installNeedsFlag: false }; // replaced by environment() at start
 const installedStatus = new Map(); // extension id -> { busy, text, error }
-const linkOpen = new Set(); // ids whose "Link a GitHub repo" form is open
+const linkOpen = new Set(); // ids whose Link repo form is open
 const linkDraft = new Map(); // id -> typed text, kept across renders
 
 const GROUPS = [
@@ -888,7 +891,7 @@ function groupHint(kind) {
       ? "The browser updates these itself. Track one to see its updates in Extainium too."
       : "This browser does not update these. Track one to get its updates.";
   }
-  if (kind === "unmanaged") return "Link the GitHub repo that publishes one to get its updates.";
+  if (kind === "unmanaged") return "Link the repository that publishes one to get its updates.";
   if (kind === "browser") return "Installed by the browser or by policy. Extainium cannot update them.";
   return null;
 }
@@ -977,7 +980,7 @@ function installedRow(x, trackedByKey, pinnedSet = new Set()) {
     const open = linkOpen.has(x.id);
     action = h("button", {
       "data-ctl": "link-toggle", "aria-expanded": String(open), "aria-controls": `link-${x.id}`,
-      "aria-label": `Link a GitHub repo to ${x.name}`,
+      "aria-label": `Link repo to ${x.name}`,
       onclick: () => {
         open ? linkOpen.delete(x.id) : linkOpen.add(x.id);
         installedStatus.delete(x.id);
@@ -996,7 +999,10 @@ function installedRow(x, trackedByKey, pinnedSet = new Set()) {
           e.preventDefault();
           const input = e.target.elements.repo;
           const text = input.value.trim();
+          // The permission prompt needs this submit: ask before anything awaits. A decline links nothing.
+          const asked = requestOrigins(linkOrigins(text), true);
           rowAct(x.id, e.submitter, async () => {
+            await asked;
             const key = await linkInstalledToGithub(x.id, text);
             linkOpen.delete(x.id);
             linkDraft.delete(x.id);
@@ -1006,7 +1012,7 @@ function installedRow(x, trackedByKey, pinnedSet = new Set()) {
           });
         },
       },
-        h("label", { className: "label", htmlFor: `link-input-${x.id}` }, "GitHub repository"),
+        h("label", { className: "label", htmlFor: `link-input-${x.id}` }, "GitHub, GitLab or Codeberg repository"),
         h("div", { className: "field" },
           h("input", {
             type: "text", id: `link-input-${x.id}`, name: "repo", "data-ctl": "link-input", placeholder: "owner/repo or URL", required: true,
@@ -1449,8 +1455,8 @@ function cancelPreview() {
 
 // The preview's Installed / Latest tiles, as on a card.
 function previewVersions(d) {
-  // GitHub, GitLab and Forgejo: the release; a forge preview waiting for host access has none yet.
-  if (d.kind === "github" || d.kind === "forge") {
+  // GitHub, GitLab, Forgejo and custom sources: the release; a preview waiting for host access has none yet.
+  if (isReleasePreview(d)) {
     const r = d.release;
     return h("dl", { className: "versions" },
       h("div", { className: "latest" }, h("dt", {}, "Latest release"), r
@@ -1493,8 +1499,9 @@ function renderPreview() {
   const d = state.data;
   const github = d.kind === "github";
   const forge = d.kind === "forge"; // GitLab or Forgejo: a release preview as GitHub's, with host access first
+  const release = isReleasePreview(d);
   const title = previewTitle(d);
-  const icon = github ? `https://github.com/${encodeURIComponent(d.owner)}.png?size=96` : forge ? null : d.installed && d.installed.icon;
+  const icon = github ? `https://github.com/${encodeURIComponent(d.owner)}.png?size=96` : release ? null : d.installed && d.installed.icon;
   const initial = h("span", { className: "fallback", hidden: !!icon, "aria-hidden": "true" }, (github ? d.owner : title).slice(0, 1));
   const img = icon ? h("img", { className: "owner", alt: "", width: 48, height: 48, decoding: "async", src: icon, onerror: () => { img.hidden = true; initial.hidden = false; } }) : null;
   const needs = d.needsOrigins;
@@ -1515,11 +1522,12 @@ function renderPreview() {
           github
             ? h("a", { href: `https://github.com/${d.owner}/${d.repo}`, target: "_blank", rel: "noopener" }, title)
             : forge ? h("a", { href: d.sourceUrl, target: "_blank", rel: "noopener" }, title)
+            : d.kind === "customUrl" ? h("a", { href: d.sourceUrl, target: "_blank", rel: "noopener" }, d.url)
             : title !== d.id ? h("span", { className: "preview-id" }, d.id) : null),
-        !github && !forge && !needs.length ? h("span", { className: `state ${d.state}` }, STATE_LABEL[d.state]) : null)),
+        !release && !needs.length ? h("span", { className: `state ${d.state}` }, STATE_LABEL[d.state]) : null)),
     previewVersions(d),
     needs.length ? h("p", { className: "notice" }, `Extainium needs access to ${needs.map(hostOf).join(", ")} to look ${github || forge ? "this project" : "this extension"} up.`) : null,
-    github || forge ? previewAssets(state) : null,
+    release ? previewAssets(state) : null,
     h("div", { className: "card-actions" },
       primary,
       h("button", { "data-ctl": "preview-cancel", onclick: cancelPreview }, "Cancel")),
@@ -1563,8 +1571,8 @@ async function runPreview(button, input, asked, kept = null) {
 
 function confirmPreview(e) {
   const { input, data, assetName } = preview;
-  const releases = data.kind === "github" || data.kind === "forge";
-  const asset = releases && assetName ? { name: assetName, tag: data.release.tag } : null;
+  const releases = isReleasePreview(data);
+  const asset = previewChoice(data, assetName);
   let added = null;
   let existing = null;
   act(e.currentTarget, async () => {
@@ -1589,7 +1597,7 @@ function confirmPreview(e) {
     setPreview(null);
     $("addInput").value = "";
     // Without a package file in the release, the asset is chosen next, as before the preview.
-    if (releases && !asset) {
+    if (releases && data.kind !== "customUrl" && !asset) {
       queuePicker(added, $("addInput"));
       added = null;
     }
@@ -1794,6 +1802,18 @@ $("tokenForm").addEventListener("submit", (e) => {
     return "Token saved.";
   }, "tokenStatus");
 });
+if ($("forgeTokenForm")) {
+  $("forgeTokenForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    act(e.submitter, async () => {
+      const host = $("forgeTokenHost").value.trim().toLowerCase();
+      const val = $("forgeTokenValue").value.trim();
+      await setForgeToken(host, val);
+      $("forgeTokenValue").value = "";
+      return val ? `Token saved for ${host}.` : `Token removed for ${host}.`;
+    }, "forgeTokenStatus");
+  });
+}
 
 $("export").addEventListener("click", (e) =>
   act(e.currentTarget, async () => {

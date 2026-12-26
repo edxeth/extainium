@@ -10,7 +10,7 @@ import { newRecord, newSourceRecord } from "../src/lib/store.js";
 import { CWS_ORIGINS, EDGE_UPDATE_URL } from "../src/lib/sources.js";
 import { updatesXml } from "../scripts/release-files.js";
 import {
-  addOrigins, askOrigins, canReloadSelf, cardId, checkLine, fileInstallStatus, restartTip, isFileInstallEvent, isSelfEntry, listFilter, listGroups, lookupGate, notAppliedSuffix, installLabelFor, offersInstall, runUpdateBatch, popupSummary,
+  addOrigins, askOrigins, canReloadSelf, cardId, checkLine, fileInstallStatus, restartTip, isFileInstallEvent, isSelfEntry, listFilter, listGroups, lookupGate, notAppliedSuffix, installLabelFor, linkOrigins, offersInstall, runUpdateBatch, popupSummary,
   previewTitle, sourceLatest,
   cardErrors, popupRowErrors, popupUpdateOrigins, popupUpdates, updateQueue, updateTabHash, updateTabToken, waitingForBrowser,
 } from "../src/ui-logic.js";
@@ -76,6 +76,14 @@ test("the Add form requests the store's hosts for a bare ID and both store link 
 // An Edge Add-ons link is checked at once with Microsoft's update service.
 test("the Add form requests the Edge update service's host for an Edge Add-ons link", () => {
   assert.deepEqual(addOrigins(`https://microsoftedge.microsoft.com/addons/detail/name/${ID}`), ["https://edge.microsoft.com/*"]);
+});
+
+// Linking checks the project at once; what the link form refuses must not raise a prompt.
+test("the link form requests a forge project's instance, and nothing for GitHub or input it refuses", () => {
+  assert.deepEqual(linkOrigins("https://gitlab.com/g/p"), ["https://gitlab.com/*"]);
+  assert.deepEqual(linkOrigins("https://codeberg.org/o/r"), ["https://codeberg.org/*"]);
+  assert.deepEqual(linkOrigins("forgejo:https://git.example.org:8443/o/r"), ["https://git.example.org/*"]);
+  for (const input of ["o/r", "https://github.com/o/r", ID, "custom:https://example.com/a.crx", "not a source", ""]) assert.deepEqual(linkOrigins(input), [], input);
 });
 
 test("asking for origins requests them at once; a decline stops Add and Track, while Check and Install go on", async () => {

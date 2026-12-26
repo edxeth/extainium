@@ -75,7 +75,7 @@ function staleBuildIds(builds, savedId, keepCrxHash) {
 // pruning entries beyond MAX_CACHED_PER_REPO (staleBuildIds). keepCrxHash: the
 // crxHash of the build the browser runs, which a mere attempt must not evict,
 // or null when it is not known.
-export async function saveRollbackBuild({ repoKey, extensionId, version, tag = null, digest = null, crxHash, bytes, cachedAt = Date.now(), keepCrxHash = null }) {
+export async function saveRollbackBuild({ repoKey, extensionId, version, tag = null, digest = null, publishedAt, crxHash, bytes, cachedAt = Date.now(), keepCrxHash = null }) {
   if (!repoKey || !crxHash || !bytes) return null;
   const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   if (buf.byteLength === 0 || buf.byteLength > MAX_CACHE_BYTES_PER_ENTRY) return null;
@@ -87,6 +87,7 @@ export async function saveRollbackBuild({ repoKey, extensionId, version, tag = n
     version: version || null,
     tag: tag || null,
     digest: digest || null,
+    ...(publishedAt ? { publishedAt } : {}),
     crxHash,
     cachedAt,
     size: buf.byteLength,
