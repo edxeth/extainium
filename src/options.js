@@ -1,15 +1,15 @@
 import {
-  addRepo, checkAll, checkRepo, chooseAsset, clearRollbackCache, clearUpdateHistory, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
+  addRepo, canBulkTrack, checkAll, checkRepo, chooseAsset, clearRollbackCache, clearUpdateHistory, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
   getUpdateHistory, handOffState, importBackup, installFile, installRelease, installRollback, installUpdate, installedOverview, linkInstalledToGithub, listRollbackBuilds, previewAdd, refreshBadge,
-  removeRepo, saveBackup, setGithubToken, setPrereleases, setTemplate, takeUpdateRequest, trackInstalled, trackInstalledFile, trackedView,
+  removeRepo, saveBackup, setCheckInterval, setGithubToken, setPrereleases, setTags, setTemplate, takeUpdateRequest, trackAllUnmanaged, trackInstalled, trackInstalledFile, trackedView,
   whenQueued, setMinReleaseAge, setPaused,
 } from "./lib/manager.js";
-import { getRepo, getSettings } from "./lib/store.js";
+import { getRepo, getSettings, MAX_TAG_LENGTH, MAX_TAGS_PER_RECORD, normalizeTags } from "./lib/store.js";
 import { isPackageAsset, matchAssets } from "./lib/releases.js";
 import { isReleaseSource } from "./lib/forges.js";
 import { friendly } from "./friendly.js";
 import {
-  addOrigins, askOrigins, canReloadSelf, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, isFileInstallEvent, listFilter, lookupGate, notAppliedText,
+  addOrigins, askOrigins, canReloadSelf, cardId, checkLine, collectTags, extensionHealth, fileInstallStatus, filterAndSortView, hostOf, isConversionError, isFileInstallEvent, listFilter, lookupGate, notAppliedText,
   cardErrors, installLabelFor, runUpdateBatch, plural, popupUpdateOrigins, noPromptText, restartTip, updateTabToken, notesOf, noteSegments, nextHoldEnd, previewAfterLookup,
   previewTitle, sourceLatest,
 } from "./ui-logic.js";
@@ -581,6 +581,7 @@ function card(v) {
         h("div", { className: "more" },
           h("div", { className: "card-actions" }, checkButton),
           pauseSwitch(key, record),
+          tagsForm(key, record, title),
           rollbackControls(v, title),
           h("dl", { className: "facts" },
             h("dt", {}, "Source"), h("dd", {}, v.sourceLabel),
@@ -613,6 +614,7 @@ function card(v) {
         h("input", { type: "checkbox", "data-ctl": "pre", checked: record.includePrereleases, onchange: (e) => act(null, () => setPrereleases(key, e.target.checked), { card: key }) }),
         h("span", {}, "Include pre-releases")),
       pauseSwitch(key, record),
+      tagsForm(key, record, title),
       identity ? null : olderReleases(key, record, title),
       identity ? null : rollbackControls(v, title),
       h("dl", { className: "facts" },
@@ -634,6 +636,7 @@ function card(v) {
           h("a", { href: github ? `https://github.com/${name}` : v.sourceUrl, target: "_blank", rel: "noopener", "data-ctl": "repo",
             "aria-label": releases ? null : `${link.label} of ${title}` }, releases ? name : link.label)),
         h("span", { className: `state ${state}${failed ? " failed" : ""}` }, failed ? "Error" : STATE_LABEL[state]))),
+    cardBadges(v),
     h("dl", { className: "versions" },
       h("div", { className: "installed" }, h("dt", {}, "Installed"), installed),
       h("div", { className: "latest" }, h("dt", {}, "Latest"), latestDd)),
@@ -680,6 +683,43 @@ function card(v) {
             : null)
       : null,
     details);
+}
+
+function tagsForm(key, record, title) {
+  const current = Array.isArray(record.tags) ? record.tags.join(", ") : "";
+  return h("form", {
+    onsubmit: (e) => {
+      e.preventDefault();
+      const input = e.target.elements.tags;
+      const raw = input.value.split(",");
+      try {
+        normalizeTags(raw);
+      } catch (error) {
+        if (!(error instanceof RangeError)) throw error;
+        input.setCustomValidity(error.message);
+        input.reportValidity();
+        return;
+      }
+      cardAct(key, async () => { await setTags(key, raw); });
+    },
+  },
+    h("label", { className: "group-label", htmlFor: `tags-${key}` }, `Tags (comma-separated, up to ${MAX_TAGS_PER_RECORD} tags, ${MAX_TAG_LENGTH} characters each)`),
+    h("div", { className: "field" },
+      h("input", {
+        type: "text", id: `tags-${key}`, name: "tags", "data-ctl": "tags",
+        oninput: (e) => e.target.setCustomValidity(""),
+        value: current, placeholder: "privacy, dev, media", autocapitalize: "off", autocomplete: "off", spellcheck: "false",
+      }),
+      h("button", { "data-ctl": "save-tags", "aria-label": `Save tags for ${title}` }, "Save")));
+}
+
+function cardBadges(v) {
+  const health = extensionHealth(v);
+  const tags = Array.isArray(v.tags) ? v.tags : [];
+  if (!health.length && !tags.length) return null;
+  return h("div", { className: "tag-row" },
+    ...health.map((b) => h("span", { className: `health-badge ${b.tone}` }, b.label)),
+    ...tags.map((t) => h("span", { className: "tag-chip" }, `#${t}`)));
 }
 
 const rollbackByRepo = new Map();
@@ -863,7 +903,12 @@ function installedSource(x, tracked) {
 
 async function showCard(key) {
   selectTab($("tabList"));
-  if (sections.showAll()) await render();
+  const reveal = !document.getElementById(cardId(key)) && (listSearchQuery || listTagValue);
+  if (reveal) {
+    listSearchQuery = $("listSearch").value = "";
+    listTagValue = $("listTagFilter").value = "";
+  }
+  if (sections.showAll() || reveal) await render();
   const el = document.getElementById(cardId(key));
   if (el) {
     el.scrollIntoView({ block: "start" });
@@ -985,8 +1030,16 @@ function renderInstalledNow() {
   installedRendering = installedRendering.then(renderInstalledInner, renderInstalledInner);
   return installedRendering;
 }
+let lastInstalledList = [];
 async function renderInstalledInner() {
   const [list, view] = await Promise.all([installedOverview(), trackedView()]);
+  lastInstalledList = list;
+  const unmanaged = list.filter(canBulkTrack);
+  const trackAllBtn = $("trackAllUnmanaged");
+  if (trackAllBtn) {
+    trackAllBtn.hidden = unmanaged.length === 0;
+    trackAllBtn.textContent = `Track all unmanaged (${unmanaged.length})`;
+  }
   const trackedByKey = new Map(view.map((v) => [v.key, v]));
   // Rows are rebuilt: focus goes back to the same control of the same row, or to its
   // replacement (Track -> Tracked, Link -> Link repo).
@@ -1097,16 +1150,54 @@ function renderFilters(chips) {
   }, g.label, h("span", { className: "filter-count" }, String(g.count)))));
 }
 
+let listSearchQuery = "";
+let listTagValue = "";
+let listSortValue = "default";
+
 // The cards in sections (listGroups), each with a heading and a muted count.
 function renderList(view) {
-  const { chips, shown } = sections.view(view);
+  const toolbar = $("listToolbar");
+  if (toolbar) toolbar.hidden = !view.length;
+  const tagSelect = $("listTagFilter");
+  if (tagSelect) {
+    const tags = collectTags(view);
+    if (listTagValue && !tags.includes(listTagValue)) listTagValue = "";
+    tagSelect.replaceChildren(
+      h("option", { value: "" }, "All tags"),
+      ...tags.map((t) => h("option", { value: t }, `#${t}`)),
+    );
+    tagSelect.value = listTagValue;
+  }
+  const filtered = filterAndSortView(view, { query: listSearchQuery, tag: listTagValue, sort: listSortValue });
+  if (listSortValue !== "default") {
+    renderFilters([]);
+    $("list").replaceChildren(
+      filtered.length
+        ? h("section", { className: "card-group" },
+            h("h2", {}, "Extensions", h("span", { className: "group-count" }, String(filtered.length))),
+            h("div", { className: "card-grid" }, filtered.map(card)))
+        : h("p", { className: "meta" }, "No tracked extensions match the current search or tag filter."),
+    );
+    return;
+  }
+  const { chips, shown } = sections.view(filtered);
   renderFilters(chips);
-  $("list").replaceChildren(...shown.map((g) => {
-    const headingId = `list-group-${g.id}`;
-    return h("section", { className: "card-group", "aria-labelledby": headingId },
-      h("h2", { id: headingId }, g.label, h("span", { className: "group-count" }, String(g.items.length))),
-      h("div", { className: "card-grid" }, g.items.map(card)));
-  }));
+  $("list").replaceChildren(...(shown.length
+    ? shown.map((g) => {
+        const headingId = `list-group-${g.id}`;
+        return h("section", { className: "card-group", "aria-labelledby": headingId },
+          h("h2", { id: headingId }, g.label, h("span", { className: "group-count" }, String(g.items.length))),
+          h("div", { className: "card-grid" }, g.items.map(card)));
+      })
+    : view.length
+      ? [h("p", { className: "meta" }, "No tracked extensions match the current search or tag filter.")]
+      : []));
+}
+
+function renderSchedule(settings, lastCheck, view) {
+  $("checkInterval").value = String(settings.checkIntervalHours);
+  const when = (at) => new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  $("checkInfo").textContent = checkLine(lastCheck, view, when, settings.checkIntervalHours);
 }
 
 async function renderHistory() {
@@ -1171,7 +1262,8 @@ async function renderNow() {
   renderKeyChoice(view, fileKeys);
   renderFileKeys(fileKeys);
   const { lastCheck, rateLimit } = await chrome.storage.local.get(["lastCheck", "rateLimit"]);
-  $("checkInfo").textContent = checkLine(lastCheck, view, (at) => new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }));
+  const settings = await getSettings();
+  renderSchedule(settings, lastCheck, view);
   // After the reset time the stored count is stale: say so, and re-render at the reset.
   clearTimeout(rateTimer);
   const resetAt = rateLimit && new Date(rateLimit.reset).toLocaleTimeString(undefined, { timeStyle: "short" });
@@ -1184,7 +1276,7 @@ async function renderNow() {
   clearTimeout(holdTimer);
   const holdEnd = nextHoldEnd(view);
   if (holdEnd !== null) holdTimer = setTimeout(render, Math.min(Math.max(holdEnd - Date.now() + 1000, 0), 2 ** 31 - 1));
-  if (!minAgeEdited) $("minAge").value = String((await getSettings()).minReleaseAgeDays);
+  if (!minAgeEdited) $("minAge").value = String(settings.minReleaseAgeDays);
   await renderInstalledNow();
   await renderPicker();
   await renderHistory();
@@ -1509,6 +1601,55 @@ $("fileTrackForm").addEventListener("submit", (e) => {
 getSettings().then((s) => {
   $("token").value = s.githubToken;
 });
+if ($("listSearch")) {
+  $("listSearch").addEventListener("input", (e) => {
+    listSearchQuery = e.target.value;
+    render();
+  });
+}
+if ($("listTagFilter")) {
+  $("listTagFilter").addEventListener("change", (e) => {
+    listTagValue = e.target.value;
+    render();
+  });
+}
+if ($("listSort")) {
+  $("listSort").addEventListener("change", (e) => {
+    listSortValue = e.target.value;
+    render();
+  });
+}
+if ($("trackAllUnmanaged")) {
+  $("trackAllUnmanaged").addEventListener("click", (e) => {
+    const unmanaged = lastInstalledList.filter(canBulkTrack);
+    const origins = [...new Set(unmanaged.flatMap((x) => x.needsOrigins))];
+    const asked = requestOrigins(origins, true);
+    act(e.currentTarget, async (wait) => {
+      await asked;
+      const { tracked, failed } = await whenQueued(wait, () => trackAllUnmanaged(unmanaged.map((x) => x.id)));
+      if (!tracked.length && !failed.length) return "No unmanaged extensions to track.";
+      const parts = [];
+      if (tracked.length) parts.push(`Tracked ${plural(tracked.length, "extension", "extensions")}`);
+      if (!failed.length) return `${parts.join(", ")}.`;
+      parts.push(`${failed.length} failed`);
+      const details = failed.map(({ name, error, retained, needsAccess }) => {
+        const next = needsAccess ? "Tracking saved. Allow access on the extension card."
+          : retained ? "Tracking saved. Retry from the extension card." : "Not tracked.";
+        return `${name}: ${error}. ${next}`;
+      });
+      say("trackAllStatus", `${parts.join(", ")}.\n${details.join("\n")}`, true);
+    }, "trackAllStatus");
+  });
+}
+if ($("checkInterval")) {
+  $("checkInterval").addEventListener("change", (e) => {
+    const hours = e.target.value;
+    act(null, async () => {
+      await setCheckInterval(hours);
+      return "Check frequency saved.";
+    }, "checkIntervalStatus");
+  });
+}
 $("minAge").addEventListener("input", () => { minAgeEdited = true; });
 $("minAgeForm").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -1725,6 +1866,11 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
   const typing = document.activeElement && document.activeElement.matches("#list input[type=text], #installedList input[type=text]");
   if (!typing) render();
+  else if (changes.settings) {
+    // Update the schedule without rebuilding the field being edited.
+    Promise.all([getSettings(), chrome.storage.local.get("lastCheck"), trackedView()])
+      .then(([settings, { lastCheck }, view]) => renderSchedule(settings, lastCheck, view));
+  }
 });
 chrome.management.onInstalled.addListener((info) => {
   fileInstallAdded(info);

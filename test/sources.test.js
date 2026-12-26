@@ -884,7 +884,7 @@ test("a backup carries CWS and update-URL records and restores them; an existing
   ]);
   // When each version was first seen (the minimum release age counts from it) goes along.
   assert.deepEqual(backup.sources.map((s) => s.latestSeen.version), ["3", "1.77.0"]);
-  assert.deepEqual(backup.settings, { minReleaseAgeDays: 0 });
+  assert.deepEqual(backup.settings, { minReleaseAgeDays: 0, checkIntervalHours: 6 });
   const fresh = profile({ extensions: [uboExt()] });
   fresh.granted.add("https://cdn.jsdelivr.net/*");
   fakeGithub([]);

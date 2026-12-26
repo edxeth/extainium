@@ -20,9 +20,9 @@ import {
   validateTemplate, versionFromTag,
 } from "./releases.js";
 import {
-  INSTALL_PREFIX, findRepo, getFileKey, getRepo, getSettings, getSigningKey, listFileKeys, listInstalls,
+  INSTALL_PREFIX, checkCheckIntervalHours, findRepo, getFileKey, getRepo, getSettings, getSigningKey, listFileKeys, listInstalls,
   listKeyDeletions, listRepos, listSigningKeys, makeBackup, markKeyForDeletion, migrateStorage, newForgeRecord, newRecord,
-  newSourceRecord, parseBackup, patchRepo, putFileKeyIfAbsent, putInstall, putRepo, putSigningKeyIfAbsent, removeFileKey,
+  newSourceRecord, normalizeTags, parseBackup, patchRepo, putFileKeyIfAbsent, putInstall, putRepo, putSigningKeyIfAbsent, removeFileKey,
   removeInstall, removeKeyDeletion, removeRepoRecord, removeSigningKey, repoKey, setSettings, sourceOf, updateRepo, withOpLock,
   withStateLock,
 } from "./store.js";
@@ -216,6 +216,8 @@ const sourceLabelOf = (record) => {
 // nowhere as an update (badge, popup, Update all, the Updates section).
 // notes: the release notes (releaseNotes text) of a release record's latest
 // release, from record.latestNotes when it is of that release, else null.
+// access: the access the installed extension holds (installedAccess), or null
+// when it is not installed.
 // The array also carries installBlocked: environment()'s installBlocked.
 export async function trackedView() {
   await ready();
@@ -277,6 +279,8 @@ export async function trackedView() {
     return {
       key, record, latest, ext, state, hold,
       notes: releases && latest && record.latestNotes && record.latestNotes.tag === latest.tag ? record.latestNotes.text : null,
+      tags: Array.isArray(record.tags) ? record.tags : [],
+      access: ext ? installedAccess(record, ext).access : null,
       hasKey: key in keys,
       pendingInstall,
       source,
@@ -402,6 +406,25 @@ function canTrackOf(ext, kind) {
   return kind === "unmanaged" ? "github" : null;
 }
 
+// Which record follows each extension: Map(extension ID -> record key).
+const trackedByOf = (records) => new Map(records.filter((r) => r.extensionId).map((r) => [r.extensionId, repoKey(r)]));
+
+// How installed extension ext stands with the stored records (trackedByOf's):
+// the part of its installedOverview entry that canBulkTrack reads, and its kind.
+function trackingOf(ext, trackedBy) {
+  const trackedKey = trackedBy.get(ext.id) || null;
+  const kind = installedKind(ext, trackedKey);
+  return { id: ext.id, kind, trackedKey, canTrack: canTrackOf(ext, kind) };
+}
+
+// True when trackAllUnmanaged tracks x (an installedOverview entry): not
+// tracked yet, with an update server of its own (the CWS or an https update
+// URL), and not Extainium itself. The list offers these, and the operation
+// checks the selected ones again with the same rule.
+export function canBulkTrack(x) {
+  return x.id !== chrome.runtime.id && !x.trackedKey && (x.canTrack === "cws" || x.canTrack === "updateUrl");
+}
+
 // The largest icon chrome.management lists, or null.
 const bestIcon = (ext) => [...(ext.icons || [])].sort((a, b) => b.size - a.size)[0]?.url || null;
 
@@ -414,11 +437,9 @@ const bestIcon = (ext) => [...(ext.icons || [])].sort((a, b) => b.size - a.size)
 export async function installedOverview() {
   await ready();
   const [records, all] = await Promise.all([listRepos(), chrome.management.getAll()]);
-  const trackedBy = new Map(records.filter((r) => r.extensionId).map((r) => [r.extensionId, repoKey(r)]));
+  const trackedBy = trackedByOf(records);
   const rows = await Promise.all(all.map(async (ext) => {
-    const trackedKey = trackedBy.get(ext.id) || null;
-    const kind = installedKind(ext, trackedKey);
-    const canTrack = canTrackOf(ext, kind);
+    const { kind, trackedKey, canTrack } = trackingOf(ext, trackedBy);
     const needed = canTrack === "cws" ? CWS_ORIGINS : canTrack === "updateUrl" ? [originOf(ext.updateUrl)] : [];
     let updateHost = null;
     try {
@@ -3004,6 +3025,52 @@ export const setMinReleaseAge = operation(async (days) => {
   await refreshBadge();
 });
 
+// Sets the background update check interval in hours (0 = manual only).
+export const setCheckInterval = operation(async (hours) => {
+  await setSettings({ checkIntervalHours: checkCheckIntervalHours(hours) });
+});
+
+// Sets user-defined tags on a tracked record (normalized lowercase strings).
+export const setTags = operation(async (key, tags) => {
+  const normalized = normalizeTags(tags);
+  return updateRepo(key, (r) => ({ ...r, tags: normalized }));
+});
+
+// Tracks the installed extensions with the given IDs (the list's selection)
+// through their own update servers, one after the other. Selected IDs that
+// canBulkTrack no longer accepts (tracked or uninstalled since the list was
+// shown) are left out. The UI requests their needsOrigins in the click first.
+// One failure does not stop the others. Returns { tracked: [{ id, key, name }],
+// failed: [{ id, name, error, retained, needsAccess }] }; retained: whether a record of the
+// failed extension is stored now (it waits for host access, see
+// addSourceRecordNow, or a step after its first check or its removal failed).
+export const trackAllUnmanaged = originOperation(async (ids) => {
+  if (!Array.isArray(ids)) throw new Error(`track extensions: not a list of extension IDs: ${JSON.stringify(ids)}`);
+  const [exts, records] = await Promise.all([installedExtensions(), listRepos()]);
+  const trackedBy = trackedByOf(records);
+  const tracked = [];
+  const failed = [];
+  for (const id of new Set(ids)) {
+    const ext = exts.get(id);
+    if (!ext) continue;
+    const entry = trackingOf(ext, trackedBy);
+    if (!canBulkTrack(entry)) continue;
+    const record = newSourceRecord(entry.canTrack, id, { updateUrl: ext.updateUrl, name: ext.name });
+    const key = repoKey(record);
+    try {
+      await addSourceRecordNow(record, `track ${id}`);
+      tracked.push({ id, key, name: ext.name });
+    } catch (e) {
+      const retained = (await findRepo(key)) !== null;
+      failed.push({
+        id, name: ext.name, error: e instanceof Error ? e.message : String(e),
+        retained, needsAccess: retained && !!e?.neededOrigins?.length,
+      });
+    }
+  }
+  return { tracked, failed };
+});
+
 // How long saveBackup waits for the end of its download before it reports
 // that the save could not be confirmed (the browser may first ask where to save).
 export const saveTiming = { confirmMs: 2 * 60 * 1000 };
@@ -3083,7 +3150,10 @@ function restoredSeen(current, backup) {
 // replaced: a backup key that differs is reported in conflicts and the current
 // key, ID and installation stay. Tracked repos take the backup's template,
 // pre-release setting and Pause updates (tracked store and update-URL
-// records keep their state). A backup with settings sets the minimum release age. One record follows an extension ID (as in
+// records keep their state). Every tracked record takes the backup's tags, and
+// keeps its own when the backup record has no tags field. A backup with
+// settings sets the minimum release age and, when it has one, the check
+// interval. One record follows an extension ID (as in
 // addSourceRecordNow): a backup record of an ID that an existing or earlier
 // imported record follows is skipped with a warning. Which records are
 // imported is decided first, before any key moves. A key lives in one place:
@@ -3111,11 +3181,12 @@ export const importBackup = originOperation(async (text) => {
     for (const rec of repos) {
       const k = repoKey(rec);
       const current = existing.get(k) || null;
+      const tags = rec.tags ? { tags: rec.tags } : {};
       let next;
       if (!isReleaseSource(rec.source)) {
-        // A tracked one keeps its state, except the backup's Pause updates
+        // A tracked one keeps its state, except the backup's Pause updates, tags
         // and an earlier sighting of the version it knows (restoredSeen).
-        next = current ? { ...current, paused: !!rec.paused, latestSeen: restoredSeen(current, rec.latestSeen) } : rec;
+        next = current ? { ...current, paused: !!rec.paused, latestSeen: restoredSeen(current, rec.latestSeen), ...tags } : rec;
       } else {
         const kept = keptIds.get(k);
         const base = current || { ...rec, extensionId: null, installed: null };
@@ -3128,6 +3199,7 @@ export const importBackup = originOperation(async (text) => {
           latestNotes: base.latestNotes ?? rec.latestNotes ?? null,
           extensionId: base.extensionId ?? (kept ? kept.keptId : rec.extensionId),
           installed: base.installed ?? (kept ? null : rec.installed),
+          ...tags,
         };
       }
       const records = new Map([...existing, ...writes]);

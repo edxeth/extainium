@@ -103,8 +103,11 @@ export const plural = (n, one, many) => `${n} ${new Intl.PluralRules("en").selec
 // The pages' last-check line: when checkAll last ran (lastCheck.at, or null
 // before the first) and how many cards show an error now (checkErrorCount).
 // when(at) formats the time.
-export function checkLine(lastCheck, view, when) {
-  if (!lastCheck) return "Not checked yet. Checks run every 6 hours.";
+export function checkLine(lastCheck, view, when, hours) {
+  if (!lastCheck) {
+    if (hours === 0) return "Not checked yet. Manual checks only.";
+    return `Not checked yet. Checks run every ${hours === 1 ? "hour" : `${hours} hours`}.`;
+  }
   const errors = checkErrorCount(view);
   return `Last checked ${when(lastCheck.at)}${errors ? ` · ${plural(errors, "error", "errors")}` : ""}`;
 }
@@ -730,4 +733,91 @@ export function listImportSession({ onChange = () => {} } = {}) {
       onChange();
     },
   };
+}
+
+// ---- Search, tags, sorting & health indicators ----
+
+export function collectTags(view) {
+  const set = new Set();
+  for (const v of view) {
+    for (const t of v.tags || []) set.add(t);
+  }
+  return [...set].sort((a, b) => a.localeCompare(b));
+}
+
+const STATUS_RANK = {
+  update: 0,
+  "not-applied": 1,
+  "identity-change": 2,
+  "not-offered": 3,
+  "no-asset": 4,
+  ambiguous: 5,
+  unknown: 6,
+  "check-failed": 7, // not a state: a "current" entry listGroupOf puts under attention
+  "not-installed": 8,
+  paused: 9,
+  waiting: 10,
+  current: 11,
+};
+
+// The entries of view that match query and carry tag, sorted by sort:
+// "default" (view order), "name", "status" (STATUS_RANK) or "updated" (newest
+// first: the latest release's publication date, else when a check first found
+// the latest version (latestSeen); entries with neither come last, newest
+// added first, since a check or an add is no update).
+export function filterAndSortView(view, { query = "", tag = "", sort = "default" } = {}) {
+  const q = String(query || "").trim().toLowerCase();
+  const tagLower = String(tag || "").trim().toLowerCase();
+  let list = view.filter((v) => {
+    if (tagLower && !(v.tags || []).includes(tagLower)) return false;
+    if (!q) return true;
+    const hay = [
+      v.title,
+      v.key,
+      v.repoName,
+      v.sourceLabel,
+      v.record?.extensionId,
+      ...(v.tags || []),
+    ].filter(Boolean).join(" ").toLowerCase();
+    return hay.includes(q);
+  });
+  if (sort === "name") {
+    list = [...list].sort((a, b) => (a.title || "").localeCompare(b.title || ""));
+  } else if (sort === "updated") {
+    const ts = (v) => {
+      const pubRaw = v.latest?.release?.publishedAt ?? v.latest?.publishedAt;
+      const pub = pubRaw ? Date.parse(pubRaw) : NaN;
+      return Number.isFinite(pub) ? pub : v.record?.latestSeen?.at ?? 0;
+    };
+    const added = (v) => v.record?.addedAt ?? 0;
+    list = [...list].sort((a, b) => ts(b) - ts(a) || added(b) - added(a) || (a.title || "").localeCompare(b.title || ""));
+  } else if (sort === "status") {
+    const rank = (v) => STATUS_RANK[v.state === "current" && listGroupOf(v) === "attention" ? "check-failed" : v.state] ?? 99;
+    list = [...list].sort((a, b) => rank(a) - rank(b) || (a.title || "").localeCompare(b.title || ""));
+  }
+  return list;
+}
+
+const BROAD_HOSTS = new Set(["<all_urls>", "*://*/*", "https://*/*", "http://*/*"]);
+const STALE_MS = 365 * 24 * 60 * 60 * 1000;
+
+export function extensionHealth(v, now = Date.now()) {
+  const badges = [];
+  if (v.record?.unavailable || v.state === "not-offered") {
+    badges.push({ kind: "delisted", label: "Delisted / unavailable", tone: "err" });
+  }
+  const pubRaw = v.latest?.release?.publishedAt ?? v.latest?.publishedAt;
+  const pubAt = pubRaw ? Date.parse(pubRaw) : NaN;
+  if (Number.isFinite(pubAt) && now - pubAt > STALE_MS) {
+    const years = Math.floor((now - pubAt) / STALE_MS);
+    badges.push({ kind: "stale", label: years >= 2 ? `Stale (${years}y)` : "Stale (1y+)", tone: "warn" });
+  }
+  const hosts = [
+    ...(v.ext?.hostPermissions || []),
+    ...(v.access?.hosts || []),
+  ];
+  if (hosts.some((h) => BROAD_HOSTS.has(h))) {
+    badges.push({ kind: "broad", label: "Broad site access", tone: "warn" });
+  }
+  return badges;
 }
