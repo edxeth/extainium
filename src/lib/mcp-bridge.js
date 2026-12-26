@@ -479,9 +479,15 @@ export async function dispatchTool(name, args = {}, deps = DEFAULT_DISPATCH_DEPS
       return sanitizeTrackedDetail(view);
     }
     case "preview_add": {
-      // A missing host is part of the preview (needsOrigins), not an error; an existing record's has none.
-      const preview = await d.previewAdd(requireString(args, "input"));
-      return preview.needsOrigins?.length ? { ...preview, ...permissionNeeded(preview.needsOrigins) } : preview;
+      const input = requireString(args, "input");
+      try {
+        const preview = await d.previewAdd(input);
+        return preview.needsOrigins?.length ? { ...preview, ...permissionNeeded(preview.needsOrigins) } : preview;
+      } catch (e) {
+        const origins = neededOriginsOf(e);
+        if (!origins.length) throw e;
+        return permissionNeeded(origins);
+      }
     }
     case "get_environment": {
       const [env, settings] = await Promise.all([d.environment(), d.getSettings()]);
@@ -560,7 +566,8 @@ export async function dispatchTool(name, args = {}, deps = DEFAULT_DISPATCH_DEPS
       const missing = isForgeSource(parsed.source) ? await missingOriginsOf(forgeOrigins(parsed)) : [];
       if (missing.length) return { added: false, ...permissionNeeded(missing) };
       try {
-        return { added: true, key: await d.addRepo(input, assetChoice) };
+        const key = await d.addRepo(input, assetChoice);
+        return { added: true, key, result: key };
       } catch (e) {
         const origins = neededOriginsOf(e);
         if (!origins.length) throw e;
@@ -643,7 +650,8 @@ export async function dispatchTool(name, args = {}, deps = DEFAULT_DISPATCH_DEPS
     case "track_installed": {
       const extensionId = requireString(args, "extensionId");
       try {
-        return { tracked: true, key: await d.trackInstalled(extensionId) };
+        const key = await d.trackInstalled(extensionId);
+        return { tracked: true, key, result: key };
       } catch (e) {
         const origins = neededOriginsOf(e);
         if (!origins.length) throw e;

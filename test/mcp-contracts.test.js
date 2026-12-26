@@ -120,7 +120,7 @@ test("add_extension derives the template from the chosen file and tag and return
   const env = await profile();
   fakeGithub([{ tag: "v1.0", assets: [{ name: "ext-1.0.crx", bytes: RSA_CRX }, { name: "other-1.0.crx", bytes: RSA_CRX }] }]);
   const res = await dispatchTool("add_extension", { input: "o/r", assetName: "ext-1.0.crx", tag: "v1.0" });
-  assert.deepEqual(res, { added: true, key: "o/r" });
+  assert.deepEqual(res, { added: true, key: "o/r", result: "o/r" });
   assert.equal(env.store["repo:o/r"].template, "ext-{version}.crx");
 });
 
@@ -156,6 +156,19 @@ test("get_pending_reviews lists a pending access review, alone and together with
 
 // ---- Missing host permissions (error.neededOrigins, preview needsOrigins) ----
 
+test("preview_add translates only failures that name missing origins", async () => {
+  await profile({});
+  const origins = [SELF_HOST];
+  const preview = (error) => dispatchTool("preview_add", { input: SELF_URL }, {
+    previewAdd: async () => { throw error; },
+  });
+  const result = await preview(Object.assign(new Error("host"), { neededOrigins: origins }));
+  assert.equal(result.needsPermission, true);
+  assert.deepEqual(result.origins, origins);
+  const failure = new Error("unrelated");
+  await assert.rejects(preview(failure), (error) => error === failure);
+});
+
 test("preview_add and add_extension name the hosts to grant and track nothing", async () => {
   const env = await profile();
   fakeGithub([]);
@@ -188,7 +201,7 @@ test("track_installed returns the record key, also when the record is kept waiti
     fakeGithub([]);
     fakeUpdateServers({ files: { [SELF_URL]: FEED } });
     const { message, ...res } = await dispatchTool("track_installed", { extensionId: RSA_ID });
-    assert.deepEqual(res, { tracked: true, key: SELF_KEY, ...(granted.length ? {} : { needsPermission: true, origins: [SELF_HOST] }) });
+    assert.deepEqual(res, { tracked: true, key: SELF_KEY, ...(granted.length ? { result: SELF_KEY } : { needsPermission: true, origins: [SELF_HOST] }) });
     assert.deepEqual(tracked(env), [SELF_KEY]);
   }
 });

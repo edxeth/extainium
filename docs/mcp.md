@@ -77,10 +77,10 @@ last for the stdio session. Changes while disconnected are not replayed.
 | --- | --- |
 | `import_share_list` | Add eligible entries, skipping those that need host permissions |
 | `check_updates` | Check for updates for one tracked extension (`key`) or all tracked extensions |
-| `add_extension` | Start tracking a new extension by repo, store URL/ID, or update XML URL |
+| `add_extension` | Start tracking by repo, store URL/ID, or update XML URL. To select a release file, provide both `assetName` and `tag`. Returns the record `key`. |
 | `install_update` | Hand off the latest available update for a tracked extension to the browser |
 | `install_release` | Hand off a specific release tag (or latest build for non-release sources) |
-| `track_installed` | Start tracking an already-installed extension by browser `extensionId` |
+| `track_installed` | Track by browser `extensionId`. Check `tracked` and `key`: a record can be saved while it awaits host permission. |
 | `remove_extension` | Stop tracking an extension (optionally requesting browser uninstall) |
 | `set_paused` | Pause or resume update checks for a tracked extension |
 | `set_prereleases` | Include or exclude pre-releases for a tracked release-based extension |
