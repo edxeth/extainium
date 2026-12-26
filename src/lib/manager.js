@@ -36,6 +36,7 @@ import { fetchFrom, missingOriginsOf } from "./net.js";
 import { checkMinReleaseAge, updateHold } from "./hold.js";
 import { checkListEntry, makeShareList, parseShareList, planShareList } from "./sharelist.js";
 import { accessIncrease, accessOf, accessOfInstalled, coversAccess, isEmptyAccess, mergeAccess } from "./access.js";
+import { VT_ORIGIN, deleteSecurityReport, diffSecurityReports, getSecurityReport, listSecurityReports, lookupVirusTotal, saveSecurityReport, scanArchive } from "./scanner.js";
 import {
   assetOrigin, downloadForgeAsset, fetchForgeReleases, forgeLabel, forgeName, forgeOrigins, forgeWebUrl, isForgeSource, isReleaseSource,
 } from "./forges.js";
@@ -213,8 +214,8 @@ const sourceLabelOf = (record) => {
 // The array also carries installBlocked: environment()'s installBlocked.
 export async function trackedView() {
   await ready();
-  const [records, exts, keys, installs, { installBlocked = null, runningCrx = {} }, { minReleaseAgeDays }] = await Promise.all([
-    listRepos(), installedExtensions(), listSigningKeys(), listInstalls(), chrome.storage.local.get(["installBlocked", "runningCrx"]), getSettings(),
+  const [records, exts, keys, installs, { installBlocked = null, runningCrx = {} }, { minReleaseAgeDays }, securityReports] = await Promise.all([
+    listRepos(), installedExtensions(), listSigningKeys(), listInstalls(), chrome.storage.local.get(["installBlocked", "runningCrx"]), getSettings(), listSecurityReports(),
   ]);
   const now = Date.now();
   const views = await Promise.all(records.map(async (record) => {
@@ -283,6 +284,7 @@ export async function trackedView() {
         : edge ? `https://microsoftedge.microsoft.com/addons/detail/${record.id}` : record.updateUrl,
       needsOrigins: await missingOriginsOf(neededOrigins(record)),
       canInstall: releases ? !!(latest && latest.asset) : !record.unavailable && !!(latest && latest.codebase),
+      securityReport: securityReports[key] || null,
     };
   }));
   views.installBlocked = installBlocked;
@@ -1558,6 +1560,16 @@ async function handOff(crx, { repoKey: key, extensionId, manifest, installed, cl
   if (conflict) {
     await refreshBadge();
     throw identityError(claim.key, conflict);
+  }
+  if (key) {
+    try {
+      const prev = await getSecurityReport(key);
+      const report = await scanArchive(crx);
+      report.diff = diffSecurityReports(prev, report);
+      await saveSecurityReport(key, report);
+    } catch {
+      // Static security scan is best-effort and never blocks hand-off.
+    }
   }
   // Recorded before the download starts, so a sweep can find the download should this page go away first.
   const onUrl = (blobUrl) => withStateLock(async () => {
@@ -2836,6 +2848,25 @@ export const exportBackup = operation(async () => {
 
 // Saves the GitHub token used by checks.
 export const setGithubToken = operation((githubToken) => setSettings({ githubToken }));
+
+// Saves the optional VirusTotal API key (empty string disables VirusTotal lookups completely).
+export const setVtApiKey = operation((vtApiKey) => setSettings({ vtApiKey: String(vtApiKey || "").trim() }));
+
+export { VT_ORIGIN, getSecurityReport, listSecurityReports };
+
+// Runs an optional VirusTotal SHA-256 hash lookup for a tracked extension's latest scanned CRX.
+// Strictly opt-in: if no VirusTotal API key is configured, returns { enabled: false, skipped: true } with zero network requests.
+export const checkVirusTotal = operation(async (key) => {
+  const { vtApiKey } = await getSettings();
+  if (!vtApiKey || !vtApiKey.trim()) return { enabled: false, skipped: true };
+  const report = await getSecurityReport(key);
+  if (!report || !report.sha256) throw new Error(`No scanned archive hash recorded for ${key} yet`);
+  const vt = await lookupVirusTotal(report.sha256, vtApiKey);
+  if (vt.enabled) {
+    await saveSecurityReport(key, { ...report, vt });
+  }
+  return vt;
+});
 
 // Pause updates of record key (paused true) or offer them again (false): a
 // paused record is still checked, but trackedView never offers its update

@@ -1,7 +1,7 @@
 import {
-  addRepo, checkAll, checkRepo, chooseAsset, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
+  VT_ORIGIN, addRepo, checkAll, checkRepo, checkVirusTotal, chooseAsset, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
   handOffState, importBackup, installFile, installRelease, installUpdate, installedOverview, linkInstalledToGithub, previewAdd, refreshBadge,
-  removeRepo, saveBackup, setGithubToken, setPrereleases, setTemplate, takeUpdateRequest, trackInstalled, trackInstalledFile, trackedView,
+  removeRepo, saveBackup, setGithubToken, setPrereleases, setTemplate, setVtApiKey, takeUpdateRequest, trackInstalled, trackInstalledFile, trackedView,
   whenQueued, setMinReleaseAge, setPaused,
 } from "./lib/manager.js";
 import { getRepo, getSettings } from "./lib/store.js";
@@ -504,6 +504,38 @@ const sourceLatestDd = (shown, unknown) => shown && !shown.note
 
 const checkedAt = (record) => (record.checkedAt ? new Date(record.checkedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "never");
 
+let vtKeyConfigured = false;
+
+function securitySection(v, key, title) {
+  const rep = v.securityReport;
+  if (!rep) return null;
+  const tone = rep.riskLevel === "critical" || rep.riskLevel === "high" ? "err" : rep.riskLevel === "medium" ? "warn" : "ok";
+  const topFindings = (rep.findings || []).slice(0, 6);
+  const vtText = rep.vt && rep.vt.enabled
+    ? (rep.vt.found ? `VirusTotal: ${rep.vt.malicious} malicious, ${rep.vt.suspicious} suspicious` : "VirusTotal: hash not seen yet")
+    : null;
+  return h("div", { className: "security-scan" },
+    h("p", { className: `security-badge ${tone}` },
+      `Security scan: ${rep.riskLevel} risk (${rep.findings.length} ${rep.findings.length === 1 ? "finding" : "findings"}, ${(rep.externalDomains || []).length} external domains)`),
+    rep.diff && rep.diff.riskIncreased ? h("p", { className: "hint warn" }, "Risk level increased compared to the previous scanned build.") : null,
+    topFindings.length ? h("ul", { className: "security-findings" }, topFindings.map((f) => h("li", {}, `[${f.severity}] ${f.message}`))) : null,
+    vtText ? h("p", { className: "meta" }, vtText) : null,
+    vtKeyConfigured
+      ? h("div", { className: "card-actions" },
+          h("button", {
+            "data-ctl": "vt-check",
+            "aria-label": `Check VirusTotal hash for ${title}`,
+            onclick: (e) => {
+              const asked = askOrigins([VT_ORIGIN], true);
+              act(e.currentTarget, async () => {
+                await asked;
+                await checkVirusTotal(key);
+              }, { card: key });
+            },
+          }, "Check VirusTotal"))
+      : null);
+}
+
 function card(v) {
   const { key, record, latest, ext, state, pendingInstall } = v;
   const status = cardStatus.get(key) || {};
@@ -629,6 +661,7 @@ function card(v) {
       h("div", { className: "latest" }, h("dt", {}, "Latest"), latestDd)),
     holdLine(v),
     whatsNew(v, title),
+    securitySection(v, key, title),
     state === "ambiguous"
       ? h("div", { className: "candidates" }, h("p", { className: "meta" }, "Several assets match. Pick the one to install:"),
           latest.candidates.map((a) => h("button", { className: "asset", "data-ctl": `asset-${a.name}`, onclick: (e) => act(e.currentTarget, () => chooseAsset(key, a.name, latest.tag), { card: key }) },
@@ -1415,6 +1448,20 @@ $("fileTrackForm").addEventListener("submit", (e) => {
 
 getSettings().then((s) => {
   $("token").value = s.githubToken;
+  vtKeyConfigured = !!(s.vtApiKey && s.vtApiKey.trim());
+  if ($("vtKey")) $("vtKey").value = s.vtApiKey || "";
+});
+if ($("vtKeyForm")) $("vtKeyForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const val = $("vtKey").value.trim();
+  const asked = val ? askOrigins([VT_ORIGIN], false) : Promise.resolve(true);
+  act(e.submitter, async () => {
+    await asked;
+    await setVtApiKey(val);
+    vtKeyConfigured = !!val;
+    await renderNow();
+    return val ? "VirusTotal API key saved." : "VirusTotal API key cleared (feature disabled).";
+  }, "vtKeyStatus");
 });
 $("minAge").addEventListener("input", () => { minAgeEdited = true; });
 $("minAgeForm").addEventListener("submit", (e) => {

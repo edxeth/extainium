@@ -543,3 +543,9 @@ html:has(.sheet[open]) { overflow: hidden; }
 .inline-status:empty { display: none; }
 .inline-status.error { background: var(--err-tint); color: var(--err); border-radius: var(--r-md); padding: 8px 12px; }
 .add .inline-status, #tokenForm .inline-status, .subgroup .inline-status { margin-block-start: 8px; }
+.security-scan { margin-block-start: 8px; padding-block-start: 6px; border-block-start: 1px solid var(--border); font-size: var(--fs-xs); }
+.security-badge { margin: 0 0 4px; font-weight: 600; }
+.security-badge.ok { color: var(--ok); }
+.security-badge.warn { color: var(--warn); }
+.security-badge.err { color: var(--err); }
+.security-findings { margin: 4px 0; padding-inline-start: 16px; color: var(--muted); }
