@@ -5,8 +5,36 @@ All notable changes to Extainium are listed here. Versions match the
 
 ## [Unreleased]
 
+Thanks to [@hongkongkiwi](https://github.com/hongkongkiwi) for the checksum,
+rollback and history features in [#24](https://github.com/edxeth/extainium/pull/24)
+and the new source and update options in [#26](https://github.com/edxeth/extainium/pull/26).
+
+### Added
+
+- You can link installed extensions to GitLab and Forgejo projects and
+  save a separate access token for each server. Tokens stay on that server’s
+  origin, even when release files are hosted elsewhere.
+- Track a direct HTTPS package or a JSON feed with `custom:https://…`.
+  Extainium checks any SHA-256 the feed supplies before installation.
+  Custom URLs stay out of share lists.
+- Turn on rolling tag tracking to detect a newer build published under
+  the same tag. Backups preserve this setting and the installed release date.
+- When a release file has no GitHub digest, Extainium checks its SHA-256
+  against a matching checksum in the release. If a published checksum file
+  cannot be downloaded or the hash does not match, installation stops.
+- Under **More**, you can reinstall a cached build without downloading it
+  again. Extainium keeps up to two builds per tracked extension. To restore
+  an older version, first uninstall the extension in the browser, which
+  deletes its data. Removing the tracking record also deletes its cache.
+- **Files & settings** now shows recent installs, updates, rollbacks and
+  permission changes. You can clear the history and the cached builds
+  separately.
+
 ### Changed
 
+- Backups containing custom URL sources or their retained signing keys
+  use format 6. Restore them with a version that supports custom sources.
+  Other backups still use format 4 or 5.
 - The extension description now names Chromium-based browsers instead of
   Titanium alone. The [README](README.md) explains why the browser must
   allow installs from downloaded `.crx` files. Browser support

@@ -543,3 +543,5 @@ html:has(.sheet[open]) { overflow: hidden; }
 .inline-status:empty { display: none; }
 .inline-status.error { background: var(--err-tint); color: var(--err); border-radius: var(--r-md); padding: 8px 12px; }
 .add .inline-status, #tokenForm .inline-status, .subgroup .inline-status { margin-block-start: 8px; }
+.history-row { padding: 6px 0; border-bottom: 1px solid var(--border); font-size: var(--fs-sm); }
+.history-row:last-child { border-bottom: none; }

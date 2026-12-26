@@ -14,7 +14,7 @@ import {
   generateSigningKey, importSigningKey, isCrx, packCrx3, verifyCrx, zipFromCrx,
 } from "./crx.js";
 import { normalizeExtensionZip, parseZip, readManifest, verifyZip } from "./zip.js";
-import { MAX_RELEASE_PAGES, downloadAsset, downloadAssetHead, fetchReleaseFeed, fetchReleases, sha256Hex, verifyAssetDigest } from "./github.js";
+import { MAX_RELEASE_PAGES, downloadAsset, downloadAssetHead, fetchReleaseFeed, fetchReleases } from "./github.js";
 import {
   compareVersions, deriveTemplate, isPackageAsset, latestFor, matchAssets, parseRepo, sameVersion, selectRelease, updateState,
   validateTemplate, versionFromTag,
@@ -35,7 +35,13 @@ import { PAGE_STORE_ORIGINS } from "./pages.js";
 import { fetchFrom, missingOriginsOf } from "./net.js";
 import { checkMinReleaseAge, updateHold } from "./hold.js";
 import { checkListEntry, makeShareList, parseShareList, planShareList } from "./sharelist.js";
-import { accessIncrease, accessOf, accessOfInstalled, coversAccess, isEmptyAccess, mergeAccess } from "./access.js";
+import { accessDiff, accessIncrease, accessOf, accessOfInstalled, coversAccess, isEmptyAccess, mergeAccess } from "./access.js";
+import { extractExpectedSha256, findChecksumAsset, sha256Hex, verifySha256 } from "./integrity.js";
+import {
+  clearAllRollbackBuilds, deleteRollbackBuildsForRepo, getRollbackBuild, listRollbackBuilds as listRollbackBuildsStore,
+  saveRollbackBuild,
+} from "./rollback.js";
+import { appendHistoryLocked, clearHistoryLocked, listHistory } from "./history.js";
 import {
   assetOrigin, downloadForgeAsset, fetchForgeReleases, forgeLabel, forgeName, forgeOrigins, forgeWebUrl, isForgeSource, isReleaseSource,
 } from "./forges.js";
@@ -1664,11 +1670,12 @@ async function deleteReleasedKeys(now = Date.now()) {
 // once the download completed: promptAt is when the prompt appeared, confirmed
 // is true when the browser already reported the install, fromVersion the
 // extension's version at the hand-off (null: not installed).
-async function handOff(crx, { repoKey: key, extensionId, manifest, installed, claim = null, newFileKey = null }) {
+async function handOff(crx, { repoKey: key, extensionId, manifest, installed, claim = null, newFileKey = null, action = null, verifiedHash = null }) {
   const token = crypto.randomUUID();
-  const crxHash = await sha256Hex(crx);
+  const crxHash = verifiedHash ?? await sha256Hex(crx);
   const exts = await installedExtensions();
   const fromVersion = exts.has(extensionId) ? exts.get(extensionId).version : null;
+  const resolvedAction = action || (fromVersion ? "update" : "install");
   const conflict = await withStateLock(async () => {
     const at = Date.now();
     if (claim) {
@@ -1678,6 +1685,7 @@ async function handOff(crx, { repoKey: key, extensionId, manifest, installed, cl
     if (newFileKey) await putFileKeyIfAbsent(extensionId, newFileKey);
     await putInstall({
       token, repoKey: key, extensionId, version: manifest.version, installed, crxHash, fromVersion, access: accessOf(manifest),
+      action: resolvedAction,
       signedWith: claim && claim.keyPkcs8 ? claim.key : null,
       downloadId: null, blobUrl: null, downloadDone: false, promptAt: null, at, confirmedAt: null, fileGone: false, removeError: null,
     });
@@ -1686,6 +1694,20 @@ async function handOff(crx, { repoKey: key, extensionId, manifest, installed, cl
   if (conflict) {
     await refreshBadge();
     throw identityError(claim.key, conflict);
+  }
+  if (key) {
+    try {
+      await saveRollbackBuild({
+        repoKey: key,
+        extensionId,
+        version: manifest.version,
+        tag: installed && installed.tag != null ? installed.tag : null,
+        digest: installed && installed.digest != null ? installed.digest : null,
+        crxHash,
+        bytes: crx,
+        keepCrxHash: await runningCachedCrx(key, extensionId, fromVersion),
+      });
+    } catch (_) { /* Rollback cache is best-effort and never blocks an install. */ }
   }
   // Recorded before the download starts, so a sweep can find the download should this page go away first.
   const onUrl = (blobUrl) => withStateLock(async () => {
@@ -2046,6 +2068,21 @@ async function runsCrxNow(e) {
   return runsItsCrx(e, await runningCrxOf(e.extensionId), (await installedExtensions()).get(e.extensionId) || null);
 }
 
+// The crxHash of the CRX of extension id the browser runs, for the rollback
+// cache of repo key to keep (saveRollbackBuild), or null when none is known.
+// Without a CRX on record (runningCrx) it is told among the cached builds of
+// the version the browser reports: the build the record last confirmed, else
+// the newest one.
+async function runningCachedCrx(key, id, version) {
+  if (!version) return null;
+  const running = await runningCrxOf(id);
+  if (running && running.crxHash && sameVersion(running.version, version)) return running.crxHash;
+  const cached = (await listRollbackBuildsStore(key)).filter((b) => b.extensionId === id && sameVersion(b.version, version));
+  const { installed } = await getRepo(key);
+  const build = cached.find((b) => isBuild(b, installed)) || cached[0];
+  return build ? build.crxHash : null;
+}
+
 // management.onUninstalled: the browser no longer runs any CRX of extension id.
 export async function handleExtensionUninstalled(id) {
   await ready();
@@ -2100,9 +2137,28 @@ async function settleInstalled(info, ofVersion, applied, now, retry) {
     const lastAccess = confirmedAccess(applied, info.id, info.version);
     for (const key of new Set(applied.map((e) => e.repoKey).filter(Boolean))) {
       const record = await findRepo(key);
-      const installed = oneBuild ? applied.find((e) => e.repoKey === key).installed : { tag: null, digest: null, version: info.version };
+      const entry = applied.find((e) => e.repoKey === key);
+      const installed = oneBuild ? entry.installed : { tag: null, digest: null, version: info.version };
       if (record && record.extensionId === info.id) {
+        const prevAccess = record.lastAccess || null;
         await putRepo({ ...(record.installError ? withoutInstallError(record) : record), installed, lastAccess });
+        const diff = prevAccess && lastAccess ? accessDiff(prevAccess, lastAccess) : null;
+        await appendHistoryLocked({
+          at: now,
+          repoKey: key,
+          extensionId: info.id,
+          name: info.name || record.name || key,
+          action: entry.action || (entry.fromVersion ? "update" : "install"),
+          fromVersion: entry.fromVersion ?? null,
+          toVersion: info.version,
+          tag: installed && installed.tag != null ? installed.tag : null,
+          addedPermissions: diff ? diff.added.permissions : [],
+          addedHosts: diff ? diff.added.hosts : [],
+          addedScripts: diff ? diff.added.scripts : [],
+          removedPermissions: diff ? diff.removed.permissions : [],
+          removedHosts: diff ? diff.removed.hosts : [],
+          removedScripts: diff ? diff.removed.scripts : [],
+        });
       }
     }
     const confirmed = oneBuild ? resolved[0] : null;
@@ -2374,20 +2430,25 @@ function confirmedAccess(applied, id, version) {
 // the user agreed to, or null) does not include all of it, stores and returns
 // the record's accessReview. Returns null for a first install (the browser's
 // own prompt lists everything) and when nothing is new.
-async function reviewAccessNow(key, { extensionId, manifest, tag, explicit = false }, accept) {
+async function reviewAccessNow(key, build, accept) {
+  const accessReview = await newAccessNow(key, build, accept);
+  if (accessReview) await patchRepo(key, { accessReview });
+  return accessReview;
+}
+
+// reviewAccessNow's decision alone: stores nothing.
+async function newAccessNow(key, { extensionId, manifest, tag, explicit = false }, accept) {
   const ext = (await installedExtensions()).get(extensionId);
   if (!ext) return null;
   const { access, scriptsKnown } = installedAccess(await getRepo(key), ext);
   const added = accessIncrease(access, accessOf(manifest));
   if (isEmptyAccess(added)) return null;
   if (accept && typeof accept === "object" && coversAccess(accept, added)) return null;
-  const accessReview = {
+  return {
     extensionId, version: manifest.version, tag, fromVersion: ext.version,
     permissions: added.permissions, hosts: added.hosts, scripts: added.scripts, scriptsUnknown: !scriptsKnown && added.scripts.length > 0,
     explicit, at: Date.now(),
   };
-  await patchRepo(key, { accessReview });
-  return accessReview;
 }
 
 // Inside handOff's lock, once the download of a package of record key
@@ -2510,7 +2571,20 @@ async function installReleaseNow(key, record, tag, onProgress = () => {}, { acce
   const asset = assets[0];
   onProgress(`Downloading ${asset.name}…`);
   const bytes = await assetBytes(key, record, asset);
-  if (sourceOf(record) !== "github") await verifyAssetDigest(asset, bytes); // downloadAsset checked GitHub's
+  // The download checked a digest GitHub publishes (downloadAsset). Without
+  // one, the release's checksum file is used: a failure to read or match it
+  // stops the install; a release that publishes no checksum for the file does not.
+  let verifiedHash = isForgeSource(record.source) ? null : extractExpectedSha256(asset);
+  if (record.source === "customUrl" && verifiedHash) {
+    await verifySha256(bytes, verifiedHash, asset.name, "the custom feed");
+  }
+  const checksumAsset = verifiedHash ? null : findChecksumAsset(release, asset.name);
+  if (checksumAsset) {
+    onProgress(`Checking ${checksumAsset.name}…`);
+    const checksumText = new TextDecoder().decode(await assetBytes(key, record, checksumAsset));
+    verifiedHash = extractExpectedSha256(asset, checksumText, checksumAsset.name);
+    if (verifiedHash) await verifySha256(bytes, verifiedHash, asset.name, checksumAsset.name);
+  }
   const keyPkcs8 = isCrx(bytes) ? null : await ensureSigningKey(key);
   onProgress(keyPkcs8 ? "Packing and signing CRX…" : "Checking CRX…");
   const { crx, extensionId, manifest } = await prepare(bytes, keyPkcs8, asset.name);
@@ -2533,6 +2607,8 @@ async function installReleaseNow(key, record, tag, onProgress = () => {}, { acce
   onProgress("Handing the CRX to the browser…");
   const { token } = await handOff(crx, {
     repoKey: key, extensionId, manifest,
+    // Repacking a zip creates a new CRX with a different hash.
+    verifiedHash: crx === bytes ? verifiedHash : null,
     installed: { tag: release.tag, digest: asset.digest, version: manifest.version, ...(release.publishedAt ? { publishedAt: release.publishedAt } : {}) },
     claim: { key, keyPkcs8, change: { tag: release.tag, asset: asset.name } },
   });
@@ -2643,6 +2719,7 @@ async function installSourceNow(key, onProgress, acceptAccess = null) {
   onProgress("Handing the CRX to the browser…");
   const { token } = await handOff(crx, {
     repoKey: key, extensionId, manifest: { ...manifest, name },
+    verifiedHash: digest,
     installed: { tag: null, digest: `sha256:${digest}`, version: manifest.version },
   });
   return { extensionId, version: manifest.version, name, token };
@@ -2882,9 +2959,84 @@ const removeRepoOp = operation(async (key, uninstall) => {
       await markKeyForDeletion(key);
       await deleteReleasedKeys();
     }
+    if (uninstall) {
+      await appendHistoryLocked({
+        repoKey: key,
+        extensionId: record.extensionId || null,
+        name: record.name || key,
+        action: "uninstall",
+        fromVersion: (record.installed && record.installed.version) || null,
+        toVersion: null,
+        tag: (record.installed && record.installed.tag) || null,
+      });
+    }
   });
+  try { await deleteRollbackBuildsForRepo(key); } catch (_) { /* Best-effort cache cleanup. */ }
   await refreshBadge();
   return offered;
+});
+
+// Lists cached rollback builds (metadata only, newest first).
+export async function listRollbackBuilds(key = null) {
+  await ready();
+  return listRollbackBuildsStore(key);
+}
+
+// Clears cached rollback builds for a single repoKey, or all when omitted.
+export const clearRollbackCache = operation(async (key = null) => {
+  await ready();
+  if (key) await deleteRollbackBuildsForRepo(key);
+  else await clearAllRollbackBuilds();
+});
+
+// Hands the cached, verified CRX build id of record key back to the browser.
+// A version lower than the installed one is refused: Chromium does not install
+// it (crx_installer.cc, CANT_DOWNGRADE_VERSION).
+// A build that asks for more access than the installed extension holds is not
+// handed off either: the result then has accessReview with rollbackId (id), to
+// pass as options.acceptAccess for this same build once the user agreed. It is
+// not stored on the record, whose accessReview names a build of the source
+// that installRelease installs.
+export const installRollback = operation(async (key, id, onProgress = () => {}, { acceptAccess = null } = {}) => {
+  await ready();
+  const record = await getRepo(key);
+  const cached = await getRollbackBuild(id);
+  if (!cached || cached.repoKey !== key) throw new Error(`rollback ${key}: cached build not found`);
+  onProgress("Verifying cached CRX…");
+  await verifySha256(cached.bytes, cached.crxHash, `cached CRX (${cached.version || id})`);
+  const { crx, extensionId, manifest } = await prepare(cached.bytes, null, `rollback-${cached.version || "build"}.crx`);
+  if (record.extensionId && record.extensionId !== extensionId) {
+    throw new Error(`rollback ${key}: cached CRX belongs to ${extensionId}, not ${record.extensionId}`);
+  }
+  const ext = (await installedExtensions()).get(extensionId);
+  if (ext && orderOrNull(manifest.version, ext.version) < 0) {
+    throw new Error(`rollback ${key}: version ${manifest.version} is lower than the installed ${ext.version}`);
+  }
+  const accessReview = await newAccessNow(key, { extensionId, manifest, tag: cached.tag, explicit: true }, acceptAccess);
+  if (accessReview) return { extensionId, version: manifest.version, name: manifest.name, accessReview: { ...accessReview, rollbackId: id } };
+  onProgress("Handing cached CRX to the browser…");
+  const { token } = await handOff(crx, {
+    repoKey: key,
+    extensionId,
+    manifest,
+    installed: { tag: cached.tag, digest: cached.digest, version: manifest.version },
+    claim: { key, keyPkcs8: null, change: { tag: cached.tag, asset: `rollback-${manifest.version}.crx` } },
+    action: "rollback",
+    verifiedHash: cached.crxHash,
+  });
+  return { extensionId, version: manifest.version, name: manifest.name, token };
+});
+
+// Returns persistent update & permission history (newest first).
+export async function getUpdateHistory(key = null) {
+  await ready();
+  return listHistory(key);
+}
+
+// Clears persistent update & permission history.
+export const clearUpdateHistory = operation(async () => {
+  await ready();
+  await withStateLock(() => clearHistoryLocked());
 });
 
 // True when host permission pattern p (e.g. https://*/*, https://*.example.org/*)
