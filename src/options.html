@@ -54,7 +54,7 @@
           <input type="text" id="addInput" aria-describedby="addHint addStatus" placeholder="owner/repo, link or store ID" autocapitalize="off" autocomplete="off" spellcheck="false" enterkeyhint="go" required>
           <button class="btn primary">Add</button>
         </div>
-        <p id="addHint" class="hint field-hint">owner/repo, a GitHub, GitLab, Codeberg, Chrome Web Store or Microsoft Edge Add-ons link, or a Chrome Web Store ID. Nothing is tracked before you confirm.</p>
+        <p id="addHint" class="hint field-hint">owner/repo, a GitHub, GitLab, Codeberg, Chrome Web Store, Microsoft Edge Add-ons, or <code>custom:https://…</code> link, or a Chrome Web Store ID. Nothing is tracked before you confirm.</p>
         <p id="addStatus" class="inline-status"></p>
       </form>
       <section id="addPreview" class="card preview" aria-labelledby="previewTitle" hidden></section>
@@ -159,6 +159,20 @@
         </form>
         <p class="hint">Raises the API limit from 60 to 5000 requests per hour. Kept in this browser and sent only to api.github.com. A fine-grained token with no permissions is enough for public repos.</p>
         <p id="rateInfo" class="meta"></p>
+      </section>
+
+      <section class="group" aria-labelledby="forgeTokenHeading">
+        <h2 id="forgeTokenHeading">GitLab / Forgejo tokens</h2>
+        <form id="forgeTokenForm">
+          <label for="forgeTokenHost" class="label">Instance host (e.g. gitlab.com or codeberg.org)</label>
+          <div class="field">
+            <input type="text" id="forgeTokenHost" placeholder="gitlab.com" autocapitalize="off" autocomplete="off" spellcheck="false">
+            <input type="password" id="forgeTokenValue" placeholder="Personal access token (empty to remove)" autocomplete="off">
+            <button class="btn">Save</button>
+          </div>
+          <p id="forgeTokenStatus" class="inline-status"></p>
+        </form>
+        <p class="hint">Optional per-host tokens for private GitLab or Forgejo/Gitea repositories and higher API rate limits. Stored locally only.</p>
       </section>
 
       <section class="group" aria-labelledby="backupHeading">

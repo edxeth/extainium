@@ -67,11 +67,14 @@ async function reportedHop(watch) {
   return watch.hops[0] ?? null;
 }
 
-// The request headers of init without Authorization, as the Fetch standard
-// sends them after a redirect to another origin.
+// The request headers of init without auth headers (Authorization, PRIVATE-TOKEN),
+// as the Fetch standard sends them after a redirect to another origin.
 function withoutAuthorization(headers = {}) {
   const entries = headers instanceof Headers ? [...headers] : Array.isArray(headers) ? headers : Object.entries(headers);
-  return Object.fromEntries(entries.filter(([name]) => name.toLowerCase() !== "authorization"));
+  return Object.fromEntries(entries.filter(([name]) => {
+    const lower = name.toLowerCase();
+    return lower !== "authorization" && lower !== "private-token";
+  }));
 }
 
 // An HTTP error of host's answer res: status, headers and the unread response

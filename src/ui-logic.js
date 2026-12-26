@@ -5,6 +5,7 @@ import { CWS_ORIGINS, EDGE_UPDATE_URL, originOf, parseSourceInput } from "./lib/
 import { compareVersions, isExtensionVersion, sameVersion } from "./lib/releases.js";
 import { describeAccess } from "./lib/access.js";
 import { forgeOrigins, isForgeSource, isReleaseSource } from "./lib/forges.js";
+import { customSourceOrigins } from "./lib/custom-source.js";
 import { pageListing } from "./lib/pages.js";
 
 // "https://host/*" -> "host".
@@ -31,6 +32,7 @@ export function addOrigins(input) {
   }
   return parsed.source === "cws" ? [...CWS_ORIGINS]
     : parsed.source === "updateUrl" ? [originOf(parsed.updateUrl)]
+    : parsed.source === "customUrl" ? customSourceOrigins(parsed)
     : isForgeSource(parsed.source) ? forgeOrigins(parsed) : [];
 }
 

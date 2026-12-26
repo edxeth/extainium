@@ -1,7 +1,7 @@
 import {
   addRepo, canBulkTrack, checkAll, checkRepo, chooseAsset, clearRollbackCache, clearUpdateHistory, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
   getUpdateHistory, handOffState, importBackup, installFile, installRelease, installRollback, installUpdate, installedOverview, linkInstalledToGithub, listRollbackBuilds, previewAdd, refreshBadge,
-  removeRepo, saveBackup, setCheckInterval, setGithubToken, setPrereleases, setTags, setTemplate, takeUpdateRequest, trackAllUnmanaged, trackInstalled, trackInstalledFile, trackedView,
+  removeRepo, saveBackup, setCheckInterval, setForgeToken, setGithubToken, setPrereleases, setTags, setTemplate, setTrackRolling, takeUpdateRequest, trackAllUnmanaged, trackInstalled, trackInstalledFile, trackedView,
   whenQueued, setMinReleaseAge, setPaused,
 } from "./lib/manager.js";
 import { getRepo, getSettings, MAX_TAG_LENGTH, MAX_TAGS_PER_RECORD, normalizeTags } from "./lib/store.js";
@@ -613,6 +613,9 @@ function card(v) {
       h("label", { className: "switch" },
         h("input", { type: "checkbox", "data-ctl": "pre", checked: record.includePrereleases, onchange: (e) => act(null, () => setPrereleases(key, e.target.checked), { card: key }) }),
         h("span", {}, "Include pre-releases")),
+      h("label", { className: "switch" },
+        h("input", { type: "checkbox", "data-ctl": "rolling", checked: !!record.trackRolling, onchange: (e) => act(null, () => setTrackRolling(key, e.target.checked), { card: key }) }),
+        h("span", {}, "Track rolling tags (detect re-published builds)")),
       pauseSwitch(key, record),
       tagsForm(key, record, title),
       identity ? null : olderReleases(key, record, title),
@@ -1670,6 +1673,18 @@ $("tokenForm").addEventListener("submit", (e) => {
     return "Token saved.";
   }, "tokenStatus");
 });
+if ($("forgeTokenForm")) {
+  $("forgeTokenForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    act(e.submitter, async () => {
+      const host = $("forgeTokenHost").value.trim().toLowerCase();
+      const val = $("forgeTokenValue").value.trim();
+      await setForgeToken(host, val);
+      $("forgeTokenValue").value = "";
+      return val ? `Token saved for ${host}.` : `Token removed for ${host}.`;
+    }, "forgeTokenStatus");
+  });
+}
 
 $("export").addEventListener("click", (e) =>
   act(e.currentTarget, async () => {

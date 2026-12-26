@@ -42,6 +42,16 @@ function entryOf(record, name) {
   if (isForgeSource(source)) {
     return { source, host: record.host, path: record.path, template: record.template, includePrereleases: record.includePrereleases, name };
   }
+  if (source === "customUrl") {
+    return {
+      source,
+      url: record.url,
+      mode: record.mode === "direct" ? "direct" : "json",
+      ...(record.versionPath ? { versionPath: record.versionPath } : {}),
+      ...(record.urlPath ? { urlPath: record.urlPath } : {}),
+      name,
+    };
+  }
   if (source === "cws") return { source, id: record.id, name };
   return { source, id: record.id, updateUrl: record.updateUrl, name };
 }
@@ -50,11 +60,13 @@ function entryOf(record, name) {
 // GitHub token, signing keys), as written or percent-decoded in its update URL.
 function carries(entry, secrets) {
   const texts = Object.values(entry).filter((v) => typeof v === "string");
-  if (entry.updateUrl) {
-    try {
-      texts.push(decodeURIComponent(entry.updateUrl));
-    } catch {
-      // not decodable: the text as written is checked
+  for (const field of [entry.updateUrl, entry.url]) {
+    if (field) {
+      try {
+        texts.push(decodeURIComponent(field));
+      } catch {
+        // not decodable: the text as written is checked
+      }
     }
   }
   return secrets.some((s) => texts.some((t) => t.includes(s)));
@@ -69,6 +81,22 @@ function redact(key, secrets) {
     for (let i = out.toLowerCase().indexOf(lower); i >= 0; i = out.toLowerCase().indexOf(lower)) out = out.slice(0, i) + "…" + out.slice(i + x.length);
   }
   return out;
+}
+
+// Strips embedded URL credentials (user:pass@) from a custom:<url> key so
+// omitted[] never echoes credentials back to the UI or MCP callers.
+function redactKeyCredentials(key) {
+  if (typeof key !== "string" || !key.startsWith("custom:")) return key;
+  const raw = key.slice("custom:".length);
+  try {
+    const u = new URL(raw);
+    if (!u.username && !u.password) return key;
+    u.username = "";
+    u.password = "";
+    return `custom:${u.href}`;
+  } catch {
+    return `custom:${raw.replace(/\/\/[^/@]*@/, "//…@")}`;
+  }
 }
 
 // The list of records (store records of any source): { list, omitted }.
@@ -86,18 +114,19 @@ export function makeShareList(records, { nameOf = () => null, secrets = [], now 
     const name = nameOf(r);
     const entry = entryOf(r, typeof name === "string" && name ? name.slice(0, NAME_MAX) : null);
     const key = repoKey(r);
+    const safeKey = redact(redactKeyCredentials(key), hidden);
     if (carries(entry, hidden)) {
-      omitted.push({ key: redact(key, hidden), reason: "secret" });
+      omitted.push({ key: safeKey, reason: "secret" });
       continue;
     }
-    if (entry.updateUrl && hasCredentials(entry.updateUrl)) {
-      omitted.push({ key, reason: "credentials" });
+    if ((entry.updateUrl && hasCredentials(entry.updateUrl)) || (entry.url && hasCredentials(entry.url))) {
+      omitted.push({ key: safeKey, reason: "credentials" });
       continue;
     }
     try {
       checkListEntry(entry);
     } catch {
-      omitted.push({ key, reason: "invalid" });
+      omitted.push({ key: safeKey, reason: "invalid" });
       continue;
     }
     entries.push(entry);
@@ -155,7 +184,25 @@ export function checkListEntry(e) {
     }
     return { source: e.source, host: e.host, path: e.path, ...releaseSettings(e), name };
   }
-  if (e.source !== "cws" && e.source !== "updateUrl") throw new Error(`source is not "github", "gitlab", "forgejo", "cws" or "updateUrl": ${show(e.source)}`);
+  if (e.source === "customUrl") {
+    let u = null;
+    try {
+      u = typeof e.url === "string" && e.url.length <= URL_MAX ? new URL(e.url) : null;
+    } catch {
+      u = null;
+    }
+    if (!u || u.protocol !== "https:" || u.username || u.password) throw new Error(`url is not an https URL: ${show(e.url)}`);
+    const mode = e.mode === "direct" ? "direct" : "json";
+    return {
+      source: "customUrl",
+      url: u.href,
+      mode,
+      ...(typeof e.versionPath === "string" && e.versionPath.trim() ? { versionPath: e.versionPath.trim() } : {}),
+      ...(typeof e.urlPath === "string" && e.urlPath.trim() ? { urlPath: e.urlPath.trim() } : {}),
+      name,
+    };
+  }
+  if (e.source !== "cws" && e.source !== "updateUrl") throw new Error(`source is not "github", "gitlab", "forgejo", "cws", "updateUrl" or "customUrl": ${show(e.source)}`);
   if (typeof e.id !== "string" || !ID_RE.test(e.id)) throw new Error(`id is not 32 letters a-p: ${show(e.id)}`);
   if (e.source === "cws") return { source: "cws", id: e.id, name };
   let u = null;
@@ -192,6 +239,7 @@ function lineEntry(line) {
   const parsed = parseSourceInput(line);
   if (parsed.source === "github") return checkListEntry({ source: "github", owner: parsed.owner, repo: parsed.repo, template: null, includePrereleases: false, name: null });
   if (isForgeSource(parsed.source)) return checkListEntry({ source: parsed.source, host: parsed.host, path: parsed.path, template: null, includePrereleases: false, name: null });
+  if (parsed.source === "customUrl") return checkListEntry({ source: "customUrl", url: parsed.url, mode: parsed.mode, name: null });
   if (parsed.source === "cws") return checkListEntry({ source: "cws", id: parsed.id, name: null });
   return checkListEntry({ source: "updateUrl", id: parsed.id, updateUrl: parsed.updateUrl, name: null });
 }
@@ -203,6 +251,7 @@ function fileLabel(e, n) {
   if (e && typeof e === "object" && !Array.isArray(e)) {
     if (e.source === "github" && (typeof e.owner === "string" || typeof e.repo === "string")) return `${text(e.owner)}/${text(e.repo)}`.slice(0, 80);
     if (isForgeSource(e.source) && (typeof e.host === "string" || typeof e.path === "string")) return `${text(e.host)}/${text(e.path)}`.slice(0, 80);
+    if (e.source === "customUrl" && typeof e.url === "string") return e.url.slice(0, 80);
     if (typeof e.id === "string") return e.id.slice(0, 80);
   }
   return `Entry #${n}`;
@@ -290,7 +339,9 @@ export function planShareList(items, records) {
 // The words for an entry: its name (as the list gives it), with owner/repo,
 // the project path or the ID after it, else that alone.
 export function entryLabel(entry) {
-  const what = entry.source === "github" ? `${entry.owner}/${entry.repo}` : isForgeSource(entry.source) ? entry.path : entry.id;
+  const what = entry.source === "github" ? `${entry.owner}/${entry.repo}`
+    : isForgeSource(entry.source) ? entry.path
+      : entry.source === "customUrl" ? entry.url : entry.id;
   return entry.name ? `${entry.name} (${what})` : what;
 }
 
@@ -298,6 +349,7 @@ export function entryLabel(entry) {
 export function entrySourceLabel(entry) {
   if (entry.source === "github") return "GitHub";
   if (isForgeSource(entry.source)) return forgeLabel(entry);
+  if (entry.source === "customUrl") return new URL(entry.url).hostname;
   if (entry.source === "cws") return "Chrome Web Store";
   if (entry.updateUrl === EDGE_UPDATE_URL) return "Microsoft Edge Add-ons";
   return new URL(entry.updateUrl).hostname;
