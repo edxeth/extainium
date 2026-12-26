@@ -139,6 +139,12 @@ async function handOffAnswer(key, d, run) {
   }
   if (!res) return notHandedOff(await viewOf(key, d));
   if (res.accessReview) return needsReview(res.accessReview);
+  if (res.securityReview) {
+    return {
+      handedOff: false, reason: "needs-security-review", needsSecurityReview: true,
+      message: "The package scan requires review in Extainium. Nothing was handed to the browser.",
+    };
+  }
   if (res.inProgress) {
     const { state, pendingInstall } = await viewOf(key, d);
     return {

@@ -68,7 +68,7 @@ last for the stdio session. Changes while disconnected are not replayed.
 | `get_extension` | Get detailed status, notes, and recent releases for a tracked extension by `key` |
 | `preview_add` | Preview adding a repo, store URL/ID, or update XML URL without modifying state |
 | `get_environment` | Get browser platform, version, install-blocked flag, and non-sensitive Extainium settings |
-| `get_pending_reviews` | List pending permission and identity reviews |
+| `get_pending_reviews` | List pending permission, package security and identity reviews |
 | `export_share_list` | Export the shareable extension list JSON (no signing keys or GitHub token) |
 
 ### Mutating tools (require **Allow mutating tools**)
@@ -109,6 +109,8 @@ The tab stays open to show the outcome.
 - With `handedOff: false`, check `reason`. Only `current` means already up to
   date. An update can instead be paused, waiting for its minimum age, unavailable,
   or awaiting permission or review.
+- `needsSecurityReview: true` means the package scanner stopped the handoff.
+  Review the findings in Extainium. MCP cannot accept them for you.
 - After 20 seconds a request still running in its tab returns `in-progress`.
   Check the tab and `list_tracked` before retrying. Do not start another
   release install while the browser is waiting for confirmation.

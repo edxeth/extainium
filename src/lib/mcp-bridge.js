@@ -162,7 +162,7 @@ export const MCP_TOOLS = Object.freeze([
   },
   {
     name: "get_pending_reviews",
-    description: "List all tracked extensions that currently have a pending permission/access review or identity change, including the exact added permissions, host permissions, and content scripts.",
+    description: "List all tracked extensions that currently have a pending permission review, package security review or identity change, including the exact added permissions, host permissions, and content scripts.",
     readOnly: true,
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
@@ -512,7 +512,7 @@ export async function dispatchTool(name, args = {}, deps = DEFAULT_DISPATCH_DEPS
     case "get_pending_reviews": {
       const views = await d.trackedView();
       const pending = views
-        .filter((v) => v.record.accessReview || v.record.identityChange)
+        .filter((v) => v.record.accessReview || v.record.securityReview || v.record.identityChange)
         .map((v) => ({
           key: v.key,
           title: v.title,
@@ -521,6 +521,7 @@ export async function dispatchTool(name, args = {}, deps = DEFAULT_DISPATCH_DEPS
           latestTag: v.latest?.tag || null,
           identityChange: v.record.identityChange || null,
           accessReview: v.record.accessReview || null,
+          needsSecurityReview: !!v.record.securityReview,
         }));
       return { count: pending.length, pending };
     }

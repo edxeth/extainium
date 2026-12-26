@@ -21,9 +21,13 @@ const T = { timeout: 20000 };
 const PUBLISHED = "2026-01-01T00:00:00Z";
 const createObjectURL = URL.createObjectURL;
 
-const zipOf = (manifest) => {
-  const data = new TextEncoder().encode(JSON.stringify(manifest));
-  return buildZip([{ name: "manifest.json", method: 0, flags: 0, mtime: 0, mdate: 0, crc: crc32(data), uncompSize: data.length, data }]);
+const zipOf = (manifest, script) => {
+  const files = [["manifest.json", JSON.stringify(manifest)]];
+  if (script) files.push(["bg.js", script]);
+  return buildZip(files.map(([name, text]) => {
+    const data = new TextEncoder().encode(text);
+    return { name, method: 0, flags: 0, mtime: 0, mdate: 0, crc: crc32(data), uncompSize: data.length, data };
+  }));
 };
 const { privateKey } = nodeCrypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
 const PKCS8 = new Uint8Array(privateKey.export({ type: "pkcs8", format: "der" }));
@@ -65,7 +69,7 @@ async function loadPage(env, url, tabId) {
 // o/r follows zip asset x-{version}.zip; release v2 holds version 2.0, and
 // 1.0 is installed. MCP is on, with mutating tools. onOpen(url, tabId): what
 // the browser does with an opened tab (default: load it).
-async function profile({ installed = "1.0", permissions = ["storage"], record = {}, onOpen = null } = {}) {
+async function profile({ installed = "1.0", permissions = ["storage"], record = {}, script = "", onOpen = null } = {}) {
   const env = fakeChrome({ extensions: installed ? [{ id: ID, name: "Example", version: installed, enabled: true, installType: "normal", permissions: ["storage"], hostPermissions: [] }] : [] });
   env.messageListeners = new Set([background]);
   env.closedListeners = new Set();
@@ -79,7 +83,7 @@ async function profile({ installed = "1.0", permissions = ["storage"], record = 
     return { id, ...props };
   };
   delete URL.createObjectURL; // the service worker has none
-  const bytes = zipOf({ manifest_version: 3, name: "Example", version: "2.0", permissions });
+  const bytes = zipOf({ manifest_version: 3, name: "Example", version: "2.0", permissions }, script);
   const asset = { name: "x-2.zip", size: bytes.length, digest: null, url: "https://github.com/o/r/releases/download/v2/x-2.zip" };
   env.store.schema = 2;
   env.store["key:" + K] = base64Encode(PKCS8);
@@ -148,6 +152,17 @@ test("a hand-off the browser confirmed meanwhile names the version it now runs",
 });
 
 for (const [name, args] of [["install_update", { key: K }], ["install_release", { key: K, tag: "v2" }]]) {
+  test(`${name} reports a scanner hold rather than a successful handoff`, T, async () => {
+    // Same inert scanner fixture as security-review.test.js; never executed.
+    const env = await profile({ script: 'fetch("https://discord.com/api/webhooks/1/a");' });
+    const res = await dispatchTool(name, args);
+    assert.deepEqual([res.handedOff, res.needsSecurityReview], [false, true]);
+    assert.equal(env.handedOff.length, 0);
+    const { pending } = await dispatchTool("get_pending_reviews", {});
+    assert.deepEqual(pending.map((p) => [p.key, p.needsSecurityReview]), [[K, true]]);
+    assert.match(env.page.get("status").textContent, /review/i);
+  });
+
   test(`${name} hands nothing off while the build asks for new access`, T, async () => {
     const env = await profile({ permissions: ["storage", "downloads"] });
     const res = await dispatchTool(name, { ...args, acceptAccess: { permissions: ["downloads"], hosts: [], scripts: [] } });

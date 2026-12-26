@@ -12,6 +12,7 @@ const show = (text) => { $("status").textContent = text; };
 
 function outcome(result) {
   if (!result) return "Nothing was handed to the browser: there is no update to install now.";
+  if (result.securityReview) return "The package scan requires review in Extainium. Nothing was handed to the browser.";
   if (result.accessReview) return `${result.name} ${result.version} wants new access. Review it in Extainium.`;
   return `${result.name} ${result.version} was handed to the browser. Confirm its prompt if it is open.`;
 }
