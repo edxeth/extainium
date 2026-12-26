@@ -88,6 +88,27 @@ test("a standalone ZIP signed with a kept file key reports the signed CRX hash",
   assert.equal(file.securityReport.riskLevel, "critical");
 });
 
+test("accepting the third identical attempt keeps its scan and VirusTotal lookup", async () => {
+  const env = await tracking(CLEAN1);
+  for (let i = 0; i < 3; i++) await installRelease(K, "v0");
+  await browserInstalls(env, "1.0");
+  assert.equal((await shown())?.sha256, sha256(CLEAN1));
+  await manager.reconcileInstalls({ startedAt: Date.now() + 1000 });
+  await setVtApiKey("key");
+  const asked = virusTotal();
+  await checkVirusTotal(K, sha256(CLEAN1));
+  assert.deepEqual(asked, [sha256(CLEAN1)]);
+});
+
+test("uninstalling between overlapping prompts cannot confirm the wrong remaining build", async () => {
+  const env = await tracking(CLEAN1, REBUILT1, await build("1.0", "// third"));
+  for (const tag of ["v0", "v1", "v2"]) await installRelease(K, tag);
+  await browserInstalls(env, "1.0");
+  await browserUninstalls(env);
+  await browserInstalls(env, "1.0");
+  assert.equal(await shown(), null);
+});
+
 test("three same-version prompts cannot identify the second accepted build by version alone", async () => {
   const env = await tracking(CLEAN1, REBUILT1);
   await installRelease(K, "v0");

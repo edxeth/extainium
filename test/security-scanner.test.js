@@ -179,6 +179,13 @@ describe("local static security scanner & optional VirusTotal lookup", () => {
     });
   }
 
+  it("identifies VirusTotal when the connection drops while reading the response", async () => {
+    const fetchImpl = async () => new Response(new ReadableStream({
+      start(controller) { controller.error(new TypeError("Failed to fetch")); },
+    }));
+    await assert.rejects(lookupVirusTotal("a".repeat(64), "test", { fetchImpl }), { code: "VT_NETWORK" });
+  });
+
   it("distinguishes missing or invalid VirusTotal analysis from zero detections", async () => {
     const clean = { malicious: 0, suspicious: 0, harmless: 6, undetected: 2 };
     const lookup = (stats) => lookupVirusTotal("a".repeat(64), "test", {

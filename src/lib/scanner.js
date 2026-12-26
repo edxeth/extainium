@@ -293,7 +293,7 @@ export async function lookupVirusTotal(sha256, apiKey, { fetchImpl = fetch } = {
   const hash = String(sha256 || "").trim().toLowerCase();
   if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error("Invalid SHA-256 hash for VirusTotal lookup");
 
-  let res;
+  let res, data;
   try {
     res = await fetchImpl(`https://www.virustotal.com/api/v3/files/${hash}`, {
       method: "GET",
@@ -302,7 +302,11 @@ export async function lookupVirusTotal(sha256, apiKey, { fetchImpl = fetch } = {
       redirect: "error",
       headers: { "x-apikey": key, Accept: "application/json" },
     });
+    if (res.ok) data = await res.json();
   } catch (cause) {
+    if (cause instanceof SyntaxError) {
+      throw Object.assign(new Error("VirusTotal returned invalid JSON.", { cause }), { code: "VT_ANALYSIS_UNAVAILABLE" });
+    }
     throw Object.assign(new Error("Cannot reach VirusTotal.", { cause }), { code: "VT_NETWORK" });
   }
   if (res.status === 404) {
@@ -311,7 +315,6 @@ export async function lookupVirusTotal(sha256, apiKey, { fetchImpl = fetch } = {
   if (!res.ok) {
     throw Object.assign(new Error(`VirusTotal lookup failed: HTTP ${res.status}`), { code: "VT_HTTP", status: res.status });
   }
-  const data = await res.json();
   const stats = data?.data?.attributes?.last_analysis_stats;
   if (!["malicious", "suspicious", "harmless", "undetected"].every(
     (field) => Number.isSafeInteger(stats?.[field]) && stats[field] >= 0,
@@ -332,7 +335,7 @@ export async function lookupVirusTotal(sha256, apiKey, { fetchImpl = fetch } = {
 // --- Storage helpers (chrome.storage.local) ---
 // SECURITY_REPORTS_KEY: { [extensionId]: report }, the report of the last
 // build of each extension the browser confirmed (manager.js "Security
-// reports" decides when one is stored, shown and deleted). uncertainVersion
+// reports" decides when one is stored, shown and deleted). overlapVersion
 // can stand alone if overlapping prompts preceded the first confirmed scan.
 // saveSecurityReport and deleteSecurityReport: call only inside withStateLock.
 

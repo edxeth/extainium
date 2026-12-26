@@ -1937,7 +1937,12 @@ export async function handleExtensionUninstalled(id) {
   await ready();
   await withStateLock(async () => {
     await setRunningCrxLocked(id, null);
-    await deleteSecurityReport(id);
+    // An unanswered prompt can still be accepted after uninstall. Keep
+    // only its version, never the removed package's scan or hash.
+    const version = (await getSecurityReport(id))?.overlapVersion;
+    if (version && (await ofVersionLocked(id, version)).some((e) => e.version)) {
+      await saveSecurityReport(id, { overlapVersion: version, stale: true });
+    } else await deleteSecurityReport(id);
   });
 }
 
@@ -1964,7 +1969,7 @@ function comparedReport(report, prev) {
 function runningReport(reports, runningCrx, ext) {
   const running = ext && runningCrx[ext.id];
   const report = ext && reports[ext.id];
-  return running && report && !report.uncertainVersion && report.sha256 === running.crxHash && sameVersion(ext.version, running.version) ? report : null;
+  return running && report && !report.stale && report.sha256 === running.crxHash && sameVersion(ext.version, running.version) ? report : null;
 }
 
 // runningReport of record key's extension, read now. Throws, naming the
@@ -2008,16 +2013,22 @@ async function settleInstalled(info, ofVersion, applied, now, retry) {
   const unknown = !applied.length && buildUnknown(await runningCrxOf(info.id), info);
   if (!unknown) await setRunningCrxLocked(info.id, crxHash ? { version: info.version, crxHash } : null);
   // Three or more prompts can leave middle prompts unanswered after only
-  // the newest is retained. Further events for that version cannot name a
-  // build reliably, even after another hand-off. Keep the last comparison
-  // baseline but withhold reports until a different version is confirmed.
+  // the newest is retained. Identical retries still identify one CRX. Once
+  // different builds are possible, keep only the comparison baseline until
+  // a different version is confirmed.
   if (applied.length) {
     const prev = await getSecurityReport(info.id);
-    if (applied.length > 2) {
-      await saveSecurityReport(info.id, { ...prev, uncertainVersion: info.version });
-    } else if (crxHash && !(prev?.uncertainVersion && sameVersion(prev.uncertainVersion, info.version))) {
+    const overlap = prev?.overlapVersion && sameVersion(prev.overlapVersion, info.version);
+    const mixed = overlap ? prev.stale || prev.sha256 !== crxHash : applied.length > 2 && !crxHash;
+    if (mixed) {
+      await saveSecurityReport(info.id, { ...prev, overlapVersion: info.version, stale: true });
+    } else if (crxHash) {
       const scanned = applied.find((e) => e.securityReport);
-      if (scanned) await saveSecurityReport(info.id, comparedReport(scanned.securityReport, prev));
+      if (scanned) {
+        const report = comparedReport(scanned.securityReport, prev);
+        if (overlap || applied.length > 2) report.overlapVersion = info.version;
+        await saveSecurityReport(info.id, report);
+      }
     }
   }
   // It may be a build of that version from outside Extainium, so the access
