@@ -8,7 +8,9 @@ All notable changes to Extainium are listed here. Versions match the
 Thanks to [@hongkongkiwi](https://github.com/hongkongkiwi) for the checksum,
 rollback and history features in [#24](https://github.com/edxeth/extainium/pull/24)
 and for search, tags, sorting, health badges, bulk tracking and check
-schedules in [#25](https://github.com/edxeth/extainium/pull/25).
+schedules in [#25](https://github.com/edxeth/extainium/pull/25). They also
+contributed extension profiles, quick toggles and popup search in
+[#28](https://github.com/edxeth/extainium/pull/28).
 
 ### Added
 
@@ -33,6 +35,11 @@ schedules in [#25](https://github.com/edxeth/extainium/pull/25).
 - In **Files & settings**, choose how often to check for updates, from
   hourly to weekly, or select **Manual only**. The default is still every
   six hours. Backups include your choice.
+- In **Installed**, turn extensions on or off and pin them to the popup.
+  Search the popup by name or extension ID to switch an unpinned extension.
+- Save the set of enabled extensions as a profile in **Installed**. Apply
+  it there or from the popup. If the browser refuses a change, Extainium
+  stops, names the extension and shows how many changes it already made.
 
 ### Changed
 

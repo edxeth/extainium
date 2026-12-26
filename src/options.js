@@ -1,7 +1,7 @@
 import {
-  addRepo, canBulkTrack, checkAll, checkRepo, chooseAsset, clearRollbackCache, clearUpdateHistory, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
-  getUpdateHistory, handOffState, importBackup, installFile, installRelease, installRollback, installUpdate, installedOverview, linkInstalledToGithub, listRollbackBuilds, previewAdd, refreshBadge,
-  removeRepo, saveBackup, setCheckInterval, setGithubToken, setPrereleases, setTags, setTemplate, takeUpdateRequest, trackAllUnmanaged, trackInstalled, trackInstalledFile, trackedView,
+  addRepo, applyProfile, canBulkTrack, checkAll, checkRepo, chooseAsset, clearRollbackCache, clearUpdateHistory, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
+  getPinnedExtensions, getProfiles, getUpdateHistory, handOffState, importBackup, installFile, installRelease, installRollback, installUpdate, installedOverview, linkInstalledToGithub, listRollbackBuilds, previewAdd, refreshBadge,
+  removeProfile, removeRepo, saveBackup, saveCurrentProfile, setCheckInterval, setExtensionEnabled, setGithubToken, setPrereleases, setTags, setTemplate, takeUpdateRequest, togglePinExtension, trackAllUnmanaged, trackInstalled, trackInstalledFile, trackedView,
   whenQueued, setMinReleaseAge, setPaused,
 } from "./lib/manager.js";
 import { getRepo, getSettings, MAX_TAG_LENGTH, MAX_TAGS_PER_RECORD, normalizeTags } from "./lib/store.js";
@@ -120,11 +120,12 @@ function announce(text, isError = false) {
 }
 
 // A running action marks its button aria-disabled instead of disabled, so the
-// button keeps focus; the capture listener swallows clicks on it meanwhile.
+// button keeps focus; the capture listener swallows clicks on it meanwhile. The same
+// holds for a row's checkbox (a click on its label, or Space, reaches it as a click).
 const busy = (b) => b && b.getAttribute("aria-disabled") === "true";
 const setBusy = (b, on) => (on ? b.setAttribute("aria-disabled", "true") : b.removeAttribute("aria-disabled"));
 document.addEventListener("click", (e) => {
-  const b = e.target.closest && e.target.closest("button");
+  const b = e.target.closest && e.target.closest("button, input");
   if (busy(b)) {
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -917,37 +918,41 @@ async function showCard(key) {
 }
 
 // Runs an action of one installed row; its result shows under the row (the row moves to
-// "Tracked by Extainium" after Track, and keeps its status there).
-async function rowAct(id, button, fn) {
-  setBusy(button, true);
+// "Tracked by Extainium" after Track, and keeps its status there). control: the button or
+// checkbox used, read from the event before anything awaits. explain(error) -> { text, detail }.
+async function rowAct(id, control, fn, explain = friendly) {
+  setBusy(control, true);
   installedStatus.set(id, { busy: true, text: "Working…" });
-  await renderInstalledNow();
   const wait = () => {
     installedStatus.set(id, { busy: true, text: WAITING });
     renderInstalledNow();
     return () => installedStatus.set(id, { busy: true, text: "Working…" });
   };
   try {
+    await renderInstalledNow();
     const text = await whenQueued(wait, fn);
     installedStatus.set(id, { text });
     announce(text);
   } catch (e) {
     console.error(e);
-    const error = friendly(e);
+    const error = explain(e);
     installedStatus.set(id, { error });
     announce(error.text, true);
   }
-  setBusy(button, false);
+  setBusy(control, false);
   await render();
 }
 
-function installedRow(x, trackedByKey) {
+function installedRow(x, trackedByKey, pinnedSet = new Set()) {
   const tracked = x.trackedKey ? trackedByKey.get(x.trackedKey) : null;
   const status = installedStatus.get(x.id) || {};
   const icon = x.icon;
   const initial = h("span", { className: "fallback", hidden: !!icon, "aria-hidden": "true" }, (x.name || "?").slice(0, 1));
   const img = icon ? h("img", { className: "icon", alt: "", width: 32, height: 32, src: icon, onerror: () => { img.hidden = true; initial.hidden = false; } }) : null;
   const nameId = `ext-name-${x.id}`;
+  const isSelf = x.id === chrome.runtime.id;
+  const canToggle = !isSelf && x.mayDisable !== false;
+  const pinned = pinnedSet.has(x.id);
 
   let action = null;
   if (x.kind === "tracked" && x.trackedKey) {
@@ -1011,15 +1016,48 @@ function installedRow(x, trackedByKey) {
           h("button", { className: "primary", "data-ctl": "link" }, "Link")))
     : null;
 
-  return h("li", { className: `ext-row${status.busy ? " busy" : ""}`, "data-id": x.id, "aria-labelledby": nameId },
+  const quickTools = h("div", { className: "ext-quick-actions" },
+    h("label", { className: "ext-toggle", title: canToggle ? (x.enabled ? "Disable extension" : "Enable extension") : "Cannot be disabled" },
+      h("input", {
+        type: "checkbox", checked: !!x.enabled, disabled: !canToggle, "data-ctl": "toggle-enabled",
+        "aria-label": `${x.enabled ? "Disable" : "Enable"} ${x.name}`,
+        onchange: (e) => {
+          const next = e.currentTarget.checked;
+          // The browser's own reason: friendly() would read a cancelled prompt as a cancelled uninstall.
+          rowAct(x.id, e.currentTarget, async () => {
+            await setExtensionEnabled(x.id, next);
+            return `${x.name} ${next ? "enabled" : "disabled"}.`;
+          }, (err) => ({ text: `${x.name} was not ${next ? "enabled" : "disabled"}: ${err.message}` }));
+        },
+      })),
+    x.optionsUrl ? h("button", {
+      type: "button", className: "btn-mini", "data-ctl": "ext-options", title: "Open extension options",
+      "aria-label": `Open options for ${x.name}`,
+      onclick: () => chrome.tabs.create({ url: x.optionsUrl }),
+    }, "Options") : null,
+    !isSelf ? h("button", {
+      type: "button", className: `btn-mini${pinned ? " is-pinned" : ""}`, "data-ctl": "pin",
+      "aria-pressed": String(pinned), title: pinned ? "Unpin from popup quick toggles" : "Pin to popup quick toggles",
+      onclick: (e) => rowAct(x.id, e.currentTarget, async () => {
+        const res = await togglePinExtension(x.id);
+        return res.pinned ? `Pinned ${x.name} to popup.` : `Unpinned ${x.name} from popup.`;
+      }, (err) => ({ text: `${x.name} was not ${pinned ? "unpinned" : "pinned"}: ${err.message}` })),
+    }, pinned ? "Pinned" : "Pin") : null,
+    action);
+
+  const disabledLabel = x.enabled ? null
+    : x.disabledReason === "permissions_increase" ? " · disabled (needs permission review)"
+    : " · disabled";
+
+  return h("li", { className: `ext-row${status.busy ? " busy" : ""}${x.enabled ? "" : " is-disabled"}`, "data-id": x.id, "aria-labelledby": nameId },
     h("div", { className: "ext-main" },
       h("div", { className: "ext-icon" }, img, initial),
       h("div", { className: "row-text" },
         h("strong", { id: nameId }, x.name),
         h("span", { className: "meta" },
           h("span", { className: "version" }, x.version), " · ", installedSource(x, tracked),
-          x.enabled ? null : " · disabled")),
-      action),
+          disabledLabel)),
+      quickTools),
     linkForm,
     status.text ? h("p", { className: "card-status" }, status.busy ? h("span", { className: "spinner", "aria-hidden": "true" }) : null, status.text) : null,
     status.error ? errorLine("card-error", status.error) : null);
@@ -1030,9 +1068,95 @@ function renderInstalledNow() {
   installedRendering = installedRendering.then(renderInstalledInner, renderInstalledInner);
   return installedRendering;
 }
+// Profiles that cannot be read are said once, not at every render, and offer no old
+// choice; the rows below still render.
+let profilesUnread = false;
+async function renderProfilesBar() {
+  const sel = $("profileSelect");
+  if (!sel) return;
+  let profiles = [];
+  let failure = null;
+  try {
+    profiles = await getProfiles();
+  } catch (e) {
+    failure = e;
+  }
+  if (failure && !profilesUnread) {
+    console.error(failure);
+    say("profileStatus", `Profiles could not be loaded: ${failure.message}`, true);
+  } else if (!failure && profilesUnread) say("profileStatus", "");
+  profilesUnread = !!failure;
+  const prev = sel.value;
+  sel.replaceChildren(
+    h("option", { value: "" }, failure ? "Profiles unavailable" : profiles.length ? "Choose a profile…" : "No profiles saved yet"),
+    ...profiles.map((p) => h("option", { value: p.name }, `${p.name} (${p.enabledIds.length} enabled)`)),
+  );
+  if (profiles.some((p) => p.name === prev)) sel.value = prev;
+  if ($("profileApply")) $("profileApply").disabled = !sel.value;
+  if ($("profileDelete")) $("profileDelete").disabled = !sel.value;
+}
+// A profile action's failure is shown as the lib words it: it names the extension, the
+// cause and what was changed before. act() then renders, so the rows show what is left.
+function profileAct(button, fn) {
+  return act(button, async () => {
+    try {
+      return await fn();
+    } catch (e) {
+      console.error(e);
+      say("profileStatus", e.message, true);
+      return null;
+    }
+  }, "profileStatus");
+}
+if ($("profileSelect")) {
+  $("profileSelect").addEventListener("change", () => {
+    const v = $("profileSelect").value;
+    if ($("profileApply")) $("profileApply").disabled = !v;
+    if ($("profileDelete")) $("profileDelete").disabled = !v;
+  });
+}
+if ($("profileSaveForm")) {
+  $("profileSaveForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const name = $("profileName").value.trim();
+    profileAct(e.submitter, async () => {
+      const saved = await saveCurrentProfile(name);
+      $("profileName").value = "";
+      await renderProfilesBar();
+      $("profileSelect").value = saved.name;
+      if ($("profileApply")) $("profileApply").disabled = false;
+      if ($("profileDelete")) $("profileDelete").disabled = false;
+      return `Saved profile "${saved.name}" (${saved.enabledIds.length} enabled).`;
+    });
+  });
+}
+if ($("profileApply")) {
+  $("profileApply").addEventListener("click", (e) => {
+    const name = $("profileSelect").value;
+    if (!name) return;
+    profileAct(e.currentTarget, async () => {
+      const res = await applyProfile(name);
+      await renderInstalledNow();
+      return `Applied "${res.name}": enabled ${res.enabled.length}, disabled ${res.disabled.length}${res.skipped.length ? `, ${res.skipped.length} locked` : ""}.`;
+    });
+  });
+}
+if ($("profileDelete")) {
+  $("profileDelete").addEventListener("click", (e) => {
+    const name = $("profileSelect").value;
+    if (!name) return;
+    profileAct(e.currentTarget, async () => {
+      await removeProfile(name);
+      await renderProfilesBar();
+      return `Deleted profile "${name}".`;
+    });
+  });
+}
+
 let lastInstalledList = [];
 async function renderInstalledInner() {
-  const [list, view] = await Promise.all([installedOverview(), trackedView()]);
+  const [list, view, pinned] = await Promise.all([installedOverview(), trackedView(), getPinnedExtensions(), renderProfilesBar()]);
+  const pinnedSet = new Set(pinned);
   lastInstalledList = list;
   const unmanaged = list.filter(canBulkTrack);
   const trackAllBtn = $("trackAllUnmanaged");
@@ -1054,11 +1178,11 @@ async function renderInstalledInner() {
     return h("section", { className: "ext-group", "aria-labelledby": headingId },
       h("h2", { id: headingId }, label, h("span", { className: "group-count" }, String(rows.length))),
       hint ? h("p", { className: "hint" }, hint) : null,
-      h("ul", { className: "ext-rows" }, rows.map((x) => installedRow(x, trackedByKey))));
+      h("ul", { className: "ext-rows" }, rows.map((x) => installedRow(x, trackedByKey, pinnedSet))));
   }).filter(Boolean);
   $("installedList").replaceChildren(...groups);
   $("installedInfo").textContent = list.length ? plural(list.length, "extension installed", "extensions installed") : "No other extensions are installed.";
-  for (const b of $("installedList").querySelectorAll(".ext-row.busy button")) setBusy(b, true);
+  for (const b of $("installedList").querySelectorAll(".ext-row.busy button, .ext-row.busy input[type=checkbox]")) setBusy(b, true);
   if (memo && !(active && active.isConnected)) {
     const r = $("installedList").querySelector(`[data-id="${CSS.escape(memo.id)}"]`);
     const el = r && (r.querySelector(`[data-ctl="${CSS.escape(memo.ctl || "")}"]`) || r.querySelector('[data-ctl="open"], [data-ctl="track"], [data-ctl="link-toggle"]'));
@@ -1877,6 +2001,21 @@ chrome.management.onInstalled.addListener((info) => {
   render();
 });
 chrome.management.onUninstalled.addListener(() => render());
+// Applying a profile switches many extensions at once: events that arrive before the next
+// render starts share it.
+let enabledRenderQueued = false;
+function renderEnabledChange() {
+  if (enabledRenderQueued) return;
+  enabledRenderQueued = true;
+  const run = () => {
+    enabledRenderQueued = false;
+    // Rebuilding the tracked cards would discard an unsaved tag edit.
+    return document.activeElement?.matches("#list input[type=text]") ? renderInstalledNow() : renderNow();
+  };
+  rendering = rendering.then(run, run);
+}
+chrome.management.onEnabled.addListener(renderEnabledChange);
+chrome.management.onDisabled.addListener(renderEnabledChange);
 
 // An Add handoff and an update request never run together, so a crafted URL
 // cannot pair an Add link with an update.
