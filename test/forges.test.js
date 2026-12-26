@@ -212,7 +212,7 @@ test("a Codeberg repo is added with the preview's CRX, installed, confirmed and 
   env.install(RSA_ID, "1.0");
   await manager.handleExtensionInstalled({ id: RSA_ID, version: "1.0", name: "Example", enabled: true });
   [view] = await trackedView();
-  assert.deepEqual([view.state, view.record.installed], ["current", { tag: "v3.5.1", digest: null, version: "1.0" }]);
+  assert.deepEqual([view.state, view.record.installed], ["current", { tag: "v3.5.1", digest: null, version: "1.0", publishedAt: "2026-11-04T13:13:01+01:00" }]);
   // A new release is an update; the check reads the API again (no feed or ETag cache).
   const next = forgejoApiRelease({ tag: "v3.6.0", publishedAt: "2026-12-01T00:00:00+01:00", repo: "LibRedirect/browser_extension", assets: [{ name: "libredirect-3.6.0.crx", bytes: RSA_CRX }] });
   fakeForge({ api: CODEBERG_API, pages: [[next, ...CODEBERG_PAGE]] });
