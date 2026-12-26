@@ -1,4 +1,5 @@
 import { installUpdate, requestUpdates, trackedView, whenQueued } from "./lib/manager.js";
+import { getSettings } from "./lib/store.js";
 import { friendly } from "./friendly.js";
 import { canReloadSelf, cardId, checkLine, notAppliedSuffix, plural, popupPageOffer, popupRowErrors, popupSummary, popupUpdates, updateQueue, updateTabHash, waitingForBrowser } from "./ui-logic.js";
 import { startTheme } from "./theme.js";
@@ -197,9 +198,9 @@ async function renderNow() {
   // Opening the Add tab closes the popup: it waits like Update all.
   $("addPage").setAttribute("aria-disabled", String(updates.allBlocked()));
   $("open").className = listed.length || !$("addPage").hidden ? "" : "primary";
-  const { lastCheck } = await chrome.storage.local.get("lastCheck");
+  const [{ lastCheck }, settings] = await Promise.all([chrome.storage.local.get("lastCheck"), getSettings()]);
   const tracked = state === "current" ? `${plural(view.length, "extension", "extensions")} tracked · ` : "";
-  $("lastCheck").textContent = state === "empty" ? "" : tracked + checkLine(lastCheck, view, when);
+  $("lastCheck").textContent = state === "empty" ? "" : tracked + checkLine(lastCheck, view, when, settings.checkIntervalHours);
   $("lastCheck").hidden = !$("lastCheck").textContent;
 }
 

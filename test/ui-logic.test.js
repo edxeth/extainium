@@ -539,7 +539,9 @@ test("the last-check line counts the records' current errors after a card's chec
   assert.match(checkLine(env.store.lastCheck, await trackedView(), when), / · 1 error$/);
   await removeRepo(`cws:${DARK_READER}`);
   assert.equal(checkLine(env.store.lastCheck, await trackedView(), when), `Last checked at ${lastCheck.at}`);
-  assert.equal(checkLine(null, [], when), "Not checked yet. Checks run every 6 hours.");
+  assert.equal(checkLine(null, [], when, 6), "Not checked yet. Checks run every 6 hours.");
+  assert.equal(checkLine(null, [], when, 0), "Not checked yet. Manual checks only.");
+  assert.equal(checkLine(null, [], when, 1), "Not checked yet. Checks run every hour.");
 });
 
 // DESIGN.md Build decisions, Extensions list: action-first sections, each entry in exactly one.

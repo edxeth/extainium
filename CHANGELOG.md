@@ -6,7 +6,9 @@ All notable changes to Extainium are listed here. Versions match the
 ## [Unreleased]
 
 Thanks to [@hongkongkiwi](https://github.com/hongkongkiwi) for the checksum,
-rollback and history features in [#24](https://github.com/edxeth/extainium/pull/24)
+rollback and history features in [#24](https://github.com/edxeth/extainium/pull/24),
+for search, tags, sorting, health badges, bulk tracking and check
+schedules in [#25](https://github.com/edxeth/extainium/pull/25),
 and the new source and update options in [#26](https://github.com/edxeth/extainium/pull/26).
 
 ### Added
@@ -29,6 +31,17 @@ and the new source and update options in [#26](https://github.com/edxeth/extaini
 - **Files & settings** now shows recent installs, updates, rollbacks and
   permission changes. You can clear the history and the cached builds
   separately.
+- Search tracked extensions by name, repository, ID or tag. Filter by tag
+  or sort by name, recent updates or what needs attention. Backups include
+  your tags.
+- Badges flag extensions that are unavailable, have an old release or
+  can access a broad range of sites.
+- In **Installed**, track all eligible Chrome Web Store and self-hosted
+  extensions at once. Declining access adds nothing. If a check fails,
+  Extainium names the extension and tells you whether it kept the record.
+- In **Files & settings**, choose how often to check for updates, from
+  hourly to weekly, or select **Manual only**. The default is still every
+  six hours. Backups include your choice.
 
 ### Changed
 
