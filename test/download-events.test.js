@@ -21,7 +21,10 @@ const event = (name) => ({ addListener: (l) => (listeners[name] ??= []).push(l),
 globalThis.chrome = {
   runtime: { onInstalled: event("runtime.onInstalled"), onStartup: event("runtime.onStartup"), onMessage: event("runtime.onMessage") },
   alarms: { onAlarm: event("alarms.onAlarm") },
-  management: { onInstalled: event("management.onInstalled"), onUninstalled: event("management.onUninstalled") },
+  management: {
+    onInstalled: event("management.onInstalled"), onUninstalled: event("management.onUninstalled"),
+    onEnabled: event("management.onEnabled"), onDisabled: event("management.onDisabled"),
+  },
   downloads: { onChanged: event("downloads.onChanged") },
   storage: { onChanged: event("storage.onChanged") },
   permissions: { onAdded: event("permissions.onAdded"), onRemoved: event("permissions.onRemoved") },

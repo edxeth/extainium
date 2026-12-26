@@ -196,7 +196,7 @@ test("end-to-end loopback WebSocket bridge: auth rejection, initialize, tools/li
         params: { protocolVersion: "2025-03-26" },
       });
       assert.equal(init.result.serverInfo.name, "extainium");
-      assert.deepEqual(init.result.capabilities, { tools: {}, resources: {} });
+      assert.deepEqual(init.result.capabilities, { tools: {}, resources: { subscribe: true } });
 
       const ping = await adapter.handleMcpMessage({ jsonrpc: "2.0", id: 2, method: "ping" });
       assert.deepEqual(ping.result, {});
@@ -232,9 +232,28 @@ test("end-to-end loopback WebSocket bridge: auth rejection, initialize, tools/li
       assert.equal(reviewsCall.result.isError, undefined);
       assert.equal(reviewsCall.result.structuredContent.count, 0);
 
-      assert.equal(bridge.notifyResourceUpdated("extainium://tracked"), true);
-      await new Promise((r) => setTimeout(r, 80));
-      assert.ok(notifications.some((n) => n.method === "notifications/resources/updated" && n.params.uri === "extainium://tracked"));
+      const uri = "extainium://tracked";
+      const subscription = (method, params) => adapter.handleMcpMessage({
+        jsonrpc: "2.0", id: 34, method, params,
+      });
+      // A round trip on the same socket ensures earlier updates have arrived.
+      const flush = () => subscription("resources/list", {});
+      assert.equal(bridge.notifyResourceUpdated(uri), true);
+      await flush();
+      assert.deepEqual(notifications, []);
+      assert.equal((await subscription("resources/subscribe", {})).error.code, -32602);
+      assert.equal((await subscription("resources/subscribe", { uri: "extainium://missing" })).error.code, -32002);
+      assert.deepEqual((await subscription("resources/subscribe", { uri })).result, {});
+      assert.equal(bridge.notifyResourceUpdated("extainium://environment"), true);
+      assert.equal(bridge.notifyResourceUpdated(uri), true);
+      await flush();
+      assert.deepEqual(notifications, [
+        { jsonrpc: "2.0", method: "notifications/resources/updated", params: { uri } },
+      ]);
+      assert.deepEqual((await subscription("resources/unsubscribe", { uri })).result, {});
+      assert.equal(bridge.notifyResourceUpdated(uri), true);
+      await flush();
+      assert.equal(notifications.length, 1);
 
       const envCall = await adapter.handleMcpMessage({
         jsonrpc: "2.0",

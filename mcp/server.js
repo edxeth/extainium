@@ -2,6 +2,7 @@
 // On-demand stdio MCP adapter for Extainium.
 // Spawned by an MCP client (Claude Code, Codex, Cursor, etc.) and exits cleanly
 // when stdin closes. No long-running daemon required.
+import { MCP_RESOURCES } from "../src/lib/mcp-resources.js";
 import crypto from "node:crypto";
 import readline from "node:readline";
 import { pathToFileURL } from "node:url";
@@ -58,6 +59,7 @@ export function createMcpAdapter({
     );
   }
 
+  const subscriptions = new Set();
   let activeConn = null;
   let nextRpcId = 1;
   const pending = new Map();
@@ -150,6 +152,7 @@ export function createMcpAdapter({
         }
         if (msg.type === "pong") return;
         if (msg.type === "notification" && typeof msg.method === "string") {
+          if (msg.method === "notifications/resources/updated" && !subscriptions.has(msg.params?.uri)) return;
           if (typeof onNotification === "function") {
             try {
               onNotification({ jsonrpc: "2.0", method: msg.method, params: msg.params || {} });
@@ -207,7 +210,7 @@ export function createMcpAdapter({
         id,
         result: {
           protocolVersion,
-          capabilities: { tools: {}, resources: {} },
+          capabilities: { tools: {}, resources: { subscribe: true } },
           serverInfo: SERVER_INFO,
         },
       };
@@ -224,6 +227,20 @@ export function createMcpAdapter({
       } catch (e) {
         return { jsonrpc: "2.0", id, error: { code: -32000, message: e.message } };
       }
+    }
+
+    if (method === "resources/subscribe" || method === "resources/unsubscribe") {
+      if (isNotification) return null;
+      const uri = params?.uri;
+      if (typeof uri !== "string" || !uri) {
+        return { jsonrpc: "2.0", id, error: { code: -32602, message: "Missing resource uri" } };
+      }
+      if (!MCP_RESOURCES.some((resource) => resource.uri === uri)) {
+        return { jsonrpc: "2.0", id, error: { code: -32002, message: "Resource not found", data: { uri } } };
+      }
+      if (method === "resources/subscribe") subscriptions.add(uri);
+      else subscriptions.delete(uri);
+      return { jsonrpc: "2.0", id, result: {} };
     }
 
     if (method === "resources/read") {

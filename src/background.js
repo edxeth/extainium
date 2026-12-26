@@ -7,6 +7,7 @@ import {
   HOLD_ALARM, SWEEP_ALARM, checkAll, confirmOwnInstall, handleExtensionInstalled, handleExtensionUninstalled, noteDownloadChanged, reconcileInstalls, refreshBadge,
   releaseUnusedOrigins, sweepDownloads, trackSelf,
 } from "./lib/manager.js";
+import { REPO_PREFIX } from "./lib/store.js";
 import { MCP_RECONNECT_ALARM, MCP_SETTINGS_KEY, createMcpBridge } from "./lib/mcp-bridge.js";
 
 const ALARM = "check-updates";
@@ -133,12 +134,27 @@ chrome.permissions.onRemoved.addListener(discovery);
 // installed extensions.
 const listings = step("refresh store listing badges", refreshListingTabs);
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && listingIdentityChanged(changes)) listings();
-  if (area === "local" && MCP_SETTINGS_KEY in changes) syncMcp({ forceReconnect: true });
-  if (area === "local" && Object.keys(changes).some((k) => k.startsWith("repo:") || k === "lastCheck")) {
+  if (area !== "local") return;
+  if (listingIdentityChanged(changes)) listings();
+  if ("settings" in changes || MCP_SETTINGS_KEY in changes) mcpBridge.notifyResourceUpdated("extainium://environment");
+  if (MCP_SETTINGS_KEY in changes) syncMcp({ forceReconnect: true });
+  const reposChanged = Object.keys(changes).some((key) => key.startsWith(REPO_PREFIX));
+  if (reposChanged || "lastCheck" in changes || "settings" in changes) {
     mcpBridge.notifyResourceUpdated("extainium://tracked");
   }
+  if (reposChanged) {
+    mcpBridge.notifyResourceUpdated("extainium://share-list");
+    mcpBridge.notifyResourceUpdated("extainium://installed");
+  }
 });
+function installedChanged() {
+  mcpBridge.notifyResourceUpdated("extainium://installed");
+  mcpBridge.notifyResourceUpdated("extainium://tracked");
+}
+chrome.management.onInstalled.addListener(installedChanged);
+chrome.management.onUninstalled.addListener(installedChanged);
+chrome.management.onEnabled.addListener(installedChanged);
+chrome.management.onDisabled.addListener(installedChanged);
 chrome.management.onInstalled.addListener(listings);
 chrome.management.onUninstalled.addListener(listings);
 

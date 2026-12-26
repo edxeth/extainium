@@ -46,6 +46,17 @@ adb reverse tcp:18473 tcp:18473
 
 3. Use the same MCP client config on your host machine with the token from Titanium's Extainium Options.
 
+## Resources and updates
+
+Use `resources/list` and `resources/read` for JSON snapshots of
+`extainium://tracked`, `extainium://installed`, `extainium://environment`
+and `extainium://share-list`. The adapter advertises `resources.subscribe`.
+Send `resources/subscribe` with `{"uri":"extainium://tracked"}`, for example,
+then read the snapshot. A `notifications/resources/updated` message means
+that snapshot may have changed. Read it again for the latest values.
+Use `resources/unsubscribe` with the same URI to stop updates. Subscriptions
+last for the stdio session. Changes while disconnected are not replayed.
+
 ## Available Tools
 
 ### Read-only tools (enabled when MCP bridge is on)
@@ -57,12 +68,14 @@ adb reverse tcp:18473 tcp:18473
 | `get_extension` | Get detailed status, notes, and recent releases for a tracked extension by `key` |
 | `preview_add` | Preview adding a repo, store URL/ID, or update XML URL without modifying state |
 | `get_environment` | Get browser platform, version, install-blocked flag, and non-sensitive Extainium settings |
+| `get_pending_reviews` | List pending permission and identity reviews |
 | `export_share_list` | Export the shareable extension list JSON (no signing keys or GitHub token) |
 
 ### Mutating tools (require **Allow mutating tools**)
 
 | Tool | Description |
 | --- | --- |
+| `import_share_list` | Add eligible entries, skipping those that need host permissions |
 | `check_updates` | Check for updates for one tracked extension (`key`) or all tracked extensions |
 | `add_extension` | Start tracking a new extension by repo, store URL/ID, or update XML URL |
 | `install_update` | Hand off the latest available update for a tracked extension to the browser |
