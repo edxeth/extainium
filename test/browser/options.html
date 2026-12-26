@@ -38,7 +38,7 @@ window.chrome = {
       remove: async (keys) => { for (const k of [keys].flat()) delete data[k]; },
     },
   },
-  runtime: { id: self.id, getPlatformInfo: async () => ({ os: "linux" }), getManifest: () => ({ version: "1" }) },
+  runtime: { id: self.id, onMessage: event, getPlatformInfo: async () => ({ os: "linux" }), getManifest: () => ({ version: "1" }) },
   management: { getAll: async () => [first, second, candidate, good, self], onInstalled: event, onUninstalled: event },
   permissions: {
     contains: async () => false, request: async ({ origins }) => { requested = origins; return false; },
