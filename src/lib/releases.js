@@ -361,7 +361,7 @@ export function updateState(repo, ext) {
   if (!repo.latest.asset) return "ambiguous";
   if (!ext) return "not-installed";
   const mine = repo.installed && sameVersion(repo.installed.version, ext.version) ? repo.installed : null;
-  const latest = versionFromTag(repo.latest.tag);
+  const latest = repo.latest.release?.opaqueTag ? null : versionFromTag(repo.latest.tag);
   // Compare tag with tag when Extainium installed the running version, as
   // manifest versions often encode pre-releases differently ("1.77.1.3" for "1.77.1b3").
   const running = mine && mine.tag ? versionFromTag(mine.tag) : ext.version;

@@ -20,6 +20,9 @@ test("a popup row without a retry action does not direct users to a missing Upda
 });
 
 const CASES = [
+  ["HTTP 404 from builds.example", "The request to builds.example failed (HTTP 404). Check the URL and try again."],
+  ["read file name of https://builds.example/get: expected a .crx or .zip filename", "Use a URL with a valid .crx or .zip file name, or provide filename in the JSON feed."],
+  ["fetch custom JSON https://builds.example/latest: missing version field", "The custom feed did not provide valid release details. Check the JSON feed."],
   // install/update failures kept on the record (manager.js installError)
   ["download o/r 1.0: interrupted", "The download was interrupted, so nothing was installed. Check the connection, then try again."],
   ["download o/r: the download did not start", "The download did not start, so nothing was installed. Try the update again."],

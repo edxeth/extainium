@@ -191,11 +191,13 @@ test("property: whatever the announced file is called, a check selects it", T, a
   }), { examples: [[[{ version: "1.0.0", url: "https://dl.example.org/ext-1.0.0.crx" }, { version: "1.1.0", url: "https://dl.example.org/ext-1.1.0.crx" }]]] });
 });
 
-test("a file name that does not decode fails the check naming the URL; a URL without one gets a default name", async () => {
+test("a file name that does not decode fails the check naming the URL; a download endpoint needs an explicit package name", async () => {
   const bad = "https://dl.example.org/ext%E0%A4.crx";
   await assert.rejects(checkJson({ version: "1.0", url: bad }), (e) => e.code === "FILE_NAME_ENCODING" && e.message.includes(bad) && e.neededOrigins.length === 0);
   await assert.rejects(checkDirect({}, bad), { code: "FILE_NAME_ENCODING" });
-  assert.equal((await checkJson({ version: "1.0", url: "https://dl.example.org/get?id=5" })).releases[0].assets[0].name, "extension.crx");
+  const endpoint = { version: "1.0", url: "https://dl.example.org/get?id=5" };
+  await assert.rejects(checkJson(endpoint), { code: "CUSTOM_FILENAME_REQUIRED" });
+  assert.equal((await checkJson({ ...endpoint, filename: "addon.zip" })).releases[0].assets[0].name, "addon.zip");
 });
 
 // Requirement: one undecodable link does not take a GitLab project's other files away.

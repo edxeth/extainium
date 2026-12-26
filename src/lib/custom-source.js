@@ -8,7 +8,6 @@
 // its publishedAt the date the server gave or null, never the time of the check.
 
 import { urlFileName } from "./forges.js";
-import { sha256Hex } from "./github.js";
 import { fetchFrom } from "./net.js";
 import { isPackageAsset } from "./releases.js";
 import { originOf } from "./sources.js";
@@ -51,8 +50,7 @@ export function resolveJsonPath(obj, path) {
 // An error about what the server answered (no host permission would help).
 const answerError = (message, code) => Object.assign(new Error(message), { code, neededOrigins: [] });
 
-// The package file name url names, or a default when it names none (a
-// download endpoint). Throws for a name that does not decode (urlFileName).
+// An endpoint without a package name needs an explicit filename in its JSON.
 function packageFileName(url) {
   let name;
   try {
@@ -60,7 +58,8 @@ function packageFileName(url) {
   } catch (e) {
     throw Object.assign(e, { neededOrigins: [] });
   }
-  return name && isPackageAsset(name) ? name : "extension.crx";
+  if (!name || !isPackageAsset(name)) throw answerError(`read file name of ${url}: expected a .crx or .zip filename`, "CUSTOM_FILENAME_REQUIRED");
+  return name;
 }
 
 // value (a date as text) in ISO form, or null when it is absent or no date.
@@ -74,17 +73,6 @@ function isoDate(value) {
 function releasePage(value, url) {
   const page = typeof value === "string" ? URL.parse(value, url) : null;
   return page && page.protocol === "https:" ? page.href : url;
-}
-
-// The tag of the build a direct URL serves, from what identifies it: its ETag,
-// else its Last-Modified date; "latest" when the server gives neither (a new
-// build cannot be told then). Holds no digit: updateState would read digits
-// as a version and order two ETags by them.
-async function directTag(etag, modifiedAt) {
-  const validator = etag ? `etag:${etag}` : modifiedAt && `last-modified:${modifiedAt}`;
-  if (!validator) return "latest";
-  const hex = await sha256Hex(new TextEncoder().encode(validator));
-  return "build-" + hex.slice(0, 16).replace(/./g, (c) => "abcdefghijklmnop"[parseInt(c, 16)]);
 }
 
 // The digest a JSON answer announces (sha256: hex; digest: hex or
@@ -110,7 +98,8 @@ export async function checkCustomSource(record, { fetchFn = fetchFrom } = {}) {
     const name = packageFileName(url);
     return {
       releases: [{
-        tag: await directTag(etag, publishedAt),
+        tag: etag || publishedAt || "latest",
+        opaqueTag: true, // ETags identify builds but have no version order.
         name: record.name || name,
         prerelease: false,
         publishedAt,

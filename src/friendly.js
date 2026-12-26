@@ -16,6 +16,12 @@ const asKey = (key) => (/^(?:cws|url|gitlab|forgejo):/.test(key) ? "" : ` as ${k
 const retryHint = ({ retry }) => retry === null ? "See the details below." : `Tap ${retry || "Update"} to retry.`;
 
 const RULES = [
+  [/^HTTP (\d+) from (\S+)$/, (m) =>
+    `The request to ${m[2]} failed (HTTP ${m[1]}). Check the URL and try again.`],
+  [/^read file name of /, () =>
+    "Use a URL with a valid .crx or .zip file name, or provide filename in the JSON feed."],
+  [/^fetch custom JSON /, () =>
+    "The custom feed did not provide valid release details. Check the JSON feed."],
   // sharelist.js parseShareList / manager.js addListEntry, saveList. First: an
   // invalid line's message quotes the line, which may hold any words.
   [/^line \d+: longer than \d+ characters/, () => "This line is too long for a link, owner/repo or extension ID."],
