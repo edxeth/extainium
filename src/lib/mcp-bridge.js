@@ -10,7 +10,6 @@ import { MCP_RESOURCES } from "./mcp-resources.js";
 import {
   addListEntry,
   addRepo,
-  browserVersion,
   checkAll,
   checkRepo,
   dismissAccessReview,
@@ -29,6 +28,9 @@ import {
   trackInstalled,
   trackedView,
 } from "./manager.js";
+import { forgeOrigins, isForgeSource } from "./forges.js";
+import { missingOriginsOf } from "./net.js";
+import { parseSourceInput } from "./sources.js";
 import { getSettings, withStateLock } from "./store.js";
 
 export const MCP_SETTINGS_KEY = "mcpSettings";
@@ -196,8 +198,8 @@ export const MCP_TOOLS = Object.freeze([
       type: "object",
       properties: {
         input: { type: "string", description: "Repo (owner/repo), URL, Chrome Web Store URL/ID, or update XML URL." },
-        assetName: { type: "string", description: "Optional release asset filename to derive the template from." },
-        tag: { type: "string", description: "Optional release tag paired with assetName." },
+        assetName: { type: "string", description: "Optional release asset filename to derive the template from. Requires tag." },
+        tag: { type: "string", description: "Tag of the release that holds assetName. Required with assetName, not allowed without it." },
       },
       required: ["input"],
       additionalProperties: false,
@@ -411,6 +413,17 @@ function requireBoolean(args, field) {
   return val;
 }
 
+// The host permissions a failed manager operation says would let it succeed
+// (error.neededOrigins, see net.js), [] when none would.
+const neededOriginsOf = (e) => e?.neededOrigins || [];
+
+// The part of a tool result that says the user has to grant origins first.
+const permissionNeeded = (origins) => ({
+  needsPermission: true,
+  origins,
+  message: `Host permission required (${origins.join(", ")}). Open Extainium Options to grant access.`,
+});
+
 const DEFAULT_DISPATCH_DEPS = {
   trackedView,
   installedOverview,
@@ -418,7 +431,6 @@ const DEFAULT_DISPATCH_DEPS = {
   previewList,
   addListEntry,
   environment,
-  browserVersion,
   getSettings,
   exportList,
   checkAll,
@@ -467,26 +479,16 @@ export async function dispatchTool(name, args = {}, deps = DEFAULT_DISPATCH_DEPS
       return sanitizeTrackedDetail(view);
     }
     case "preview_add": {
-      const input = requireString(args, "input");
-      try {
-        return await d.previewAdd(input);
-      } catch (e) {
-        if (e && Array.isArray(e.origins) && e.origins.length) {
-          return {
-            needsPermission: true,
-            origins: e.origins,
-            message: `Host permission required (${e.origins.join(", ")}). Open Extainium Options to grant access.`,
-          };
-        }
-        throw e;
-      }
+      // A missing host is part of the preview (needsOrigins), not an error; an existing record's has none.
+      const preview = await d.previewAdd(requireString(args, "input"));
+      return preview.needsOrigins?.length ? { ...preview, ...permissionNeeded(preview.needsOrigins) } : preview;
     }
     case "get_environment": {
       const [env, settings] = await Promise.all([d.environment(), d.getSettings()]);
       return {
         platform: env.platform,
         installBlocked: env.installBlocked || null,
-        browserVersion: d.browserVersion(),
+        browserVersion: env.browserVersion,
         settings: {
           minReleaseAgeDays: settings.minReleaseAgeDays,
           theme: settings.theme,
@@ -496,39 +498,43 @@ export async function dispatchTool(name, args = {}, deps = DEFAULT_DISPATCH_DEPS
       };
     }
     case "export_share_list": {
-      return await d.exportList();
+      return JSON.parse(await d.exportList()); // the list file's text
     }
     case "get_pending_reviews": {
       const views = await d.trackedView();
       const pending = views
-        .filter((v) => v.review || (v.record && v.record.identityChange))
+        .filter((v) => v.record.accessReview || v.record.identityChange)
         .map((v) => ({
           key: v.key,
           title: v.title,
           state: v.state,
-          installedVersion: v.ext?.version || v.record?.installed?.version || null,
+          installedVersion: v.ext?.version || v.record.installed?.version || null,
           latestTag: v.latest?.tag || null,
-          identityChange: v.record?.identityChange || null,
-          accessReview: v.review || null,
+          identityChange: v.record.identityChange || null,
+          accessReview: v.record.accessReview || null,
         }));
       return { count: pending.length, pending };
     }
     case "import_share_list": {
       const text = requireString(args, "text");
-      const preview = await d.previewList(text);
       const added = [];
       const skipped = [];
       const failed = [];
-      for (const entry of preview.entries || []) {
-        if (entry.status !== "new") {
-          skipped.push({ input: entry.raw || entry.key || "", status: entry.status });
+      for (const item of await d.previewList(text)) {
+        const { text: input, key } = item;
+        if (item.status !== "add") {
+          skipped.push({ input, key, status: item.status, ...(item.error ? { error: item.error } : {}) });
+          continue;
+        }
+        if (item.needsOrigins.length) {
+          skipped.push({ input, key, status: "needs-permission", origins: item.needsOrigins });
           continue;
         }
         try {
-          const res = await d.addListEntry(entry);
-          added.push({ key: res?.key || entry.key || null, input: entry.raw || "" });
+          added.push({ input, key: await d.addListEntry(item.entry) });
         } catch (e) {
-          failed.push({ input: entry.raw || entry.key || "", error: e instanceof Error ? e.message : String(e) });
+          // One entry's failure (nothing of it stays tracked) does not stop the others.
+          failed.push({ input, key, error: e instanceof Error ? e.message : String(e), origins: neededOriginsOf(e) });
         }
       }
       return { added, skipped, failed };
@@ -546,22 +552,19 @@ export async function dispatchTool(name, args = {}, deps = DEFAULT_DISPATCH_DEPS
     }
     case "add_extension": {
       const input = requireString(args, "input");
-      const assetChoice = args && typeof args.assetName === "string" && args.assetName.trim()
-        ? { assetName: args.assetName.trim(), tag: typeof args.tag === "string" ? args.tag.trim() : "" }
+      const assetChoice = args.assetName !== undefined || args.tag !== undefined
+        ? { name: requireString(args, "assetName"), tag: requireString(args, "tag") }
         : null;
+      // addRepo assumes a forge project's instance is granted: its error for a missing one names no origins.
+      const parsed = parseSourceInput(input);
+      const missing = isForgeSource(parsed.source) ? await missingOriginsOf(forgeOrigins(parsed)) : [];
+      if (missing.length) return { added: false, ...permissionNeeded(missing) };
       try {
-        const res = await d.addRepo(input, assetChoice);
-        return { added: true, key: res?.key || null, result: res };
+        return { added: true, key: await d.addRepo(input, assetChoice) };
       } catch (e) {
-        if (e && Array.isArray(e.origins) && e.origins.length) {
-          return {
-            added: false,
-            needsPermission: true,
-            origins: e.origins,
-            message: `Host permission required (${e.origins.join(", ")}). Open Extainium Options to grant access.`,
-          };
-        }
-        throw e;
+        const origins = neededOriginsOf(e);
+        if (!origins.length) throw e;
+        return { added: false, ...permissionNeeded(origins) };
       }
     }
     case "install_update": {
@@ -640,18 +643,14 @@ export async function dispatchTool(name, args = {}, deps = DEFAULT_DISPATCH_DEPS
     case "track_installed": {
       const extensionId = requireString(args, "extensionId");
       try {
-        const res = await d.trackInstalled(extensionId);
-        return { tracked: true, result: res };
+        return { tracked: true, key: await d.trackInstalled(extensionId) };
       } catch (e) {
-        if (e && Array.isArray(e.origins) && e.origins.length) {
-          return {
-            tracked: false,
-            needsPermission: true,
-            origins: e.origins,
-            message: `Host permission required (${e.origins.join(", ")}). Open Extainium Options to grant access.`,
-          };
-        }
-        throw e;
+        const origins = neededOriginsOf(e);
+        if (!origins.length) throw e;
+        // The manager keeps a record that only waits for a host, so its card can ask for it.
+        const row = (await d.installedOverview()).find((r) => r.id === extensionId);
+        const key = row?.trackedKey || null;
+        return { tracked: !!key, key, ...permissionNeeded(origins) };
       }
     }
     case "remove_extension": {
