@@ -16,6 +16,7 @@ import {
 import { setTheme, startTheme } from "./theme.js";
 import { pageListing } from "./lib/pages.js";
 import { PAGE_BUTTON_PERMISSIONS, PAGE_NATIVE_KEY, getPageButtonNative, pageButtonGranted } from "./page-button.js";
+import { MCP_SETTINGS_KEY, getMcpSettings, regenerateMcpToken, setMcpSettings } from "./lib/mcp-bridge.js";
 import { addListEntry, previewList, saveList } from "./lib/manager.js";
 import { checkListFileSize, entryLabel, entrySourceLabel } from "./lib/sharelist.js";
 import { listImportCounts, listImportOrigins, listImportSession } from "./ui-logic.js";
@@ -2120,6 +2121,120 @@ chrome.storage.onChanged.addListener((changes, area) => {
 chrome.permissions.onAdded.addListener(() => showPageButton());
 chrome.permissions.onRemoved.addListener(() => showPageButton());
 showPageButton().catch((e) => say("pageButtonStatus", e.message, true));
+
+// ---- MCP server (opt-in local bridge) ----
+function formatMcpStatus(st, mcp) {
+  if (!mcp.enabled) return "Disabled.";
+  if (!st || !st.state) return `Enabled on 127.0.0.1:${mcp.port}.`;
+  if (st.state === "connected") return `Connected to local MCP adapter on 127.0.0.1:${st.port}.`;
+  if (st.state === "connecting") return `Connecting to 127.0.0.1:${st.port}…`;
+  return st.lastError
+    ? `Waiting for local MCP adapter (${st.lastError}).`
+    : `Waiting for local MCP adapter on 127.0.0.1:${st.port}.`;
+}
+
+async function showMcpSettings() {
+  const mcp = await getMcpSettings();
+  $("mcpEnabled").checked = mcp.enabled;
+  $("mcpAllowMutations").checked = mcp.allowMutations;
+  $("mcpAllowMutations").disabled = !mcp.enabled;
+  $("mcpPort").value = String(mcp.port);
+  $("mcpToken").value = mcp.token || "";
+  $("mcpCopyToken").disabled = !mcp.token;
+  $("mcpCopyConfig").disabled = !mcp.token;
+  $("mcpReconnect").disabled = !mcp.enabled;
+  let st = null;
+  try {
+    st = await chrome.runtime.sendMessage({ type: "mcp-status" });
+  } catch {
+    st = null;
+  }
+  say("mcpStatus", formatMcpStatus(st, mcp), false);
+}
+
+$("mcpEnabled").addEventListener("change", (e) => {
+  const on = e.currentTarget.checked;
+  act(null, async () => {
+    const mcp = await setMcpSettings({ enabled: on });
+    await showMcpSettings();
+    return mcp.enabled ? `MCP bridge enabled on 127.0.0.1:${mcp.port}.` : "MCP bridge disabled.";
+  }, "mcpStatus");
+});
+
+$("mcpAllowMutations").addEventListener("change", (e) => {
+  const allowMutations = e.currentTarget.checked;
+  act(null, async () => {
+    await setMcpSettings({ allowMutations });
+    await showMcpSettings();
+    return allowMutations ? "Mutating MCP tools enabled." : "MCP bridge set to read-only.";
+  }, "mcpStatus");
+});
+
+$("mcpPortForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  act(null, async () => {
+    const mcp = await setMcpSettings({ port: $("mcpPort").value });
+    await showMcpSettings();
+    return `MCP port saved (${mcp.port}).`;
+  }, "mcpStatus");
+});
+
+$("mcpCopyToken").addEventListener("click", () => {
+  act(null, async () => {
+    const token = $("mcpToken").value;
+    if (!token) throw new Error("Enable the MCP bridge first to generate a token.");
+    await navigator.clipboard.writeText(token);
+    return "Bearer token copied to clipboard.";
+  }, "mcpStatus");
+});
+
+$("mcpRegenToken").addEventListener("click", () => {
+  act(null, async () => {
+    await regenerateMcpToken();
+    await showMcpSettings();
+    return "Bearer token regenerated. Update your MCP client configuration.";
+  }, "mcpStatus");
+});
+
+$("mcpReconnect").addEventListener("click", () => {
+  act(null, async () => {
+    const st = await chrome.runtime.sendMessage({ type: "mcp-reconnect" });
+    if (st && st.error) throw new Error(st.error);
+    const mcp = await getMcpSettings();
+    return formatMcpStatus(st, mcp);
+  }, "mcpStatus");
+});
+
+$("mcpCopyConfig").addEventListener("click", () => {
+  act(null, async () => {
+    const mcp = await getMcpSettings();
+    if (!mcp.token) throw new Error("Enable the MCP bridge first to generate a token.");
+    const snippet = JSON.stringify({
+      mcpServers: {
+        extainium: {
+          command: "node",
+          args: ["/path/to/extainium/mcp/server.js"],
+          env: {
+            EXTAINIUM_MCP_PORT: String(mcp.port),
+            EXTAINIUM_MCP_TOKEN: mcp.token,
+          },
+        },
+      },
+    }, null, 2);
+    await navigator.clipboard.writeText(snippet);
+    return "MCP client config snippet copied. Replace /path/to/extainium with your local checkout path.";
+  }, "mcpStatus");
+});
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && MCP_SETTINGS_KEY in changes) showMcpSettings().catch((e) => say("mcpStatus", e.message, true));
+});
+chrome.runtime.onMessage?.addListener((msg) => {
+  if (msg && msg.type === "mcp-status-changed") {
+    getMcpSettings().then((mcp) => say("mcpStatus", formatMcpStatus(msg.status, mcp), Boolean(msg.status && msg.status.lastError))).catch(() => {});
+  }
+});
+showMcpSettings().catch((e) => say("mcpStatus", e.message, true));
 
 // The popup's Update all (and a row's Update that needs host access) opens
 // this page at #update=<token> (popup.js): the popup dies at a permission or
