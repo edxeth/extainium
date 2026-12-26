@@ -73,6 +73,9 @@ export const isReleasePreview = (data) => ["github", "forge", "customUrl"].inclu
 // there is none (a store item, or a release without a package file).
 export const previewChoice = (data, assetName) => (isReleasePreview(data) && assetName ? { name: assetName, tag: data.release.tag } : null);
 
+// Call before the first await in a click handler to keep the user gesture.
+export const requestOrigins = (origins, required) => askOrigins((req) => chrome.permissions.request(req), origins, { required });
+
 // The Add preview after a lookup (options.js runPreview): data: previewAdd's
 // answer; kept: { assetName, needs } of the preview whose Allow access started
 // the lookup, else null; granted: whether the browser granted kept.needs.

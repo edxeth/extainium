@@ -10,8 +10,10 @@ rollback and history features in [#24](https://github.com/edxeth/extainium/pull/
 and for search, tags, sorting, health badges, bulk tracking and check
 schedules in [#25](https://github.com/edxeth/extainium/pull/25). They also
 contributed the new source and update options in
-[#26](https://github.com/edxeth/extainium/pull/26) and extension profiles, quick toggles and popup search in
-[#28](https://github.com/edxeth/extainium/pull/28), plus the security scanner and
+[#26](https://github.com/edxeth/extainium/pull/26),
+encrypted sync in [#27](https://github.com/edxeth/extainium/pull/27),
+extension profiles, quick toggles and popup search in
+[#28](https://github.com/edxeth/extainium/pull/28), and the security scanner and
 optional VirusTotal checks in [#29](https://github.com/edxeth/extainium/pull/29).
 
 ### Added
@@ -57,6 +59,10 @@ optional VirusTotal checks in [#29](https://github.com/edxeth/extainium/pull/29)
 - Save the set of enabled extensions as a profile in **Installed**. Apply
   it there or from the popup. If the browser refuses a change, Extainium
   stops, names the extension and shows how many changes it already made.
+- In **Files & settings**, save an encrypted backup to a file or sync it
+  through a secret GitHub Gist or an HTTPS WebDAV server. Preview a remote
+  backup before importing it. Keep your passphrase safe: you need it to
+  restore the backup, including your signing keys.
 
 ### Changed
 
