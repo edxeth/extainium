@@ -190,29 +190,32 @@ test("the list import asks once for each host its new entries need, and counts e
 
 // Review F1 (P0): a v4 backup may bring update URLs that hold the token (userinfo, query), a
 // forge token (PR #26 finding 12; a cleared, empty one hides nothing) or a key; Export list leaves those records out and names them by key, never by the secret.
-test("records restored from a backup whose update URL holds the token, a forge token or a key are left out of the list", async () => {
+test("records restored from a backup whose update URL holds the token, a forge token, the VirusTotal key or a signing key are left out of the list", async () => {
   const env = profile();
   fakeGithub([]);
   const token = "github_pat_SYNTHETIC0123456789abcdef";
+  const vtKey = "vt-synthetic-0123456789abcdef";
   const forgeToken = "glpat-SYNTHETIC0123456789abcdef";
-  env.store.settings = { githubToken: token, forgeTokens: { "codeberg.org": "", "git.example.org": forgeToken } };
+  env.store.settings = { githubToken: token, vtApiKey: vtKey, forgeTokens: { "codeberg.org": "", "git.example.org": forgeToken } };
   const fileKey = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC+synthetic/key==";
   env.store[`filekey:${"e".repeat(32)}`] = fileKey;
-  const ids = ["a", "b", "c", "d", "f", "g"].map((c) => c.repeat(32));
+  const ids = ["a", "b", "c", "d", "f", "g", "h"].map((c) => c.repeat(32));
   const urls = [
     `https://user:${token}@example.org/u.xml`,
     `https://example.org/u.xml?access_token=${token}`,
     `https://example.org/u.xml?k=${encodeURIComponent(fileKey)}`,
     "https://someone@example.org/u.xml",
     "https://example.org/u.xml",
+    `https://example.org/u.xml?vt=${vtKey}`,
     `https://example.org/u.xml?private_token=${forgeToken}`,
   ];
   const backup = JSON.stringify({ format: "extainium-backup", version: 4, repos: [], keys: {}, fileKeys: {},
     sources: ids.map((id, i) => ({ source: "updateUrl", id, updateUrl: urls[i], name: null, installed: null })) });
   await importBackup(backup);
-  assert.equal(repoKeys(env).length, 6, "the backup import keeps them");
+  assert.equal(repoKeys(env).length, 7, "the backup import keeps them");
   const text = await exportList();
   assert.ok(!text.includes(token), "the token is not in the list");
+  assert.ok(!text.includes(vtKey));
   assert.ok(!text.includes(forgeToken), "the forge token is not in the list");
   assert.ok(!text.includes(fileKey) && !text.includes(encodeURIComponent(fileKey)), "the key is not in the list");
   assert.ok(!text.includes("someone@"));
@@ -222,10 +225,10 @@ test("records restored from a backup whose update URL holds the token, a forge t
   assert.deepEqual(saved.omitted, [
     { key: `url:${ids[0]}`, reason: "secret" }, { key: `url:${ids[1]}`, reason: "secret" },
     { key: `url:${ids[2]}`, reason: "secret" }, { key: `url:${ids[3]}`, reason: "credentials" },
-    { key: `url:${ids[5]}`, reason: "secret" },
+    { key: `url:${ids[5]}`, reason: "secret" }, { key: `url:${ids[6]}`, reason: "secret" },
   ]);
   const file = new TextDecoder().decode(env.files.get(1).bytes);
-  assert.ok(!file.includes(token) && !file.includes(forgeToken));
+  assert.ok(!file.includes(token) && !file.includes(vtKey) && !file.includes(forgeToken));
 });
 
 // Review F2: export and check read no add in progress: they wait for it, so they see its

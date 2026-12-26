@@ -1,7 +1,7 @@
 import {
-  addRepo, applyProfile, canBulkTrack, checkAll, checkRepo, chooseAsset, clearRollbackCache, clearUpdateHistory, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
+  VT_ORIGIN, addRepo, applyProfile, canBulkTrack, checkAll, checkRepo, checkVirusTotal, chooseAsset, clearRollbackCache, clearUpdateHistory, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
   getPinnedExtensions, getProfiles, getUpdateHistory, handOffState, importBackup, installFile, installRelease, installRollback, installUpdate, installedOverview, linkInstalledToGithub, listRollbackBuilds, previewAdd, refreshBadge,
-  removeProfile, removeRepo, saveBackup, saveCurrentProfile, saveEncryptedBackup, setCheckInterval, setExtensionEnabled, setForgeToken, setGithubToken, setPrereleases, setTags, setTemplate, setTrackRolling, takeUpdateRequest, togglePinExtension, trackAllUnmanaged, trackInstalled, trackInstalledFile, trackedView,
+  removeProfile, removeRepo, saveBackup, saveCurrentProfile, saveEncryptedBackup, setCheckInterval, setExtensionEnabled, setForgeToken, setGithubToken, setPrereleases, setTags, setTemplate, setTrackRolling, setVtApiKey, takeUpdateRequest, togglePinExtension, trackAllUnmanaged, trackInstalled, trackInstalledFile, trackedView,
   whenQueued, setMinReleaseAge, setPaused,
 } from "./lib/manager.js";
 import { getRepo, getSettings, MAX_TAG_LENGTH, MAX_TAGS_PER_RECORD, normalizeTags } from "./lib/store.js";
@@ -20,8 +20,8 @@ import { PAGE_BUTTON_PERMISSIONS, PAGE_NATIVE_KEY, getPageButtonNative, pageButt
 import { addListEntry, previewList, saveList } from "./lib/manager.js";
 import { checkListFileSize, entryLabel, entrySourceLabel } from "./lib/sharelist.js";
 import { listImportCounts, listImportOrigins, listImportSession } from "./ui-logic.js";
-import { dismissAccessReview } from "./lib/manager.js";
-import { accessReviewOf, accessReviewText, resumeInstall, rollbackBlocked, rollbackReviewOf } from "./ui-logic.js";
+import { dismissAccessReview, dismissSecurityReview } from "./lib/manager.js";
+import { accessReviewOf, accessReviewText, isSecurityReview, resumeInstall, reviewText, rollbackBlocked, rollbackReviewOf, securityReviewOf, securityReviewText } from "./ui-logic.js";
 import { storeLinks } from "./ui-logic.js";
 
 const $ = (id) => document.getElementById(id);
@@ -417,22 +417,38 @@ function accessNotice(v, review, title, needs) {
     h("p", {}, h("strong", {}, `${title} ${review.version} asks for more access than ${review.fromVersion}.`), " ", accessReviewText(review)),
     h("p", { className: "hint" }, "Install anyway opens the browser's Add extension prompt. It shows the browser's own warnings, which leave out permissions that have none (such as storage). In upstream Chromium, Add grants this version's access, except sites you withheld and file access you have not allowed, and an extension that was off stays off."),
     h("div", { className: "card-actions" },
-      h("button", {
-        "data-ctl": "access-install", "aria-label": `Install ${title} ${review.version} anyway`,
-        onclick: () => {
-          const asked = requestOrigins(review.rollbackId ? [] : needs, false);
-          cardAct(key, async (progress) => {
-            await asked;
-            const res = await resumeInstall(v, review, progress, { installRelease, installRollback });
-            if (res && res.accessReview) holdReview(key, res.accessReview);
-            return null;
-          }, "Install anyway");
-        },
-      }, "Install anyway"),
-      h("button", { "data-ctl": "access-dismiss", "aria-label": `Not now for ${title}`, onclick: (e) => act(e.currentTarget, async () => {
-        if (review.rollbackId) rollbackReviews.delete(key);
-        else await dismissAccessReview(key);
-      }, { card: key }) }, "Not now")));
+      h("button", { "data-ctl": "access-install", "aria-label": `Install ${title} ${review.version} anyway`, onclick: () => installReviewed(v, review, needs) }, "Install anyway"),
+      h("button", { "data-ctl": "access-dismiss", "aria-label": `Not now for ${title}`, onclick: (e) => dismissReview(key, review, e) }, "Not now")));
+}
+
+// The scan of the build v's card asks about needs a confirmation (review:
+// ui-logic securityReviewOf): what it found, and Install anyway, which counts
+// for that one CRX, or Cancel.
+function securityNotice(v, review, title, needs) {
+  const { key } = v;
+  return h("div", { className: "notice" },
+    h("p", {}, h("strong", {}, `Check ${title} ${review.version} before you install it.`), ` ${securityReviewText(review)}`),
+    review.findings.length ? h("ul", { className: "security-findings" }, review.findings.map((f) => h("li", {}, `[${f.severity}] ${f.message} (${f.file})`))) : null,
+    review.acceptedAccess ? h("p", {}, `You already agreed to its new access. ${accessReviewText(review.acceptedAccess)}`) : null,
+    h("div", { className: "card-actions" },
+      h("button", { "data-ctl": "security-accept", "aria-label": `Install ${title} ${review.version} anyway despite security risk`, onclick: () => installReviewed(v, review, needs) }, "Install anyway"),
+      h("button", { "data-ctl": "security-cancel", "aria-label": `Cancel install of ${title}`, onclick: (e) => dismissReview(key, review, e) }, "Cancel")));
+}
+
+// Install anyway on review, shown on v's card. A cached build needs no host.
+function installReviewed(v, review, needs) {
+  const asked = requestOrigins(review.rollbackId ? [] : needs, false);
+  cardAct(v.key, async (progress) => {
+    await asked;
+    return holdReview(v.key, await resumeInstall(v, review, progress, { installRelease, installRollback }));
+  }, "Install anyway");
+}
+
+function dismissReview(key, review, e) {
+  act(e.currentTarget, async () => {
+    if (review.rollbackId) rollbackReviews.delete(key);
+    else await (isSecurityReview(review) ? dismissSecurityReview : dismissAccessReview)(key);
+  }, { card: key });
 }
 
 // Install handed to the browser and not confirmed yet: still downloading, or
@@ -510,6 +526,48 @@ const sourceLatestDd = (shown, unknown) => shown && !shown.note
 
 const checkedAt = (record) => (record.checkedAt ? new Date(record.checkedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "never");
 
+let vtKeyConfigured = false;
+
+function securitySection(rep, key, title) {
+  if (!rep) return null;
+  const tone = rep.riskLevel === "critical" || rep.riskLevel === "high" ? "err" : rep.riskLevel === "low" && rep.coverage ? "ok" : "warn";
+  const { coverage } = rep;
+  const omissions = coverage && [
+    coverage.oversized && `${coverage.oversized} too large`,
+    coverage.overLimit && `${coverage.overLimit} beyond the file limit`,
+    coverage.failed && `${coverage.failed} unreadable`,
+  ].filter(Boolean);
+  const assessment = !coverage ? "coverage unknown" : rep.riskLevel === "incomplete" ? "incomplete" : `${rep.riskLevel} risk`;
+  // The line below the badge already counts the skipped files.
+  const found = rep.findings.filter((f) => f.category !== "coverage");
+  const topFindings = found.slice(0, 6);
+  const vtText = rep.vt && rep.vt.enabled
+    ? (rep.vt.found ? `VirusTotal: ${rep.vt.malicious} malicious, ${rep.vt.suspicious} suspicious` : "VirusTotal: hash not seen yet")
+    : null;
+  return h("div", { className: "security-scan" },
+    h("p", { className: `security-badge ${tone}` },
+      `${key ? "Security scan" : `Scan of ${title}`}: ${assessment} (${plural(found.length, "finding", "findings")}, ${(rep.externalDomains || []).length} external domains)`),
+    omissions?.length ? h("p", { className: "hint warn" },
+      `Checked ${plural(rep.jsFileCount, "JavaScript file", "JavaScript files")}. Skipped: ${omissions.join(", ")}.`) : null,
+    rep.diff && rep.diff.riskIncreased ? h("p", { className: "hint warn" }, "Risk level increased compared to the previously installed build.") : null,
+    topFindings.length ? h("ul", { className: "security-findings" }, topFindings.map((f) => h("li", {}, `[${f.severity}] ${f.message}`))) : null,
+    vtText ? h("p", { className: "meta" }, vtText) : null,
+    key && vtKeyConfigured
+      ? h("div", { className: "card-actions" },
+          h("button", {
+            "data-ctl": "vt-check",
+            "aria-label": `Check VirusTotal hash for ${title}`,
+            onclick: (e) => {
+              const asked = requestOrigins([VT_ORIGIN], true);
+              act(e.currentTarget, async () => {
+                await asked;
+                await checkVirusTotal(key, rep.sha256);
+              }, { card: key });
+            },
+          }, "Check VirusTotal"))
+      : null);
+}
+
 function card(v) {
   const { key, record, latest, ext, state, pendingInstall } = v;
   const status = cardStatus.get(key) || {};
@@ -522,10 +580,10 @@ function card(v) {
   const titleId = `title-${key}`;
   const identity = state === "identity-change";
   const link = releases ? null : storeLinks(v);
-  // An update held for more access: its notice holds the install actions.
+  // An update held for a review: its notice holds the install actions.
   // Also on a held-back card for a release picked under More, and for a release
-  // other than an installable latest (accessReviewOf decides).
-  const review = !identity ? rollbackReviewOf(v, rollbackReviews.get(key), rollbackByRepo.get(key) || []) || accessReviewOf(v) : null;
+  // other than an installable latest (accessReviewOf and securityReviewOf decide).
+  const review = !identity ? rollbackReviewOf(v, rollbackReviews.get(key), rollbackByRepo.get(key) || []) || securityReviewOf(v) || accessReviewOf(v) : null;
   const installLabel = installLabelFor(v, review);
   // A migration that could not convert the pattern asks for the asset again: a
   // to-do on the "No asset" card, not a failed check. Once a template is set it is stale.
@@ -643,6 +701,7 @@ function card(v) {
       h("div", { className: "latest" }, h("dt", {}, "Latest"), latestDd)),
     holdLine(v),
     whatsNew(v, title),
+    securitySection(v.securityReport, key, title),
     state === "ambiguous"
       ? h("div", { className: "candidates" }, h("p", { className: "meta" }, "Several assets match. Pick the one to install:"),
           latest.candidates.map((a) => h("button", { className: "asset", "data-ctl": `asset-${a.name}`, onclick: (e) => act(e.currentTarget, () => chooseAsset(key, a.name, latest.tag), { card: key }) },
@@ -662,7 +721,7 @@ function card(v) {
     status.text ? h("p", { className: "card-status" }, status.busy ? h("span", { className: "spinner", "aria-hidden": "true" }) : null, status.text) : null,
     !status.busy && !status.text && pendingInstall ? pendingLine(v, title) : null,
     live ? errorLine("card-error", live) : null,
-    review && !status.busy ? accessNotice(v, review, title, needs) : null,
+    review && !status.busy ? (isSecurityReview(review) ? securityNotice : accessNotice)(v, review, title, needs) : null,
     (releases && !record.template) || installLabel
       ? h("div", { className: "card-actions" },
           releases && !record.template ? h("button", { className: "primary", "data-ctl": "choose-main", "aria-label": `Choose asset for ${title}`, onclick: () => openPicker(key) }, "Choose asset") : null,
@@ -675,9 +734,7 @@ function card(v) {
                   const asked = requestOrigins(needs, false);
                   cardAct(key, async (progress) => {
                     await asked;
-                    const res = await installRelease(key, undefined, progress);
-                    if (res && res.accessReview) announce(accessReviewText(res.accessReview));
-                    return null;
+                    return holdReview(key, await installRelease(key, undefined, progress));
                   }, installLabel);
                 },
               }, installLabel)
@@ -725,15 +782,19 @@ function cardBadges(v) {
 
 const rollbackByRepo = new Map();
 const rollbackChoice = new Map();
-// Rollbacks held for more access: key -> installRollback's accessReview, which
-// names the cached build. Only while this page is open; the record's own
-// accessReview is about the source's builds.
+// Rollbacks held for a review: key -> installRollback's accessReview or
+// securityReview, which names the cached build. Only while this page is open;
+// the record's own reviews are about the source's builds.
 const rollbackReviews = new Map();
 
-// An install stopped for more access: the card's notice shows what is new.
-function holdReview(key, review) {
+// res: an install's result. One stopped for a review is announced; the card's
+// notice shows it. Returns null, cardAct's empty status.
+function holdReview(key, res) {
+  const review = res.securityReview || res.accessReview;
+  if (!review) return null;
   if (review.rollbackId) rollbackReviews.set(key, review);
-  announce(accessReviewText(review));
+  announce(reviewText(review));
+  return null;
 }
 
 function rollbackControls(v, title) {
@@ -750,10 +811,7 @@ function rollbackControls(v, title) {
   if (options.some((o) => o.value === rollbackChoice.get(key))) select.value = rollbackChoice.get(key);
   const button = h("button", {
     "data-ctl": "rollback-install", "aria-label": `Roll back ${title} to selected cached build`,
-    onclick: () => cardAct(key, (progress) => installRollback(key, select.value, progress).then((res) => {
-      if (res && res.accessReview) holdReview(key, res.accessReview);
-      return null;
-    }), "Roll back"),
+    onclick: () => cardAct(key, async (progress) => holdReview(key, await installRollback(key, select.value, progress)), "Roll back"),
   }, "Roll back");
   const hint = h("p", { className: "hint field-hint", id: `rollback-hint-${key}` });
   // A build the browser would refuse has its reason in place of the button.
@@ -785,11 +843,7 @@ function olderReleases(key, record, title) {
     h("div", { className: "field" }, select,
       h("button", {
         "data-ctl": "release-install", "aria-label": `Install selected release of ${title}`,
-        onclick: () => cardAct(key, (progress) => installRelease(key, select.value, progress).then((res) => {
-          // Held for access: the card's notice shows what is new.
-          if (res && res.accessReview) announce(accessReviewText(res.accessReview));
-          return null;
-        }), "Install"),
+        onclick: () => cardAct(key, async (progress) => holdReview(key, await installRelease(key, select.value, progress)), "Install"),
       }, "Install")));
 }
 
@@ -1356,7 +1410,8 @@ async function renderHistory() {
 }
 
 async function renderNow() {
-  const [view, cachedBuilds] = await Promise.all([trackedView(), listRollbackBuilds().catch(() => [])]);
+  const [view, settings, cachedBuilds] = await Promise.all([trackedView(), getSettings(), listRollbackBuilds().catch(() => [])]);
+  vtKeyConfigured = !!settings.vtApiKey.trim();
   rollbackByRepo.clear();
   for (const b of cachedBuilds) {
     const list = rollbackByRepo.get(b.repoKey) || [];
@@ -1389,7 +1444,6 @@ async function renderNow() {
   renderKeyChoice(view, fileKeys);
   renderFileKeys(fileKeys);
   const { lastCheck, rateLimit } = await chrome.storage.local.get(["lastCheck", "rateLimit"]);
-  const settings = await getSettings();
   renderSchedule(settings, lastCheck, view);
   // After the reset time the stored count is stale: say so, and re-render at the reset.
   clearTimeout(rateTimer);
@@ -1652,6 +1706,7 @@ function fileInstallAdded(info) {
 let fileResult = null;
 $("fileInstall").addEventListener("click", (e) =>
   act(e.currentTarget, async (wait) => {
+    $("fileScan").replaceChildren();
     const file = $("fileInput").files[0];
     if (!file) {
       say("fileStatus", "Choose a .crx or .zip file first.", true);
@@ -1660,6 +1715,7 @@ $("fileInstall").addEventListener("click", (e) =>
     const signWith = $("fileKey").value || null;
     const bytes = new Uint8Array(await file.arrayBuffer());
     const res = await whenQueued(wait, () => installFile(bytes, file.name, signWith));
+    $("fileScan").replaceChildren(securitySection(res.securityReport, null, file.name));
     // A zip installed without a repo keeps its key in the file-key store; tracking takes it
     // from there, so the page does not hold on to the private key.
     fileResult = res.repoKey ? res : { ...res, keyPkcs8: null };
@@ -1729,6 +1785,17 @@ $("fileTrackForm").addEventListener("submit", (e) => {
 
 getSettings().then((s) => {
   $("token").value = s.githubToken;
+  $("vtKey").value = s.vtApiKey;
+});
+$("vtKeyForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const val = $("vtKey").value.trim();
+  const asked = val ? requestOrigins([VT_ORIGIN], false) : Promise.resolve(true);
+  act(e.submitter, async () => {
+    await asked;
+    await setVtApiKey(val);
+    return val ? "VirusTotal API key saved." : "VirusTotal API key cleared (feature disabled).";
+  }, "vtKeyStatus");
 });
 if ($("listSearch")) {
   $("listSearch").addEventListener("input", (e) => {
@@ -2212,5 +2279,5 @@ async function updateRequestedKeys(token, show, close) {
   const status = promptStopped
     ? "Updates paused. Wait for the browser to finish this installation or answer its prompt before updating the rest"
     : "Updates finished";
-  show(`${status}${skipped ? `; ${plural(skipped, "extension had", "extensions had")} nothing to update any more` : ""}${held ? `; ${plural(held, "update wants", "updates want")} new access and waits on its card` : ""}. A card that failed says why.`, close);
+  show(`${status}${skipped ? `; ${plural(skipped, "extension had", "extensions had")} nothing to update any more` : ""}${held ? `; ${plural(held, "update waits", "updates wait")} for your review on the card` : ""}. A card that failed says why.`, close);
 }
