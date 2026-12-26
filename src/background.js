@@ -7,11 +7,11 @@ import {
   HOLD_ALARM, SWEEP_ALARM, checkAll, confirmOwnInstall, handleExtensionInstalled, handleExtensionUninstalled, noteDownloadChanged, reconcileInstalls, refreshBadge,
   releaseUnusedOrigins, sweepDownloads, trackSelf,
 } from "./lib/manager.js";
-import { INSTALL_PREFIX, REPO_PREFIX } from "./lib/store.js";
+import { getSettings, INSTALL_PREFIX, REPO_PREFIX } from "./lib/store.js";
 import { MCP_RECONNECT_ALARM, MCP_SETTINGS_KEY, createMcpBridge } from "./lib/mcp-bridge.js";
 
 const ALARM = "check-updates";
-const PERIOD_MINUTES = 6 * 60;
+const DEFAULT_PERIOD_MINUTES = 6 * 60;
 const mcpBridge = createMcpBridge({
   onStatusChange: (status) => {
     try {
@@ -24,11 +24,26 @@ const mcpBridge = createMcpBridge({
 });
 const syncMcp = (opts) => step("sync MCP bridge", () => mcpBridge.sync(opts))();
 
-async function ensureAlarm() {
-  if (!(await chrome.alarms.get(ALARM))) {
-    await chrome.alarms.create(ALARM, { delayInMinutes: 1, periodInMinutes: PERIOD_MINUTES });
+async function ensureAlarm(force = false) {
+  const { checkIntervalHours = 6 } = await getSettings();
+  if (checkIntervalHours === 0) {
+    await chrome.alarms.clear(ALARM);
+    return;
+  }
+  const periodInMinutes = Math.max(60, Number(checkIntervalHours) * 60 || DEFAULT_PERIOD_MINUTES);
+  const existing = await chrome.alarms.get(ALARM);
+  if (force || !existing || existing.periodInMinutes !== periodInMinutes) {
+    await chrome.alarms.create(ALARM, { delayInMinutes: 1, periodInMinutes });
   }
 }
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.settings) {
+    const prev = changes.settings.oldValue?.checkIntervalHours;
+    const next = changes.settings.newValue?.checkIntervalHours;
+    if (prev !== next) ensureAlarm(true).catch((e) => console.error("[Extainium] update alarm schedule:", e));
+  }
+});
 
 // Runs fn, logging its failure, so one failed step does not stop the next.
 const step = (what, fn) => () => Promise.resolve().then(fn).catch((e) => console.error(`[Extainium] ${what}:`, e));

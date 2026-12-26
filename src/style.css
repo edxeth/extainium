@@ -540,6 +540,20 @@ html:has(.sheet[open]) { overflow: hidden; }
 
 /* Inline status line under the control that raised it. */
 .inline-status { font-size: var(--fs-sm); color: var(--fg); overflow-wrap: anywhere; }
+#trackAllStatus:not(:empty) { white-space: pre-line; margin-block-end: 12px; }
 .inline-status:empty { display: none; }
 .inline-status.error { background: var(--err-tint); color: var(--err); border-radius: var(--r-md); padding: 8px 12px; }
 .add .inline-status, #tokenForm .inline-status, .subgroup .inline-status { margin-block-start: 8px; }
+
+.list-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 10px; align-items: center; }
+.list-toolbar input[type="search"] { flex: 1 1 200px; min-inline-size: 0; }
+.list-toolbar select { flex: 0 1 auto; }
+.installed-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-block-end: 8px; }
+.installed-bar .meta { margin: 0; }
+.tag-row { display: flex; flex-wrap: wrap; gap: 6px; margin-block-start: 6px; }
+.tag-chip { font-size: var(--fs-xs); padding: 2px 8px; border-radius: 999px; background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }
+.health-badge { font-size: var(--fs-xs); padding: 2px 8px; border-radius: 999px; font-weight: 600; }
+.health-badge.warn { background: var(--warn-tint, rgba(217, 119, 6, 0.14)); color: var(--warn, #b45309); }
+.health-badge.err { background: var(--err-tint); color: var(--err); }
+.history-row { padding: 6px 0; border-bottom: 1px solid var(--border); font-size: var(--fs-sm); }
+.history-row:last-child { border-bottom: none; }

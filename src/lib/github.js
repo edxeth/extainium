@@ -4,6 +4,7 @@
 // The token is sent only to api.github.com (fetchFrom drops it on a hop to
 // another origin).
 
+import { extractExpectedSha256, verifySha256 } from "./integrity.js";
 import { fetchFrom } from "./net.js";
 import { simplifyReleases } from "./releases.js";
 
@@ -249,21 +250,12 @@ async function getBytes(url, init, what) {
   }
 }
 
-export function sha256Hex(bytes) {
-  return crypto.subtle.digest("SHA-256", bytes).then((h) =>
-    Array.from(new Uint8Array(h), (b) => b.toString(16).padStart(2, "0")).join("")
-  );
-}
-
-// Downloads a release asset and checks it against GitHub's digest ("sha256:<hex>").
+// Downloads a release asset and checks it against GitHub's digest ("sha256:<hex>"),
+// when GitHub publishes one (asset.digest; older assets have none).
 export async function downloadAsset(asset) {
   const bytes = await getBytes(asset.url, {}, asset.name);
-  if (asset.digest) {
-    const [algo, want] = asset.digest.split(":");
-    if (algo !== "sha256") throw new Error(`verify ${asset.name}: unsupported digest "${asset.digest}"`);
-    const got = await sha256Hex(bytes);
-    if (got !== want) throw new Error(`verify ${asset.name}: sha256 ${got} does not match GitHub digest ${want}`);
-  }
+  const expected = extractExpectedSha256(asset);
+  if (expected) await verifySha256(bytes, expected, asset.name, "GitHub digest");
   return bytes;
 }
 

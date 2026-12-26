@@ -215,6 +215,14 @@ export function accessIncrease(before, after) {
 
 export const isEmptyAccess = (a) => !listOf(a, "permissions").length && !listOf(a, "hosts").length && !listOf(a, "scripts").length;
 
+// Bidirectional permission/host/script diff between two access objects.
+export function accessDiff(before, after) {
+  return {
+    added: accessIncrease(before, after),
+    removed: accessIncrease(after, before),
+  };
+}
+
 // True when accepted (an increase the user agreed to) includes all of increase.
 export const coversAccess = (accepted, increase) => isEmptyAccess(accessIncrease(accepted, increase));
 

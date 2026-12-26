@@ -2,7 +2,7 @@
 // the node tests cover them (test/ui-logic.test.js). Imports only from lib/.
 
 import { CWS_ORIGINS, EDGE_UPDATE_URL, originOf, parseSourceInput } from "./lib/sources.js";
-import { sameVersion } from "./lib/releases.js";
+import { compareVersions, isExtensionVersion, sameVersion } from "./lib/releases.js";
 import { describeAccess } from "./lib/access.js";
 import { forgeOrigins, isForgeSource, isReleaseSource } from "./lib/forges.js";
 import { pageListing } from "./lib/pages.js";
@@ -103,8 +103,11 @@ export const plural = (n, one, many) => `${n} ${new Intl.PluralRules("en").selec
 // The pages' last-check line: when checkAll last ran (lastCheck.at, or null
 // before the first) and how many cards show an error now (checkErrorCount).
 // when(at) formats the time.
-export function checkLine(lastCheck, view, when) {
-  if (!lastCheck) return "Not checked yet. Checks run every 6 hours.";
+export function checkLine(lastCheck, view, when, hours) {
+  if (!lastCheck) {
+    if (hours === 0) return "Not checked yet. Manual checks only.";
+    return `Not checked yet. Checks run every ${hours === 1 ? "hour" : `${hours} hours`}.`;
+  }
   const errors = checkErrorCount(view);
   return `Last checked ${when(lastCheck.at)}${errors ? ` · ${plural(errors, "error", "errors")}` : ""}`;
 }
@@ -607,6 +610,34 @@ export function accessReviewOf(v) {
   return v.canInstall && v.latest && sameVersion(v.latest.version, r.version) ? r : null;
 }
 
+// Why the browser would refuse cached build (listRollbackBuilds) for trackedView
+// entry v, with what the user can do, or null: Chromium installs no version
+// lower than the installed one. installRollback decides again at the install.
+// selfId: chrome.runtime.id; uninstalling Extainium would delete the cache.
+export function rollbackBlocked(v, build, selfId) {
+  if (!v.ext || v.ext.id !== build.extensionId || !isExtensionVersion(build.version) || !isExtensionVersion(v.ext.version)) return null;
+  if (compareVersions(build.version, v.ext.version) >= 0) return null;
+  const why = `The browser does not install ${build.version} over the newer ${v.ext.version}.`;
+  return isSelfEntry(v, selfId) ? why
+    : `${why} To go back, uninstall the extension on the browser's extensions page first, which deletes its data, then roll back here. Remove on this card would delete the cached builds too.`;
+}
+
+// review (installRollback's accessReview, or undefined) while v's card shows
+// it, else null: the extension still runs the version it was compared with and
+// its build is still in builds (listRollbackBuilds of v).
+export function rollbackReviewOf(v, review, builds) {
+  if (!review || v.state === "identity-change" || !v.ext || v.ext.id !== review.extensionId || !sameVersion(v.ext.version, review.fromVersion)) return null;
+  return builds.some((b) => b.id === review.rollbackId) ? review : null;
+}
+
+// "Install anyway" on review, shown on v's card: installs the build it is
+// about, agreeing to its access. A rollback's is the cached build the user
+// picked, never the source's build of the same tag or version.
+export function resumeInstall(v, review, progress, { installRelease, installRollback }) {
+  if (review.rollbackId) return installRollback(v.key, review.rollbackId, progress, { acceptAccess: review });
+  return installRelease(v.key, isReleaseSource(v.source) ? review.tag : undefined, progress, { acceptAccess: review });
+}
+
 // True when v's latest build waits for an access review (accessReviewOf).
 function heldLatest(v) {
   const r = accessReviewOf(v);
@@ -702,4 +733,91 @@ export function listImportSession({ onChange = () => {} } = {}) {
       onChange();
     },
   };
+}
+
+// ---- Search, tags, sorting & health indicators ----
+
+export function collectTags(view) {
+  const set = new Set();
+  for (const v of view) {
+    for (const t of v.tags || []) set.add(t);
+  }
+  return [...set].sort((a, b) => a.localeCompare(b));
+}
+
+const STATUS_RANK = {
+  update: 0,
+  "not-applied": 1,
+  "identity-change": 2,
+  "not-offered": 3,
+  "no-asset": 4,
+  ambiguous: 5,
+  unknown: 6,
+  "check-failed": 7, // not a state: a "current" entry listGroupOf puts under attention
+  "not-installed": 8,
+  paused: 9,
+  waiting: 10,
+  current: 11,
+};
+
+// The entries of view that match query and carry tag, sorted by sort:
+// "default" (view order), "name", "status" (STATUS_RANK) or "updated" (newest
+// first: the latest release's publication date, else when a check first found
+// the latest version (latestSeen); entries with neither come last, newest
+// added first, since a check or an add is no update).
+export function filterAndSortView(view, { query = "", tag = "", sort = "default" } = {}) {
+  const q = String(query || "").trim().toLowerCase();
+  const tagLower = String(tag || "").trim().toLowerCase();
+  let list = view.filter((v) => {
+    if (tagLower && !(v.tags || []).includes(tagLower)) return false;
+    if (!q) return true;
+    const hay = [
+      v.title,
+      v.key,
+      v.repoName,
+      v.sourceLabel,
+      v.record?.extensionId,
+      ...(v.tags || []),
+    ].filter(Boolean).join(" ").toLowerCase();
+    return hay.includes(q);
+  });
+  if (sort === "name") {
+    list = [...list].sort((a, b) => (a.title || "").localeCompare(b.title || ""));
+  } else if (sort === "updated") {
+    const ts = (v) => {
+      const pubRaw = v.latest?.release?.publishedAt ?? v.latest?.publishedAt;
+      const pub = pubRaw ? Date.parse(pubRaw) : NaN;
+      return Number.isFinite(pub) ? pub : v.record?.latestSeen?.at ?? 0;
+    };
+    const added = (v) => v.record?.addedAt ?? 0;
+    list = [...list].sort((a, b) => ts(b) - ts(a) || added(b) - added(a) || (a.title || "").localeCompare(b.title || ""));
+  } else if (sort === "status") {
+    const rank = (v) => STATUS_RANK[v.state === "current" && listGroupOf(v) === "attention" ? "check-failed" : v.state] ?? 99;
+    list = [...list].sort((a, b) => rank(a) - rank(b) || (a.title || "").localeCompare(b.title || ""));
+  }
+  return list;
+}
+
+const BROAD_HOSTS = new Set(["<all_urls>", "*://*/*", "https://*/*", "http://*/*"]);
+const STALE_MS = 365 * 24 * 60 * 60 * 1000;
+
+export function extensionHealth(v, now = Date.now()) {
+  const badges = [];
+  if (v.record?.unavailable || v.state === "not-offered") {
+    badges.push({ kind: "delisted", label: "Delisted / unavailable", tone: "err" });
+  }
+  const pubRaw = v.latest?.release?.publishedAt ?? v.latest?.publishedAt;
+  const pubAt = pubRaw ? Date.parse(pubRaw) : NaN;
+  if (Number.isFinite(pubAt) && now - pubAt > STALE_MS) {
+    const years = Math.floor((now - pubAt) / STALE_MS);
+    badges.push({ kind: "stale", label: years >= 2 ? `Stale (${years}y)` : "Stale (1y+)", tone: "warn" });
+  }
+  const hosts = [
+    ...(v.ext?.hostPermissions || []),
+    ...(v.access?.hosts || []),
+  ];
+  if (hosts.some((h) => BROAD_HOSTS.has(h))) {
+    badges.push({ kind: "broad", label: "Broad site access", tone: "warn" });
+  }
+  return badges;
 }

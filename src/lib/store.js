@@ -23,7 +23,7 @@
 //                      without a repo; written once, moved to "key:" when tracked
 //   "install:<token>"  a CRX handed to the browser, until its install is
 //                      confirmed and its downloaded copy deleted (manager.js)
-//   "settings"         { githubToken, theme, observedScheme, minReleaseAgeDays }
+//   "settings"         { githubToken, theme, observedScheme, minReleaseAgeDays, checkIntervalHours }
 //   "schema"           storage format version (SCHEMA)
 // Every read-modify-write runs inside withStateLock, a Web Lock shared by the
 // service worker and the extension pages, so no write is based on a stale read.
@@ -296,9 +296,42 @@ export function patchRepo(key, patch) {
 // observedScheme: "light" | "dark" | null, what prefers-color-scheme reported
 // in the options page (a tab); the popup, whose own report can differ, uses it
 // while theme is "system".
+export const CHECK_INTERVAL_HOURS = [0, 1, 3, 6, 12, 24, 48, 168];
+
+// The supported interval that hours is: one of CHECK_INTERVAL_HOURS or its
+// decimal text ("6", as a select gives it). Throws naming any other value;
+// nothing is coerced, so null, "" and [6] are no interval.
+export function checkCheckIntervalHours(hours) {
+  const supported = CHECK_INTERVAL_HOURS.find((h) => h === hours || String(h) === hours);
+  if (supported === undefined) {
+    const error = new RangeError(`check interval must be one of ${CHECK_INTERVAL_HOURS.join(", ")} hours: ${show(hours)}`);
+    error.code = "INVALID_CHECK_INTERVAL";
+    throw error;
+  }
+  return supported;
+}
+
+export const MAX_TAGS_PER_RECORD = 10;
+export const MAX_TAG_LENGTH = 32;
+
+// tags trimmed, lowercase, without blanks and duplicates. Throws when a tag is
+// then longer than MAX_TAG_LENGTH or more than MAX_TAGS_PER_RECORD are left.
+export function normalizeTags(tags) {
+  if (!Array.isArray(tags)) return [];
+  const out = new Set();
+  for (const raw of tags) {
+    if (typeof raw !== "string") continue;
+    const tag = raw.trim().toLowerCase();
+    if (tag.length > MAX_TAG_LENGTH) throw new RangeError(`tags: a tag is longer than ${MAX_TAG_LENGTH} characters: ${show(tag)}`);
+    if (tag) out.add(tag);
+  }
+  if (out.size > MAX_TAGS_PER_RECORD) throw new RangeError(`tags: more than ${MAX_TAGS_PER_RECORD} different tags: ${out.size}`);
+  return [...out];
+}
+
 export async function getSettings() {
   const { settings } = await chrome.storage.local.get("settings");
-  return { githubToken: "", theme: "system", observedScheme: null, minReleaseAgeDays: 0, ...settings };
+  return { githubToken: "", theme: "system", observedScheme: null, minReleaseAgeDays: 0, checkIntervalHours: 6, ...settings };
 }
 
 export function setSettings(patch) {
@@ -443,8 +476,10 @@ export function migrateStorage() {
 // package last handed off) when the record has one; older backups lack it.
 // Optional in version 4 (older versions ignore them): paused: true on a
 // paused record (repos and sources), latestNotes { tag, text } on a GitHub
-// record, latestSeen { version, at } on a source record, and settings
-// { minReleaseAgeDays } when settings is given.
+// record, latestSeen { version, at } on a source record, tags (also an empty
+// list, so an import can clear them) on any record that has the field, and
+// settings { minReleaseAgeDays, checkIntervalHours } when settings is given
+// (checkIntervalHours absent in older backups).
 // Version 5 adds forges: the GitLab and Forgejo records [{ source, host,
 // path, template, includePrereleases, extensionId, installed, addedAt, and
 // the optional paused, latestNotes and lastAccess as on repos }]; their
@@ -455,6 +490,7 @@ export function migrateStorage() {
 export function makeBackup(records, keys, now = new Date(), fileKeys = {}, settings = null) {
   const paused = (r) => (r.paused ? { paused: true } : {});
   const notes = (r) => (r.latestNotes ? { latestNotes: { tag: r.latestNotes.tag, text: r.latestNotes.text } } : {});
+  const tagsOf = (r) => (Array.isArray(r.tags) ? { tags: normalizeTags(r.tags) } : {});
   const forges = records.filter((r) => isForgeSource(r.source));
   // A retained forge signing key (its record removed) needs version 5 too.
   const v5 = forges.length > 0 || Object.keys(keys).some((k) => parseForgeKey(k));
@@ -472,6 +508,7 @@ export function makeBackup(records, keys, now = new Date(), fileKeys = {}, setti
       addedAt: r.addedAt,
       ...paused(r),
       ...notes(r),
+      ...tagsOf(r),
       ...lastAccessOf(r),
     })),
     ...(v5 ? { forges: forges.map((r) => ({
@@ -485,6 +522,7 @@ export function makeBackup(records, keys, now = new Date(), fileKeys = {}, setti
       addedAt: r.addedAt,
       ...paused(r),
       ...notes(r),
+      ...tagsOf(r),
       ...lastAccessOf(r),
     })) } : {}),
     sources: records.filter((r) => sourceOf(r) !== "github" && !isForgeSource(r.source)).map((r) => ({
@@ -496,11 +534,17 @@ export function makeBackup(records, keys, now = new Date(), fileKeys = {}, setti
       addedAt: r.addedAt,
       ...paused(r),
       ...(r.latestSeen ? { latestSeen: { version: r.latestSeen.version, at: r.latestSeen.at } } : {}),
+      ...tagsOf(r),
       ...lastAccessOf(r),
     })),
     keys,
     fileKeys,
-    ...(settings ? { settings: { minReleaseAgeDays: settings.minReleaseAgeDays } } : {}),
+    ...(settings ? {
+      settings: {
+        minReleaseAgeDays: settings.minReleaseAgeDays,
+        ...(settings.checkIntervalHours !== undefined ? { checkIntervalHours: settings.checkIntervalHours } : {}),
+      },
+    } : {}),
   };
 }
 
@@ -576,6 +620,19 @@ function checkLatestNotes(where, notes) {
   return { latestNotes: { tag: notes.tag, text: notes.text } };
 }
 
+// tags of a backup record: {} when absent, else { tags } normalized. Throws naming where.
+function checkTags(where, tags) {
+  if (tags === undefined) return {};
+  if (!Array.isArray(tags) || !tags.every((t) => typeof t === "string")) {
+    throw new Error(`${where}: tags is not a list of strings: ${show(tags)}`);
+  }
+  try {
+    return { tags: normalizeTags(tags) };
+  } catch (e) {
+    throw new Error(`${where}: ${e.message}`);
+  }
+}
+
 // The CWS and update-URL records of a version 4 backup, as records.
 function parseSources(list, seen) {
   if (!Array.isArray(list)) throw new Error("import backup: sources is not a list");
@@ -609,6 +666,7 @@ function parseSources(list, seen) {
       }),
       ...checkPaused(where, s.paused),
       ...checkLatestSeen(where, s.latestSeen),
+      ...checkTags(where, s.tags),
       ...checkLastAccess(where, s.lastAccess),
     };
   });
@@ -652,6 +710,7 @@ function parseForges(list, seen) {
       installed: checkInstalled(where, f.installed),
       ...checkPaused(where, f.paused),
       ...checkLatestNotes(where, f.latestNotes),
+      ...checkTags(where, f.tags),
       ...checkLastAccess(where, f.lastAccess),
     };
   });
@@ -661,7 +720,8 @@ function parseForges(list, seen) {
 // { repos: [records without caches: GitHub, (version 4) the store and
 //   update-URL sources, (version 5) the GitLab and Forgejo projects],
 //   keys: { "owner/name": pkcs8 }, fileKeys: { "<extension ID>": pkcs8 }, warnings: [],
-//   settings: { minReleaseAgeDays } or null when the backup has none }.
+//   settings: { minReleaseAgeDays, checkIntervalHours (only when the backup
+//   has it) } or null when the backup has none }.
 // Version 3 adds fileKeys; each must derive the ID it is filed under.
 // Version 4 adds sources, version 5 forges (makeBackup).
 // Throws "import backup: ..." naming the entry, field and value on the first problem.
@@ -750,6 +810,7 @@ export async function parseBackup(text) {
       addedAt: r.addedAt ?? Date.now(),
       ...paused,
       ...latestNotes,
+      ...checkTags(where, r.tags),
       ...checkLastAccess(where, r.lastAccess),
     });
   }
@@ -765,6 +826,13 @@ export async function parseBackup(text) {
       settings = { minReleaseAgeDays: checkMinReleaseAge(data.settings.minReleaseAgeDays) };
     } catch (e) {
       throw new Error(`import backup: settings.minReleaseAgeDays: ${e.message}`);
+    }
+    if (data.settings.checkIntervalHours !== undefined) {
+      try {
+        settings.checkIntervalHours = checkCheckIntervalHours(data.settings.checkIntervalHours);
+      } catch (e) {
+        throw new Error(`import backup: settings.checkIntervalHours: ${e.message}`);
+      }
     }
   }
   return { repos, keys, fileKeys, warnings, settings };

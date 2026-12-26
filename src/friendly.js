@@ -28,6 +28,11 @@ const RULES = [
   [/^import list: more than (\d+) entries/, (m) => `The list is too long: import at most ${m[1]} entries at a time.`],
   [/^import list: /, () => "This is not an Extainium list. Choose a file made with Export list, or paste one link per line."],
   [/^save list /, () => "The list was not saved: the browser did not start the download. Tap Export list to try again."],
+  // manager.js installRollback
+  [/^rollback \S+: version (\S+) is lower than the installed (\S+)$/, (m) =>
+    `The browser does not install ${m[1]} over the newer ${m[2]}, so nothing was installed.`],
+  [/^rollback \S+: cached build not found/, () =>
+    "That build is no longer cached, so nothing was installed. Choose another one under More."],
   // forges.js (GitLab, Forgejo): "fetch <key> releases: ...", before GitHub's rules,
   // whose wording they share. Keys read gitlab:<host>/<path>, forgejo:<host>/<owner>/<repo>.
   [/fetch (?:gitlab|forgejo):\S+ releases: (\S+) API rate limit exceeded(?: until (.+))?$/, (m) =>
@@ -238,6 +243,7 @@ export function friendly(err, ctx = {}) {
   const raw = String((err && err.message) || err || "");
   // mcp-bridge.js validatePort (Files & settings > MCP server)
   if (err && err.code === "MCP_PORT_INVALID") return { text: "The MCP port is not valid. Enter a whole number from 1024 to 65535 under Local port, then tap Save.", detail: raw };
+  if (err?.code === "INVALID_CHECK_INTERVAL") return { text: "Choose a check frequency from the list.", detail: raw };
   for (const [re, say] of RULES) {
     const m = raw.match(re);
     if (m) return { text: say(m, ctx, raw), detail: raw };
