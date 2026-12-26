@@ -564,3 +564,9 @@ html:has(.sheet[open]) { overflow: hidden; }
 .btn-mini { padding: 4px 8px; font-size: var(--fs-xs); min-block-size: 28px; border-radius: var(--r-sm); }
 .btn-mini.is-pinned { background: var(--accent-tint); color: var(--accent); border-color: transparent; }
 .ext-row.is-disabled .ext-icon, .ext-row.is-disabled .row-text { opacity: 0.65; }
+.security-scan { margin-block-start: 8px; padding-block-start: 6px; border-block-start: 1px solid var(--border); font-size: var(--fs-xs); }
+.security-badge { margin: 0 0 4px; font-weight: 600; }
+.security-badge.ok { color: var(--ok); }
+.security-badge.warn { color: var(--warn); }
+.security-badge.err { color: var(--err); }
+.security-findings { margin: 4px 0; padding-inline-start: 16px; color: var(--muted); }

@@ -1,7 +1,7 @@
 import {
-  addRepo, applyProfile, canBulkTrack, checkAll, checkRepo, chooseAsset, clearRollbackCache, clearUpdateHistory, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
+  VT_ORIGIN, addRepo, applyProfile, canBulkTrack, checkAll, checkRepo, checkVirusTotal, chooseAsset, clearRollbackCache, clearUpdateHistory, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
   getPinnedExtensions, getProfiles, getUpdateHistory, handOffState, importBackup, installFile, installRelease, installRollback, installUpdate, installedOverview, linkInstalledToGithub, listRollbackBuilds, previewAdd, refreshBadge,
-  removeProfile, removeRepo, saveBackup, saveCurrentProfile, setCheckInterval, setExtensionEnabled, setGithubToken, setPrereleases, setTags, setTemplate, takeUpdateRequest, togglePinExtension, trackAllUnmanaged, trackInstalled, trackInstalledFile, trackedView,
+  removeProfile, removeRepo, saveBackup, saveCurrentProfile, setCheckInterval, setExtensionEnabled, setGithubToken, setPrereleases, setTags, setTemplate, setVtApiKey, takeUpdateRequest, togglePinExtension, trackAllUnmanaged, trackInstalled, trackInstalledFile, trackedView,
   whenQueued, setMinReleaseAge, setPaused,
 } from "./lib/manager.js";
 import { getRepo, getSettings, MAX_TAG_LENGTH, MAX_TAGS_PER_RECORD, normalizeTags } from "./lib/store.js";
@@ -19,8 +19,8 @@ import { PAGE_BUTTON_PERMISSIONS, PAGE_NATIVE_KEY, getPageButtonNative, pageButt
 import { addListEntry, previewList, saveList } from "./lib/manager.js";
 import { checkListFileSize, entryLabel, entrySourceLabel } from "./lib/sharelist.js";
 import { listImportCounts, listImportOrigins, listImportSession } from "./ui-logic.js";
-import { dismissAccessReview } from "./lib/manager.js";
-import { accessReviewOf, accessReviewText, resumeInstall, rollbackBlocked, rollbackReviewOf } from "./ui-logic.js";
+import { dismissAccessReview, dismissSecurityReview } from "./lib/manager.js";
+import { accessReviewOf, accessReviewText, resumeInstall, rollbackBlocked, rollbackReviewOf, securityReviewOf } from "./ui-logic.js";
 import { storeLinks } from "./ui-logic.js";
 
 const $ = (id) => document.getElementById(id);
@@ -427,7 +427,8 @@ function accessNotice(v, review, title, needs) {
           cardAct(key, async (progress) => {
             await asked;
             const res = await resumeInstall(v, review, progress, { installRelease, installRollback });
-            if (res && res.accessReview) holdReview(key, res.accessReview);
+            if (res && res.securityReview) announce(`Security review required for ${title} (${res.securityReview.riskLevel} risk).`, true);
+            else if (res && res.accessReview) holdReview(key, res.accessReview);
             return null;
           }, "Install anyway");
         },
@@ -513,6 +514,38 @@ const sourceLatestDd = (shown, unknown) => shown && !shown.note
 
 const checkedAt = (record) => (record.checkedAt ? new Date(record.checkedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "never");
 
+let vtKeyConfigured = false;
+
+function securitySection(v, key, title) {
+  const rep = v.securityReport;
+  if (!rep) return null;
+  const tone = rep.riskLevel === "critical" || rep.riskLevel === "high" ? "err" : rep.riskLevel === "medium" ? "warn" : "ok";
+  const topFindings = (rep.findings || []).slice(0, 6);
+  const vtText = rep.vt && rep.vt.enabled
+    ? (rep.vt.found ? `VirusTotal: ${rep.vt.malicious} malicious, ${rep.vt.suspicious} suspicious` : "VirusTotal: hash not seen yet")
+    : null;
+  return h("div", { className: "security-scan" },
+    h("p", { className: `security-badge ${tone}` },
+      `Security scan: ${rep.riskLevel} risk (${rep.findings.length} ${rep.findings.length === 1 ? "finding" : "findings"}, ${(rep.externalDomains || []).length} external domains)`),
+    rep.diff && rep.diff.riskIncreased ? h("p", { className: "hint warn" }, "Risk level increased compared to the previous scanned build.") : null,
+    topFindings.length ? h("ul", { className: "security-findings" }, topFindings.map((f) => h("li", {}, `[${f.severity}] ${f.message}`))) : null,
+    vtText ? h("p", { className: "meta" }, vtText) : null,
+    vtKeyConfigured
+      ? h("div", { className: "card-actions" },
+          h("button", {
+            "data-ctl": "vt-check",
+            "aria-label": `Check VirusTotal hash for ${title}`,
+            onclick: (e) => {
+              const asked = askOrigins([VT_ORIGIN], true);
+              act(e.currentTarget, async () => {
+                await asked;
+                await checkVirusTotal(key);
+              }, { card: key });
+            },
+          }, "Check VirusTotal"))
+      : null);
+}
+
 function card(v) {
   const { key, record, latest, ext, state, pendingInstall } = v;
   const status = cardStatus.get(key) || {};
@@ -529,7 +562,9 @@ function card(v) {
   // Also on a held-back card for a release picked under More, and for a release
   // other than an installable latest (accessReviewOf decides).
   const review = !identity ? rollbackReviewOf(v, rollbackReviews.get(key), rollbackByRepo.get(key) || []) || accessReviewOf(v) : null;
-  const installLabel = installLabelFor(v, review);
+  const secReview = !identity ? securityReviewOf(v) : null;
+  const activeReview = secReview ? null : review;
+  const installLabel = installLabelFor(v, secReview || review);
   // A migration that could not convert the pattern asks for the asset again: a
   // to-do on the "No asset" card, not a failed check. Once a template is set it is stale.
   const converted = isConversionError(record.error);
@@ -643,6 +678,7 @@ function card(v) {
       h("div", { className: "latest" }, h("dt", {}, "Latest"), latestDd)),
     holdLine(v),
     whatsNew(v, title),
+    securitySection(v, key, title),
     state === "ambiguous"
       ? h("div", { className: "candidates" }, h("p", { className: "meta" }, "Several assets match. Pick the one to install:"),
           latest.candidates.map((a) => h("button", { className: "asset", "data-ctl": `asset-${a.name}`, onclick: (e) => act(e.currentTarget, () => chooseAsset(key, a.name, latest.tag), { card: key }) },
@@ -662,7 +698,8 @@ function card(v) {
     status.text ? h("p", { className: "card-status" }, status.busy ? h("span", { className: "spinner", "aria-hidden": "true" }) : null, status.text) : null,
     !status.busy && !status.text && pendingInstall ? pendingLine(v, title) : null,
     live ? errorLine("card-error", live) : null,
-    review && !status.busy ? accessNotice(v, review, title, needs) : null,
+    activeReview && !status.busy ? accessNotice(v, activeReview, title, needs) : null,
+    secReview && !status.busy ? securityReviewNotice(v, secReview, title, needs, review) : null,
     (releases && !record.template) || installLabel
       ? h("div", { className: "card-actions" },
           releases && !record.template ? h("button", { className: "primary", "data-ctl": "choose-main", "aria-label": `Choose asset for ${title}`, onclick: () => openPicker(key) }, "Choose asset") : null,
@@ -676,7 +713,8 @@ function card(v) {
                   cardAct(key, async (progress) => {
                     await asked;
                     const res = await installRelease(key, undefined, progress);
-                    if (res && res.accessReview) announce(accessReviewText(res.accessReview));
+                    if (res && res.securityReview) announce(`Security review required for ${title} (${res.securityReview.riskLevel} risk).`, true);
+                    else if (res && res.accessReview) announce(accessReviewText(res.accessReview));
                     return null;
                   }, installLabel);
                 },
@@ -721,6 +759,30 @@ function cardBadges(v) {
   return h("div", { className: "tag-row" },
     ...health.map((b) => h("span", { className: `health-badge ${b.tone}` }, b.label)),
     ...tags.map((t) => h("span", { className: "tag-chip" }, `#${t}`)));
+}
+
+function securityReviewNotice(v, rep, title, needs, accessReview = null) {
+  const { key } = v;
+  const top = (rep.findings || []).slice(0, 4).map((f) => h("li", {}, `[${f.severity}] ${f.message}${f.file ? ` (${f.file})` : ""}`));
+  return h("div", { className: "notice" },
+    h("p", {}, h("strong", {}, `Security scanner flagged ${title} as ${String(rep.riskLevel || "high").toUpperCase()} risk (score ${rep.score}).`), " Review before installing:"),
+    top.length ? h("ul", { className: "security-findings" }, ...top) : null,
+    h("div", { className: "card-actions" },
+      h("button", {
+        "data-ctl": "security-accept", "aria-label": `Install ${title} anyway despite security risk`,
+        onclick: () => {
+          const asked = requestOrigins(needs, false);
+          cardAct(key, async (progress) => {
+            await asked;
+            const tag = isReleaseSource(v.source) ? (rep.tag || undefined) : undefined;
+            const opts = { acceptSecurityRisk: true, ...(accessReview ? { acceptAccess: accessReview } : {}) };
+            const res = await installRelease(key, tag, progress, opts);
+            if (res && res.accessReview) holdReview(key, res.accessReview);
+            return null;
+          }, "Install anyway");
+        },
+      }, "Install anyway"),
+      h("button", { "data-ctl": "security-cancel", "aria-label": `Cancel install of ${title}`, onclick: (e) => act(e.currentTarget, () => dismissSecurityReview(key), { card: key }) }, "Cancel")));
 }
 
 const rollbackByRepo = new Map();
@@ -786,8 +848,9 @@ function olderReleases(key, record, title) {
       h("button", {
         "data-ctl": "release-install", "aria-label": `Install selected release of ${title}`,
         onclick: () => cardAct(key, (progress) => installRelease(key, select.value, progress).then((res) => {
-          // Held for access: the card's notice shows what is new.
-          if (res && res.accessReview) announce(accessReviewText(res.accessReview));
+          // Held for access or security review: the card's notice shows what is new.
+          if (res && res.securityReview) announce(`Security review required for ${title} (${res.securityReview.riskLevel} risk).`, true);
+          else if (res && res.accessReview) announce(accessReviewText(res.accessReview));
           return null;
         }), "Install"),
       }, "Install")));
@@ -1400,6 +1463,7 @@ async function renderNow() {
   clearTimeout(holdTimer);
   const holdEnd = nextHoldEnd(view);
   if (holdEnd !== null) holdTimer = setTimeout(render, Math.min(Math.max(holdEnd - Date.now() + 1000, 0), 2 ** 31 - 1));
+  vtKeyConfigured = !!(settings.vtApiKey && settings.vtApiKey.trim());
   if (!minAgeEdited) $("minAge").value = String(settings.minReleaseAgeDays);
   await renderInstalledNow();
   await renderPicker();
@@ -1724,6 +1788,20 @@ $("fileTrackForm").addEventListener("submit", (e) => {
 
 getSettings().then((s) => {
   $("token").value = s.githubToken;
+  vtKeyConfigured = !!(s.vtApiKey && s.vtApiKey.trim());
+  if ($("vtKey")) $("vtKey").value = s.vtApiKey || "";
+});
+if ($("vtKeyForm")) $("vtKeyForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const val = $("vtKey").value.trim();
+  const asked = val ? askOrigins([VT_ORIGIN], false) : Promise.resolve(true);
+  act(e.submitter, async () => {
+    await asked;
+    await setVtApiKey(val);
+    vtKeyConfigured = !!val;
+    await renderNow();
+    return val ? "VirusTotal API key saved." : "VirusTotal API key cleared (feature disabled).";
+  }, "vtKeyStatus");
 });
 if ($("listSearch")) {
   $("listSearch").addEventListener("input", (e) => {
