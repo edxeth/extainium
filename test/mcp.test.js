@@ -276,10 +276,87 @@ test("end-to-end loopback WebSocket bridge: auth rejection, initialize, tools/li
       });
       assert.deepEqual(pausedArg, { key: "owner/repo", paused: true });
       assert.deepEqual(pauseCall.result.structuredContent, { key: "owner/repo", paused: true });
+
+      const arrayArgsCall = await adapter.handleMcpMessage({
+        jsonrpc: "2.0",
+        id: 6,
+        method: "tools/call",
+        params: { name: "get_environment", arguments: ["bad"] },
+      });
+      assert.equal(arrayArgsCall.result.isError, undefined);
     } finally {
       await bridge.stop();
     }
   } finally {
     await adapter.close();
   }
+});
+
+test("createMcpBridge reconnects when port or token changes on sync()", async () => {
+  const urls = [];
+  const tokens = [];
+  class FakeWs {
+    constructor(url) {
+      urls.push(url);
+      this.readyState = 0;
+      queueMicrotask(() => {
+        this.readyState = 1;
+        this.onopen?.();
+      });
+    }
+    send(raw) {
+      const msg = JSON.parse(raw);
+      if (msg.type === "hello") tokens.push(msg.token);
+    }
+    close() {
+      this.readyState = 3;
+    }
+  }
+  let settings = { enabled: true, port: 18473, token: "tok-1", allowMutations: false };
+  const bridge = createMcpBridge({
+    WebSocket: FakeWs,
+    getMcpSettings: async () => settings,
+    alarms: null,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+  });
+  await bridge.sync();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(urls.length, 1);
+  assert.deepEqual(tokens, ["tok-1"]);
+
+  // Rotate token without forceReconnect: sync() must reconnect.
+  settings = { ...settings, token: "tok-2" };
+  await bridge.sync();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(urls.length, 2);
+  assert.deepEqual(tokens, ["tok-1", "tok-2"]);
+
+  // Change port without forceReconnect: sync() must reconnect.
+  settings = { ...settings, port: 19999 };
+  await bridge.sync();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(urls.length, 3);
+  assert.ok(urls[2].includes(":19999/"));
+  await bridge.stop();
+});
+
+test("import_share_list handles planShareList add status and passes item.entry to addListEntry", async () => {
+  await setMcpSettings({ enabled: true, allowMutations: true });
+  const receivedEntries = [];
+  const result = await dispatchTool("import_share_list", { text: "owner/repo\nexisting/repo" }, {
+    previewList: async () => [
+      { status: "add", key: "owner/repo", text: "owner/repo", entry: { source: "github", owner: "owner", repo: "repo" }, needsOrigins: [] },
+      { status: "tracked", key: "existing/repo", text: "existing/repo", entry: { source: "github", owner: "existing", repo: "repo" }, needsOrigins: [] },
+    ],
+    addListEntry: async (entry) => {
+      receivedEntries.push(entry);
+      return `${entry.owner}/${entry.repo}`;
+    },
+  });
+  assert.deepEqual(receivedEntries[0], { source: "github", owner: "owner", repo: "repo" });
+  assert.equal(result.added.length, 1);
+  assert.equal(result.added[0].key, "owner/repo");
+  assert.equal(result.skipped.length, 1);
+  assert.equal(result.failed.length, 0);
 });

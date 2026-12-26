@@ -4,14 +4,21 @@
 // when stdin closes. No long-running daemon required.
 import { MCP_RESOURCES } from "../src/lib/mcp-resources.js";
 import crypto from "node:crypto";
+import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { createStdioTransport } from "./stdio.js";
 import { createLoopbackWsServer } from "./ws.js";
 
+function readManifestVersion() {
+  const { version } = JSON.parse(fs.readFileSync(new URL("../src/manifest.json", import.meta.url), "utf8"));
+  if (typeof version !== "string" || !version.trim()) throw new Error("Missing extension manifest version");
+  return version.trim();
+}
+
 export const DEFAULT_PORT = 18473;
 export const DEFAULT_CONNECT_TIMEOUT_MS = 10000;
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30000;
-export const SERVER_INFO = Object.freeze({ name: "extainium", version: "0.4.0" });
+export const SERVER_INFO = Object.freeze({ name: "extainium", version: readManifestVersion() });
 const DEFAULT_PROTOCOL_VERSION = "2025-03-26";
 const MAX_OUTSTANDING_REQUESTS = 64;
 const SHUTDOWN_FLUSH_MS = 1000;
@@ -317,7 +324,7 @@ export function createMcpAdapter({
 
     if (method === "tools/call") {
       const name = params && typeof params.name === "string" ? params.name : "";
-      const args = (params && typeof params.arguments === "object" && params.arguments) || {};
+      const args = (params && typeof params.arguments === "object" && !Array.isArray(params.arguments) && params.arguments) || {};
       if (!name) {
         return { jsonrpc: "2.0", id, error: { code: -32602, message: "Missing tool name" } };
       }

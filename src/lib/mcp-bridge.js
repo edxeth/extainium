@@ -685,6 +685,8 @@ export function createMcpBridge(overrides = {}) {
   let lastError = null;
   let lastErrorCode = null;
   let activePort = MCP_DEFAULT_PORT;
+  let connectedPort = null;
+  let connectedToken = null;
   let reconnectTimer = null;
   let pingTimer = null;
   let backoffIndex = 0;
@@ -717,6 +719,8 @@ export function createMcpBridge(overrides = {}) {
 
   function closeSocket(code = 1000, reason = "reconfigure") {
     clearTimers();
+    connectedPort = null;
+    connectedToken = null;
     if (ws) {
       const old = ws;
       ws = null;
@@ -872,12 +876,21 @@ export function createMcpBridge(overrides = {}) {
 
     await ensureAlarm();
 
-    if (!forceReconnect && ws && (ws.readyState === 0 || ws.readyState === 1) && state !== "disabled") {
+    if (
+      !forceReconnect
+      && ws
+      && (ws.readyState === 0 || ws.readyState === 1)
+      && state !== "disabled"
+      && connectedPort === mcp.port
+      && connectedToken === mcp.token
+    ) {
       return status();
     }
 
     const gen = ++generation;
     closeSocket();
+    connectedPort = mcp.port;
+    connectedToken = mcp.token;
     state = "connecting";
     setError(null);
     emitStatus();
