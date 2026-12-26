@@ -215,12 +215,26 @@ function nextLink(r, res, what) {
   return null;
 }
 
-// The file name of a URL's path, or null.
-function fileNameOf(url) {
+// The decoded file name of an absolute URL's path, or null when the path ends
+// in "/". Throws (error.code "FILE_NAME_ENCODING") when its percent-encoding is
+// not UTF-8 text.
+export function urlFileName(url) {
+  const name = new URL(url).pathname.split("/").at(-1);
   try {
-    const name = decodeURIComponent(new URL(url).pathname.split("/").at(-1));
-    return name || null;
-  } catch {
+    return decodeURIComponent(name) || null;
+  } catch (e) {
+    throw Object.assign(new Error(`read file name of ${url}: ${e.message}`), { code: "FILE_NAME_ENCODING" });
+  }
+}
+
+// urlFileName of a GitLab link's URL (any text), or null when it gives none:
+// the link's own name, or its URL as written, then names the file.
+function fileNameOf(url) {
+  if (!URL.canParse(url)) return null;
+  try {
+    return urlFileName(url);
+  } catch (e) {
+    if (e.code !== "FILE_NAME_ENCODING") throw e;
     return null;
   }
 }

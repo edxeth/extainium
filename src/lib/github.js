@@ -255,15 +255,21 @@ export function sha256Hex(bytes) {
   );
 }
 
-// Downloads a release asset and checks it against GitHub's digest ("sha256:<hex>").
+// Throws unless bytes have the digest ("sha256:<hex>") announced for asset;
+// an asset without one passes. announced names the digest in the message.
+// error.code: "ASSET_DIGEST_MISMATCH" or "ASSET_DIGEST_UNSUPPORTED".
+export async function verifyAssetDigest(asset, bytes, announced = "the announced digest") {
+  if (!asset.digest) return;
+  const [algo, want] = asset.digest.split(":");
+  if (algo !== "sha256") throw Object.assign(new Error(`verify ${asset.name}: unsupported digest "${asset.digest}"`), { code: "ASSET_DIGEST_UNSUPPORTED" });
+  const got = await sha256Hex(bytes);
+  if (got !== want) throw Object.assign(new Error(`verify ${asset.name}: sha256 ${got} does not match ${announced} ${want}`), { code: "ASSET_DIGEST_MISMATCH" });
+}
+
+// Downloads a release asset and checks it against GitHub's digest.
 export async function downloadAsset(asset) {
   const bytes = await getBytes(asset.url, {}, asset.name);
-  if (asset.digest) {
-    const [algo, want] = asset.digest.split(":");
-    if (algo !== "sha256") throw new Error(`verify ${asset.name}: unsupported digest "${asset.digest}"`);
-    const got = await sha256Hex(bytes);
-    if (got !== want) throw new Error(`verify ${asset.name}: sha256 ${got} does not match GitHub digest ${want}`);
-  }
+  await verifyAssetDigest(asset, bytes, "GitHub digest");
   return bytes;
 }
 

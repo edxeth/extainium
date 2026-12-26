@@ -3,8 +3,14 @@
 //   - A JSON endpoint returning { version|tag_name, url|download_url|browser_download_url, sha256? }
 //     (or custom dot-paths via versionPath / urlPath), or
 //   - A direct .crx / .zip URL whose updates are detected via ETag / Last-Modified.
+// Either way a check gives one release with one file. Its digest is the
+// announced SHA-256 ("sha256:<64 lowercase hex>") or null, never an ETag, and
+// its publishedAt the date the server gave or null, never the time of the check.
 
+import { urlFileName } from "./forges.js";
+import { sha256Hex } from "./github.js";
 import { fetchFrom } from "./net.js";
+import { isPackageAsset } from "./releases.js";
 import { originOf } from "./sources.js";
 
 const PACKAGE_RE = /\.(crx|zip)(?:[?#].*)?$/i;
@@ -42,12 +48,47 @@ export function resolveJsonPath(obj, path) {
   return cur;
 }
 
-function fileNameFromUrl(url, fallback = "extension.crx") {
+// An error about what the server answered (no host permission would help).
+const answerError = (message, code) => Object.assign(new Error(message), { code, neededOrigins: [] });
+
+// The package file name url names, or a default when it names none (a
+// download endpoint). Throws for a name that does not decode (urlFileName).
+function packageFileName(url) {
+  let name;
   try {
-    const seg = decodeURIComponent(new URL(url).pathname.split("/").at(-1) || "");
-    if (/\.(crx|zip)$/i.test(seg)) return seg;
-  } catch {}
-  return fallback;
+    name = urlFileName(url);
+  } catch (e) {
+    throw Object.assign(e, { neededOrigins: [] });
+  }
+  return name && isPackageAsset(name) ? name : "extension.crx";
+}
+
+// value (a date as text) in ISO form, or null when it is absent or no date.
+function isoDate(value) {
+  const at = typeof value === "string" ? Date.parse(value) : NaN;
+  return Number.isFinite(at) ? new Date(at).toISOString() : null;
+}
+
+// The tag of the build a direct URL serves, from what identifies it: its ETag,
+// else its Last-Modified date; "latest" when the server gives neither (a new
+// build cannot be told then). Holds no digit: updateState would read digits
+// as a version and order two ETags by them.
+async function directTag(etag, modifiedAt) {
+  const validator = etag ? `etag:${etag}` : modifiedAt && `last-modified:${modifiedAt}`;
+  if (!validator) return "latest";
+  const hex = await sha256Hex(new TextEncoder().encode(validator));
+  return "build-" + hex.slice(0, 16).replace(/./g, (c) => "abcdefghijklmnop"[parseInt(c, 16)]);
+}
+
+// The digest a JSON answer announces (sha256: hex; digest: hex or
+// "sha256:<hex>") as "sha256:<lowercase hex>", or null when it announces none.
+// Anything else could not be verified and throws.
+function announcedDigest(data, url) {
+  const value = data.sha256 ?? data.digest ?? null;
+  if (value === null) return null;
+  const m = typeof value === "string" ? /^(?:sha256:)?([0-9a-f]{64})$/i.exec(value.trim()) : null;
+  if (!m) throw answerError(`fetch custom JSON ${url}: the announced digest is not a SHA-256 in hex: ${JSON.stringify(value).slice(0, 200)}`, "CUSTOM_DIGEST_INVALID");
+  return `sha256:${m[1].toLowerCase()}`;
 }
 
 export async function checkCustomSource(record, { fetchFn = fetchFrom } = {}) {
@@ -57,23 +98,19 @@ export async function checkCustomSource(record, { fetchFn = fetchFrom } = {}) {
   if (isDirect) {
     const res = await fetchFn(url, { method: "HEAD", credentials: "omit", cache: "no-store" });
     const etag = res.headers.get("etag")?.replace(/^W\//, "").replace(/^"|"$/g, "") || null;
-    const lastMod = res.headers.get("last-modified") || null;
     const size = Number(res.headers.get("content-length")) || null;
-    const tag = etag || (lastMod ? new Date(lastMod).toISOString() : "latest");
-    const publishedAt = lastMod && Number.isFinite(Date.parse(lastMod))
-      ? new Date(lastMod).toISOString()
-      : new Date().toISOString();
-    const name = fileNameFromUrl(url);
+    const publishedAt = isoDate(res.headers.get("last-modified"));
+    const name = packageFileName(url);
     return {
       releases: [{
-        tag,
+        tag: await directTag(etag, publishedAt),
         name: record.name || name,
         prerelease: false,
         publishedAt,
         updatedAt: publishedAt,
         htmlUrl: url,
         notes: null,
-        assets: [{ name, url, size, digest: etag ? `etag:${etag}` : null }],
+        assets: [{ name, url, size, digest: null }],
       }],
     };
   }
@@ -110,16 +147,11 @@ export async function checkCustomSource(record, { fetchFn = fetchFrom } = {}) {
     throw Object.assign(new Error(`fetch custom JSON ${url}: download url must use https`), { neededOrigins: [] });
   }
 
-  const rawDigest = typeof data.sha256 === "string" ? data.sha256.trim()
-    : (typeof data.digest === "string" ? data.digest.trim() : null);
-  const digest = rawDigest
-    ? (rawDigest.toLowerCase().startsWith("sha256:") ? rawDigest.toLowerCase() : `sha256:${rawDigest.toLowerCase()}`)
-    : null;
-  const publishedAt = typeof data.published_at === "string" ? data.published_at
-    : (typeof data.publishedAt === "string" ? data.publishedAt : new Date().toISOString());
+  const digest = announcedDigest(data, url);
+  const publishedAt = isoDate(data.published_at) ?? isoDate(data.publishedAt);
   const assetName = typeof data.filename === "string" && /\.(crx|zip)$/i.test(data.filename)
     ? data.filename
-    : fileNameFromUrl(dl.href);
+    : packageFileName(dl.href);
 
   return {
     releases: [{

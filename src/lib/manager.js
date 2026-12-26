@@ -14,7 +14,7 @@ import {
   generateSigningKey, importSigningKey, isCrx, packCrx3, verifyCrx, zipFromCrx,
 } from "./crx.js";
 import { normalizeExtensionZip, parseZip, readManifest, verifyZip } from "./zip.js";
-import { MAX_RELEASE_PAGES, downloadAsset, downloadAssetHead, fetchReleaseFeed, fetchReleases, sha256Hex } from "./github.js";
+import { MAX_RELEASE_PAGES, downloadAsset, downloadAssetHead, fetchReleaseFeed, fetchReleases, sha256Hex, verifyAssetDigest } from "./github.js";
 import {
   compareVersions, deriveTemplate, isPackageAsset, latestFor, matchAssets, parseRepo, sameVersion, selectRelease, updateState,
   validateTemplate, versionFromTag,
@@ -300,12 +300,13 @@ export async function trackedView() {
 
 // When the minimum release age of latest starts (ms), or null when not known:
 // a release's publish date (GitHub, GitLab, Forgejo; null when the forge
-// gave none: then nothing is held); for the other sources when a check first
+// gave none: then nothing is held; a custom source that gives none: when a
+// check first saw that build, firstSeenAt); for the other sources when a check first
 // found that version (record.latestSeen). A record from before latestSeen
 // (or whose latestSeen names another version) counts from its last check,
 // which is never earlier than the first sighting, so the wait is never short.
 function holdSince(record, latest, releases) {
-  if (releases) return latest.release.publishedAt ? Date.parse(latest.release.publishedAt) : null;
+  if (releases) return latest.release.publishedAt ? Date.parse(latest.release.publishedAt) : latest.release.firstSeenAt ?? null;
   const seen = record.latestSeen;
   if (seen && sameVersion(seen.version, latest.version)) return seen.at;
   return Number.isFinite(record.checkedAt) ? record.checkedAt : null;
@@ -656,23 +657,44 @@ async function checkForgeNow(key, record) {
   });
 }
 
+// The file name template of a custom record after a check announced release:
+// its own while it selects the announced file, else one derived from that
+// file's name. A custom source announces exactly one file, so a new name
+// (another version scheme, a build hash) is a new name of the same file.
+function customTemplate(record, release) {
+  if (record.template && matchAssets(release, record.template).length) return record.template;
+  return deriveTemplate(release.assets[0].name, release.tag);
+}
+
+// When a check at time now first saw the build release names (tag and
+// digest): the stored sighting while the last check found that build, else now.
+function customFirstSeen(record, release, now) {
+  const last = record.releases && record.releases[0];
+  const same = last && last.tag === release.tag && last.assets[0].digest === release.assets[0].digest;
+  return same && Number.isFinite(last.firstSeenAt) ? last.firstSeenAt : now;
+}
+
+// Checks a custom source: stores the one release it announces, with
+// firstSeenAt (ms, customFirstSeen), and the template that selects its file;
+// or the error, as a forge check does.
 async function checkCustomNow(key, record) {
   const checkedAt = Date.now();
   let res;
+  let template;
   try {
     const missing = await missingOriginsOf(customSourceOrigins(record));
     if (missing.length) throw Object.assign(new Error(`check ${key}: no host permission for ${missing.join(", ")}`), { neededOrigins: missing });
     res = await checkCustomSource(record);
+    template = customTemplate(record, res.releases[0]);
   } catch (e) {
     await patchRepo(key, { error: e.message, checkedAt });
     if (e.neededOrigins) await rememberOrigins(key, e.neededOrigins);
     throw e;
   }
-  const firstAsset = res.releases[0] && res.releases[0].assets[0];
-  const template = record.template || (firstAsset ? firstAsset.name : null);
+  const seenAt = Date.now(); // when the answer arrived, not when the check started
   return patchReleaseRecord(key, {
     latestNotes: notesOf({ ...record, template }, res.releases),
-    releases: res.releases.map(({ notes, ...r }) => r),
+    releases: res.releases.map(({ notes, ...r }) => ({ ...r, firstSeenAt: customFirstSeen(record, r, seenAt) })),
     template,
     redirectOrigins: [],
     error: null,
@@ -2485,6 +2507,7 @@ async function installReleaseNow(key, record, tag, onProgress = () => {}, { acce
   const asset = assets[0];
   onProgress(`Downloading ${asset.name}…`);
   const bytes = await assetBytes(key, record, asset);
+  if (sourceOf(record) !== "github") await verifyAssetDigest(asset, bytes); // downloadAsset checked GitHub's
   const keyPkcs8 = isCrx(bytes) ? null : await ensureSigningKey(key);
   onProgress(keyPkcs8 ? "Packing and signing CRX…" : "Checking CRX…");
   const { crx, extensionId, manifest } = await prepare(bytes, keyPkcs8, asset.name);
