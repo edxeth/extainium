@@ -26,7 +26,7 @@ globalThis.chrome = {
     onEnabled: event("management.onEnabled"), onDisabled: event("management.onDisabled"),
   },
   downloads: { onChanged: event("downloads.onChanged") },
-  storage: { onChanged: event("storage.onChanged") },
+  storage: { local: { get: async () => ({}) }, onChanged: event("storage.onChanged") },
   permissions: { onAdded: event("permissions.onAdded"), onRemoved: event("permissions.onRemoved") },
   tabs: { onUpdated: event("tabs.onUpdated") },
 };
