@@ -422,8 +422,15 @@ The script reads the GitHub repository from `origin`. Set `EXTAINIUM_REPO`
 to `owner/repo` to override the release destination and update URLs.
 
 Layout: `src/lib/` holds the logic as ES modules shared by the extension and
-the tests; `src/options.*` and `src/popup.*` are the UI; `DESIGN.md` records the
-UI decisions.
+the tests; `src/options.*` and `src/popup.*` are the UI; `mcp/` holds the
+on-demand stdio MCP adapter; `DESIGN.md` records the UI decisions.
+
+## MCP Server (opt-in)
+
+External AI agents (Claude Code, Codex, Cursor, etc.) can inspect and
+optionally manage tracked extensions via an opt-in local MCP bridge (disabled
+by default, no long-running daemon, works on desktop Chromium and Android
+Titanium via `adb reverse`). See [MCP setup and tools](docs/mcp.md).
 
 ## Credits and license
 
