@@ -1,0 +1,109 @@
+<!doctype html>
+<!-- Serve this file and src/ from the same localhost root in Chromium.
+     The title reports PASS or the failed checks. No external requests. -->
+<html lang="en" data-page="options">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Running options checks</title>
+<link rel="stylesheet" href="../../src/style.css">
+<body class="options">
+<script type="module">
+import { newSourceRecord } from "../../src/lib/store.js";
+
+const page = await (await fetch("../../src/options.html")).text();
+document.body.replaceChildren(...new DOMParser().parseFromString(page, "text/html").body.children);
+const ext = (letter, name) => ({
+  id: letter.repeat(32), name, enabled: true, version: "1", type: "extension",
+  installType: "normal", updateUrl: "https://example.org/update.xml",
+});
+const [first, second, candidate, self] = ["First", "Second", "Candidate", "Extainium"].map((name, i) => ext("abcd"[i], name));
+self.updateUrl = "https://self.example.org/update.xml";
+const good = ext("e", "Working");
+good.updateUrl = "https://working.example.org/update.xml";
+const key = (x) => "repo:cws:" + x.id;
+const data = { settings: { checkIntervalHours: 0 } };
+for (const x of [first, second]) {
+  data[key(x)] = { ...newSourceRecord("cws", x.id, { name: x.name }), tags: [x.name.toLowerCase()] };
+}
+const listeners = [];
+const event = { addListener() {} };
+let requested;
+window.chrome = {
+  storage: {
+    onChanged: { addListener: (fn) => listeners.push(fn) },
+    local: {
+      get: async (keys) => structuredClone(keys == null ? data :
+        Object.fromEntries([keys].flat().filter(k => k in data).map(k => [k, data[k]]))),
+      set: async (patch) => Object.assign(data, structuredClone(patch)),
+      remove: async (keys) => { for (const k of [keys].flat()) delete data[k]; },
+    },
+  },
+  runtime: { id: self.id, getPlatformInfo: async () => ({ os: "linux" }), getManifest: () => ({ version: "1" }) },
+  management: { getAll: async () => [first, second, candidate, good, self], onInstalled: event, onUninstalled: event },
+  permissions: {
+    contains: async () => false, request: async ({ origins }) => { requested = origins; return false; },
+    onAdded: event, onRemoved: event,
+  },
+  action: { setBadgeText() {}, setBadgeBackgroundColor() {} },
+};
+window.fetch = async () => { throw new Error("Unexpected network request"); };
+const failures = [];
+const check = (ok, name) => { if (!ok) failures.push(name); };
+const $ = id => document.getElementById(id);
+async function until(done) {
+  for (let i = 0; i < 300; ++i) {
+    if (done()) return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  throw new Error("Timeout: " + done);
+}
+window.onerror = message => { document.title = "ERROR: " + message; };
+window.onunhandledrejection = e => { document.title = "ERROR: " + e.reason; };
+await import("../../src/options.js");
+const button = $("trackAllUnmanaged");
+await until(() => !button.hidden);
+check(!$("checkInfo").textContent.includes("6 hours"), "manual schedule");
+data.settings = { checkIntervalHours: 12 };
+const previous = document.querySelector("#list .card");
+for (const notify of listeners) notify({ settings: { newValue: data.settings } }, "local");
+await until(() => !previous.isConnected);
+const tags = document.querySelector('[name="tags"]');
+tags.value = "x".repeat(33);
+tags.form.requestSubmit();
+check(!tags.validity.valid, "oversize tag");
+tags.value = "saved";
+tags.dispatchEvent(new Event("input"));
+tags.form.requestSubmit();
+await until(() => document.querySelector(".tag-chip") && $("list").textContent.includes("#saved"));
+check(!$("list").textContent.includes("[object Object]"), "save status");
+check($("checkInterval").value === "12", "settings sync");
+$("listSearch").value = "no match";
+$("listSearch").dispatchEvent(new Event("input"));
+$("listTagFilter").value = "saved";
+$("listTagFilter").dispatchEvent(new Event("change"));
+await until(() => !document.querySelector("#list .card"));
+$("tabInstalled").click();
+const target = data[key(first)].tags.includes("saved") ? second : first;
+document.querySelector('[data-id="' + target.id + '"] [data-ctl="open"]').click();
+await until(() => document.activeElement?.dataset.key === "cws:" + target.id);
+$("tabInstalled").click();
+check(!button.hidden && button.textContent.includes("(2)"), "candidate count");
+button.click();
+await until(() => !button.hasAttribute("aria-disabled"));
+check(requested?.length === 2 && !requested.includes("https://self.example.org/*") &&
+  !data["repo:url:" + candidate.id] && !data["repo:url:" + good.id] && $("trackAllStatus").classList.contains("error"), "declined access");
+check(!$("listSearch").value && !$("listTagFilter").value && document.querySelector('[data-key="cws:' + target.id + '"]'), "navigation");
+chrome.permissions.request = async () => true;
+chrome.permissions.contains = async ({ origins }) => origins?.every(o => requested.includes(o));
+window.fetch = async (url) => new URL(url).hostname === "working.example.org"
+  ? new Response(`<gupdate xmlns="http://www.google.com/update2/response" protocol="2.0">
+      <app appid="${good.id}"><updatecheck codebase="https://working.example.org/app.crx" version="1"/></app>
+    </gupdate>`)
+  : new Response(null, { status: 404 });
+button.click();
+await until(() => !button.hasAttribute("aria-disabled"));
+const report = $("trackAllStatus").textContent;
+check(data["repo:url:" + good.id] && !data["repo:url:" + candidate.id] &&
+  report.includes("Candidate") && report.includes("404") && report.includes("Not tracked"), "partial failure");
+document.title = failures.length ? "FAIL: " + failures.join(", ") : "PASS";
+</script>

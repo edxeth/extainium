@@ -1,10 +1,10 @@
 import {
-  addRepo, checkAll, checkRepo, chooseAsset, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
+  addRepo, canBulkTrack, checkAll, checkRepo, chooseAsset, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
   handOffState, importBackup, installFile, installRelease, installUpdate, installedOverview, linkInstalledToGithub, previewAdd, refreshBadge,
   removeRepo, saveBackup, setCheckInterval, setGithubToken, setPrereleases, setTags, setTemplate, takeUpdateRequest, trackAllUnmanaged, trackInstalled, trackInstalledFile, trackedView,
   whenQueued, setMinReleaseAge, setPaused,
 } from "./lib/manager.js";
-import { getRepo, getSettings } from "./lib/store.js";
+import { getRepo, getSettings, MAX_TAG_LENGTH, MAX_TAGS_PER_RECORD, normalizeTags } from "./lib/store.js";
 import { isPackageAsset, matchAssets } from "./lib/releases.js";
 import { isReleaseSource } from "./lib/forges.js";
 import { friendly } from "./friendly.js";
@@ -680,14 +680,24 @@ function tagsForm(key, record, title) {
   return h("form", {
     onsubmit: (e) => {
       e.preventDefault();
-      const raw = e.target.elements.tags.value.split(",").map((s) => s.trim()).filter(Boolean);
-      cardAct(key, () => setTags(key, raw));
+      const input = e.target.elements.tags;
+      const raw = input.value.split(",");
+      try {
+        normalizeTags(raw);
+      } catch (error) {
+        if (!(error instanceof RangeError)) throw error;
+        input.setCustomValidity(error.message);
+        input.reportValidity();
+        return;
+      }
+      cardAct(key, async () => { await setTags(key, raw); });
     },
   },
-    h("label", { className: "group-label", htmlFor: `tags-${key}` }, "Tags (comma-separated)"),
+    h("label", { className: "group-label", htmlFor: `tags-${key}` }, `Tags (comma-separated, up to ${MAX_TAGS_PER_RECORD} tags, ${MAX_TAG_LENGTH} characters each)`),
     h("div", { className: "field" },
       h("input", {
         type: "text", id: `tags-${key}`, name: "tags", "data-ctl": "tags",
+        oninput: (e) => e.target.setCustomValidity(""),
         value: current, placeholder: "privacy, dev, media", autocapitalize: "off", autocomplete: "off", spellcheck: "false",
       }),
       h("button", { "data-ctl": "save-tags", "aria-label": `Save tags for ${title}` }, "Save")));
@@ -835,7 +845,12 @@ function installedSource(x, tracked) {
 
 async function showCard(key) {
   selectTab($("tabList"));
-  if (sections.showAll()) await render();
+  const reveal = !document.getElementById(cardId(key)) && (listSearchQuery || listTagValue);
+  if (reveal) {
+    listSearchQuery = $("listSearch").value = "";
+    listTagValue = $("listTagFilter").value = "";
+  }
+  if (sections.showAll() || reveal) await render();
   const el = document.getElementById(cardId(key));
   if (el) {
     el.scrollIntoView({ block: "start" });
@@ -961,7 +976,7 @@ let lastInstalledList = [];
 async function renderInstalledInner() {
   const [list, view] = await Promise.all([installedOverview(), trackedView()]);
   lastInstalledList = list;
-  const unmanaged = list.filter((x) => !x.tracked && (x.canTrack === "cws" || x.canTrack === "updateUrl"));
+  const unmanaged = list.filter(canBulkTrack);
   const trackAllBtn = $("trackAllUnmanaged");
   if (trackAllBtn) {
     trackAllBtn.hidden = unmanaged.length === 0;
@@ -1121,6 +1136,12 @@ function renderList(view) {
       : []));
 }
 
+function renderSchedule(settings, lastCheck, view) {
+  $("checkInterval").value = String(settings.checkIntervalHours);
+  const when = (at) => new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  $("checkInfo").textContent = checkLine(lastCheck, view, when, settings.checkIntervalHours);
+}
+
 async function renderNow() {
   const view = await trackedView();
   // Cards are rebuilt; focus goes back to the same control of the same card.
@@ -1149,7 +1170,8 @@ async function renderNow() {
   renderKeyChoice(view, fileKeys);
   renderFileKeys(fileKeys);
   const { lastCheck, rateLimit } = await chrome.storage.local.get(["lastCheck", "rateLimit"]);
-  $("checkInfo").textContent = checkLine(lastCheck, view, (at) => new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }));
+  const settings = await getSettings();
+  renderSchedule(settings, lastCheck, view);
   // After the reset time the stored count is stale: say so, and re-render at the reset.
   clearTimeout(rateTimer);
   const resetAt = rateLimit && new Date(rateLimit.reset).toLocaleTimeString(undefined, { timeStyle: "short" });
@@ -1162,9 +1184,7 @@ async function renderNow() {
   clearTimeout(holdTimer);
   const holdEnd = nextHoldEnd(view);
   if (holdEnd !== null) holdTimer = setTimeout(render, Math.min(Math.max(holdEnd - Date.now() + 1000, 0), 2 ** 31 - 1));
-  const curSettings = await getSettings();
-  if (!minAgeEdited) $("minAge").value = String(curSettings.minReleaseAgeDays);
-  if ($("checkInterval")) $("checkInterval").value = String(curSettings.checkIntervalHours ?? 6);
+  if (!minAgeEdited) $("minAge").value = String(settings.minReleaseAgeDays);
   await renderInstalledNow();
   await renderPicker();
 }
@@ -1487,7 +1507,6 @@ $("fileTrackForm").addEventListener("submit", (e) => {
 
 getSettings().then((s) => {
   $("token").value = s.githubToken;
-  if ($("checkInterval")) $("checkInterval").value = String(s.checkIntervalHours ?? 6);
 });
 if ($("listSearch")) {
   $("listSearch").addEventListener("input", (e) => {
@@ -1509,26 +1528,32 @@ if ($("listSort")) {
 }
 if ($("trackAllUnmanaged")) {
   $("trackAllUnmanaged").addEventListener("click", (e) => {
-    const unmanaged = lastInstalledList.filter((x) => !x.tracked && (x.canTrack === "cws" || x.canTrack === "updateUrl"));
-    const origins = [...new Set(unmanaged.flatMap((x) => x.needsOrigins || []))];
-    const asked = requestOrigins(origins, false);
-    act(e.currentTarget, async () => {
+    const unmanaged = lastInstalledList.filter(canBulkTrack);
+    const origins = [...new Set(unmanaged.flatMap((x) => x.needsOrigins))];
+    const asked = requestOrigins(origins, true);
+    act(e.currentTarget, async (wait) => {
       await asked;
-      const { tracked, failed } = await trackAllUnmanaged();
+      const { tracked, failed } = await whenQueued(wait, () => trackAllUnmanaged(unmanaged.map((x) => x.id)));
       if (!tracked.length && !failed.length) return "No unmanaged extensions to track.";
       const parts = [];
       if (tracked.length) parts.push(`Tracked ${plural(tracked.length, "extension", "extensions")}`);
-      if (failed.length) parts.push(`${failed.length} failed`);
-      return `${parts.join(", ")}.`;
+      if (!failed.length) return `${parts.join(", ")}.`;
+      parts.push(`${failed.length} failed`);
+      const details = failed.map(({ name, error, retained, needsAccess }) => {
+        const next = needsAccess ? "Tracking saved. Allow access on the extension card."
+          : retained ? "Tracking saved. Retry from the extension card." : "Not tracked.";
+        return `${name}: ${error}. ${next}`;
+      });
+      say("trackAllStatus", `${parts.join(", ")}.\n${details.join("\n")}`, true);
     }, "trackAllStatus");
   });
 }
 if ($("checkInterval")) {
   $("checkInterval").addEventListener("change", (e) => {
-    const hours = Number(e.target.value);
+    const hours = e.target.value;
     act(null, async () => {
       await setCheckInterval(hours);
-      return hours === 0 ? "Saved. Automatic background checks are disabled." : `Saved. Checking every ${plural(hours, "hour", "hours")}.`;
+      return "Check frequency saved.";
     }, "checkIntervalStatus");
   });
 }
@@ -1748,6 +1773,11 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
   const typing = document.activeElement && document.activeElement.matches("#list input[type=text], #installedList input[type=text]");
   if (!typing) render();
+  else if (changes.settings) {
+    // Update the schedule without rebuilding the field being edited.
+    Promise.all([getSettings(), chrome.storage.local.get("lastCheck"), trackedView()])
+      .then(([settings, { lastCheck }, view]) => renderSchedule(settings, lastCheck, view));
+  }
 });
 chrome.management.onInstalled.addListener((info) => {
   fileInstallAdded(info);

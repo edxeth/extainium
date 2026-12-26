@@ -236,6 +236,7 @@ const RULES = [
 // friendly(error or message, { retry: label of the retry button }) -> { text, detail }
 export function friendly(err, ctx = {}) {
   const raw = String((err && err.message) || err || "");
+  if (err?.code === "INVALID_CHECK_INTERVAL") return { text: "Choose a check frequency from the list.", detail: raw };
   for (const [re, say] of RULES) {
     const m = raw.match(re);
     if (m) return { text: say(m, ctx, raw), detail: raw };

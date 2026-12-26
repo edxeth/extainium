@@ -103,8 +103,11 @@ export const plural = (n, one, many) => `${n} ${new Intl.PluralRules("en").selec
 // The pages' last-check line: when checkAll last ran (lastCheck.at, or null
 // before the first) and how many cards show an error now (checkErrorCount).
 // when(at) formats the time.
-export function checkLine(lastCheck, view, when) {
-  if (!lastCheck) return "Not checked yet. Checks run every 6 hours.";
+export function checkLine(lastCheck, view, when, hours) {
+  if (!lastCheck) {
+    if (hours === 0) return "Not checked yet. Manual checks only.";
+    return `Not checked yet. Checks run every ${hours === 1 ? "hour" : `${hours} hours`}.`;
+  }
   const errors = checkErrorCount(view);
   return `Last checked ${when(lastCheck.at)}${errors ? ` · ${plural(errors, "error", "errors")}` : ""}`;
 }
@@ -722,12 +725,18 @@ const STATUS_RANK = {
   "no-asset": 4,
   ambiguous: 5,
   unknown: 6,
-  "not-installed": 7,
-  paused: 8,
-  waiting: 9,
-  current: 10,
+  "check-failed": 7, // not a state: a "current" entry listGroupOf puts under attention
+  "not-installed": 8,
+  paused: 9,
+  waiting: 10,
+  current: 11,
 };
 
+// The entries of view that match query and carry tag, sorted by sort:
+// "default" (view order), "name", "status" (STATUS_RANK) or "updated" (newest
+// first: the latest release's publication date, else when a check first found
+// the latest version (latestSeen); entries with neither come last, newest
+// added first, since a check or an add is no update).
 export function filterAndSortView(view, { query = "", tag = "", sort = "default" } = {}) {
   const q = String(query || "").trim().toLowerCase();
   const tagLower = String(tag || "").trim().toLowerCase();
@@ -749,12 +758,13 @@ export function filterAndSortView(view, { query = "", tag = "", sort = "default"
   } else if (sort === "updated") {
     const ts = (v) => {
       const pubRaw = v.latest?.release?.publishedAt ?? v.latest?.publishedAt;
-      const pub = pubRaw ? Date.parse(pubRaw) : 0;
-      return Math.max(Number.isFinite(pub) ? pub : 0, v.record?.checkedAt || 0, v.record?.addedAt || 0);
+      const pub = pubRaw ? Date.parse(pubRaw) : NaN;
+      return Number.isFinite(pub) ? pub : v.record?.latestSeen?.at ?? 0;
     };
-    list = [...list].sort((a, b) => ts(b) - ts(a) || (a.title || "").localeCompare(b.title || ""));
+    const added = (v) => v.record?.addedAt ?? 0;
+    list = [...list].sort((a, b) => ts(b) - ts(a) || added(b) - added(a) || (a.title || "").localeCompare(b.title || ""));
   } else if (sort === "status") {
-    const rank = (v) => STATUS_RANK[v.state] ?? 99;
+    const rank = (v) => STATUS_RANK[v.state === "current" && listGroupOf(v) === "attention" ? "check-failed" : v.state] ?? 99;
     list = [...list].sort((a, b) => rank(a) - rank(b) || (a.title || "").localeCompare(b.title || ""));
   }
   return list;
@@ -776,7 +786,7 @@ export function extensionHealth(v, now = Date.now()) {
   }
   const hosts = [
     ...(v.ext?.hostPermissions || []),
-    ...(v.lastAccess?.hosts || []),
+    ...(v.access?.hosts || []),
   ];
   if (hosts.some((h) => BROAD_HOSTS.has(h))) {
     badges.push({ kind: "broad", label: "Broad site access", tone: "warn" });

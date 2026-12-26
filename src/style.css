@@ -540,6 +540,7 @@ html:has(.sheet[open]) { overflow: hidden; }
 
 /* Inline status line under the control that raised it. */
 .inline-status { font-size: var(--fs-sm); color: var(--fg); overflow-wrap: anywhere; }
+#trackAllStatus:not(:empty) { white-space: pre-line; margin-block-end: 12px; }
 .inline-status:empty { display: none; }
 .inline-status.error { background: var(--err-tint); color: var(--err); border-radius: var(--r-md); padding: 8px 12px; }
 .add .inline-status, #tokenForm .inline-status, .subgroup .inline-status { margin-block-start: 8px; }
