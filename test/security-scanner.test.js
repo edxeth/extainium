@@ -155,6 +155,15 @@ describe("local static security scanner & optional VirusTotal lookup", () => {
     assert.equal(report.findings.length, 25);
   });
 
+  it("does not hold a high score without a critical finding", async () => {
+    const report = await scanArchive(buildZip([
+      manifestEntry(), ...[1, 2, 3].map((n) => zipEntry(`module${n}.js`, "eval(x);")),
+    ]));
+    assert.equal(report.score, 60);
+    assert.equal(report.riskLevel, "high");
+    assert.equal(shouldGateSecurityReport(report), false);
+  });
+
   it("lists the finding that made a build critical first, before any cut-off", async () => {
     const minor = Array.from({ length: 120 }, (_, i) => zipEntry(`m${i}.js`, "document.cookie"));
     const report = await scanArchive(buildZip([manifestEntry(), ...minor, zipEntry("z.js", "https://pastebin.com/raw/x")]), { maxJsFiles: 200 });

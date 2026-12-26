@@ -1998,11 +1998,15 @@ export async function handleExtensionUninstalled(id) {
   await withStateLock(async () => {
     await setRunningCrxLocked(id, null);
     // An unanswered prompt can still be accepted after uninstall. Keep
-    // only its version, never the removed package's scan or hash.
-    const version = (await getSecurityReport(id))?.overlapVersion;
-    if (version && (await ofVersionLocked(id, version)).some((e) => e.version)) {
-      await saveSecurityReport(id, { overlapVersion: version, stale: true });
-    } else await deleteSecurityReport(id);
+    // no scan or hash. A pending identical retry can still identify the
+    // build, but its absence does not prove all prompts were answered.
+    const report = await getSecurityReport(id);
+    const version = report?.overlapVersion;
+    if (!version) return deleteSecurityReport(id);
+    const retry = !report.stale && (await ofVersionLocked(id, version)).find(
+      (e) => e.version && (e.token === report.retryToken || e.crxHash === report.sha256),
+    );
+    await saveSecurityReport(id, { overlapVersion: version, retryToken: retry?.token ?? null, stale: !retry });
   });
 }
 
@@ -2079,7 +2083,8 @@ async function settleInstalled(info, ofVersion, applied, now, retry) {
   if (applied.length) {
     const prev = await getSecurityReport(info.id);
     const overlap = prev?.overlapVersion && sameVersion(prev.overlapVersion, info.version);
-    const mixed = overlap ? prev.stale || prev.sha256 !== crxHash : applied.length > 2 && !crxHash;
+    const sameBuild = crxHash && (prev?.sha256 === crxHash || applied.some((e) => e.token === prev?.retryToken));
+    const mixed = overlap ? prev.stale || !sameBuild : applied.length > 2 && !crxHash;
     if (mixed) {
       await saveSecurityReport(info.id, { ...prev, overlapVersion: info.version, stale: true });
     } else if (crxHash) {
@@ -2214,6 +2219,17 @@ export async function reconcileInstalls({ startedAt = null } = {}) {
           }
           await storeInstall(await endEntry(e));
         }
+      }
+    }
+    if (startedAt !== null) {
+      // A restart closes old prompts. Drop their ambiguity marker, but
+      // never make a stale baseline visible without fresh confirmation.
+      for (const [id, report] of Object.entries(await listSecurityReports())) {
+        if (!report.overlapVersion) continue;
+        if ((await ofVersionLocked(id, report.overlapVersion)).some((e) => e.version)) continue;
+        const { overlapVersion, retryToken, ...baseline } = report;
+        if (baseline.sha256) await saveSecurityReport(id, baseline);
+        else await deleteSecurityReport(id);
       }
     }
     await deleteReleasedKeys(now);

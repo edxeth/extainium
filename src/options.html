@@ -164,7 +164,7 @@
 
       <section class="group" aria-labelledby="securityScanHeading">
         <h2 id="securityScanHeading">Security scanner</h2>
-        <p class="hint">Extainium automatically runs an offline static security scan (risky permissions, CSP, JS heuristics, and external domains) on every CRX/ZIP package before install. No API key is needed. A tracked extension’s build with critical risk, or one VirusTotal flags, is installed only after you confirm it on its card.</p>
+        <p class="hint">Extainium automatically runs an offline static security scan (risky permissions, CSP, JS heuristics, and external domains) on every CRX/ZIP package before install. No API key is needed. For tracked installs and rollbacks, a critical finding requires confirmation. A high score alone does not. Reinstalling the same build also requires confirmation if its saved VirusTotal result shows malicious detections.</p>
         <form id="vtKeyForm">
           <label for="vtKey" class="label">VirusTotal API key (optional)</label>
           <div class="field">
@@ -173,7 +173,7 @@
           </div>
           <p id="vtKeyStatus" class="inline-status"></p>
         </form>
-        <p class="hint">Strictly opt-in: if left blank, VirusTotal is completely disabled and zero requests are sent. When configured, only the SHA-256 hash of a scanned package is queried.</p>
+        <p class="hint">VirusTotal is off by default. Saving a key does not start a lookup. Choose Check VirusTotal on a card to send the installed package’s SHA-256 hash, not the file.</p>
       </section>
 
       <section class="group" aria-labelledby="backupHeading">

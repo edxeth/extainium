@@ -105,6 +105,38 @@ test("accepting the third identical attempt keeps its scan and VirusTotal lookup
   assert.deepEqual(asked, [sha256(CLEAN1)]);
 });
 
+test("a fresh install after three identical attempts gets its own confirmed scan", async () => {
+  const env = await tracking(CLEAN1);
+  for (let i = 0; i < 3; i++) await install(K, "v0");
+  await browserInstalls(env, "1.0");
+  await browserUninstalls(env);
+  await install(K, "v0");
+  await browserInstalls(env, "1.0");
+  assert.equal((await shown())?.sha256, sha256(CLEAN1));
+});
+
+test("a restart ends old prompts before a later reinstall", async () => {
+  const env = await tracking(CLEAN1);
+  for (let i = 0; i < 3; i++) await install(K, "v0");
+  await browserInstalls(env, "1.0");
+  await manager.reconcileInstalls({ startedAt: Date.now() + 1000 });
+  await browserUninstalls(env);
+  await install(K, "v0");
+  await browserInstalls(env, "1.0");
+  assert.equal((await shown())?.sha256, sha256(CLEAN1));
+});
+
+test("uninstall cannot disambiguate a third prompt even after two install events", async () => {
+  const env = await tracking(CLEAN1, REBUILT1, await build("1.0", "// third"));
+  for (const tag of ["v0", "v1", "v2"]) await install(K, tag);
+  await browserInstalls(env, "1.0");
+  await browserInstalls(env, "1.0");
+  await browserUninstalls(env);
+  await install(K, "v0");
+  await browserInstalls(env, "1.0");
+  assert.equal(await shown(), null);
+});
+
 test("uninstalling between overlapping prompts cannot confirm the wrong remaining build", async () => {
   const env = await tracking(CLEAN1, REBUILT1, await build("1.0", "// third"));
   for (const tag of ["v0", "v1", "v2"]) await install(K, tag);

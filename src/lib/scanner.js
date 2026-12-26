@@ -37,7 +37,8 @@ const SCRIPT_RULES = [
     severity: "high",
     category: "code-execution",
     message: "Injects remote <script> elements",
-    re: /<script[^>]+src\s*=\s*["']https?:\/\//i,
+    // Stop at either tag boundary so adjacent tags never rescan the same suffix.
+    re: /<script[^<>]+src\s*=\s*["']https?:\/\//i,
   },
   {
     id: "webhook-exfil",
@@ -77,7 +78,7 @@ const SEVERITY_WEIGHT = { critical: 40, high: 20, medium: 10, low: 3 };
 const RISK_ORDER = { incomplete: 0, low: 0, medium: 1, high: 2, critical: 3 };
 
 function computeRiskLevel(score, findings) {
-  if (findings.some((f) => f.severity === "critical") || score >= 60) return "critical";
+  if (findings.some((f) => f.severity === "critical")) return "critical";
   if (score >= 30) return "high";
   if (score >= 12) return "medium";
   return "low";
