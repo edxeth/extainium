@@ -325,6 +325,13 @@ test("an entry's label has the list's name with owner/repo or the ID", () => {
   assert.equal(entryLabel({ source: "cws", id: ID_A, name: "N" }), `N (${ID_A})`);
 });
 
+test("the omission notice never includes a custom URL or its credentials", () => {
+  const url = "https://example.org/secret-file.crx?token=synthetic";
+  const { list, omitted } = makeShareList([{ source: "customUrl", url }]);
+  assert.deepEqual(list.entries, []);
+  assert.deepEqual(omitted, [{ key: "Custom URL", reason: "invalid" }]);
+});
+
 // Review F8: a given pre-release setting must be true or false; omitted means off.
 test("a pre-release setting that is given but not true/false is an invalid entry", () => {
   for (const v of [null, 0, "false", []]) {

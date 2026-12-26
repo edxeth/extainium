@@ -336,7 +336,10 @@ export async function downloadForgeAsset(asset, { head = false, token = "", sour
       ...(head ? { Range: "bytes=0-65535" } : {}),
       ...forgeAuthHeaders({ source, host }, asset.url, token),
     };
-    const res = await fetchFrom(asset.url, Object.keys(headers).length ? { headers } : {});
+    // A custom URL may serve a different build at the same address.
+    const init = Object.keys(headers).length ? { headers } : {};
+    if (source === "customUrl") init.cache = "no-store";
+    const res = await fetchFrom(asset.url, init);
     return new Uint8Array(await res.arrayBuffer());
   } catch (e) {
     throw Object.assign(new Error(`${what}: ${e.message}`), { neededOrigins: e.neededOrigins || [] });

@@ -74,6 +74,14 @@ test("property: a download that is not the announced file is refused before pack
   }), { numRuns: 40, examples: [[RSA_CRX]] });
 });
 
+test("a reused custom URL installs the fresh package, not the cached build", T, async () => {
+  const { env, key } = profile({ json: { version: "2.0", url: DIRECT },
+    files: { [DIRECT]: (_, init) => new Response(init.cache === "no-store" ? RSA_CRX : ZIP) } });
+  await checkRepo(key);
+  await installRelease(key);
+  assert.deepEqual(env.handedOff, [RSA_CRX]);
+});
+
 test("the announced file installs, and its digest is kept as sha256:<lowercase hex>", T, async () => {
   for (const announced of [{ sha256: sha256(RSA_CRX).toUpperCase() }, { digest: "SHA256:" + sha256(RSA_CRX) }]) {
     const { env, key } = profile({ json: { version: "1.0", url: DIRECT, ...announced }, files: { [DIRECT]: RSA_CRX } });

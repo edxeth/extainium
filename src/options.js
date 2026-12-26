@@ -299,8 +299,8 @@ async function renderPicker() {
   }
   const record = await getRepo(picker.key);
   const release = pickerRelease(record);
-  // A GitLab or Forgejo record names its project by path.
-  $("pickerTitle").textContent = `Choose asset · ${record.path || `${record.owner}/${record.repo}`}`;
+  const title = record.source === "customUrl" ? new URL(record.url).host : record.path || `${record.owner}/${record.repo}`;
+  $("pickerTitle").textContent = `Choose asset · ${title}`;
   if (!release) {
     $("pickerRelease").textContent = "No release with assets found.";
     $("pickerAssets").replaceChildren();
@@ -1288,7 +1288,7 @@ function confirmPreview(e) {
     setPreview(null);
     $("addInput").value = "";
     // Without a package file in the release, the asset is chosen next, as before the preview.
-    if (releases && !asset) {
+    if (releases && data.kind !== "customUrl" && !asset) {
       queuePicker(added, $("addInput"));
       added = null;
     }
