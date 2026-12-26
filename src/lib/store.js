@@ -52,7 +52,7 @@ const OP_LOCK_NAME = "extainium-op";
 // "forgejo:<host>/<owner>/<repo>" (lowercase, forges.js forgeKey) for forge
 // projects. GitHub names never hold ":", so the kinds never collide.
 export const repoKey = (r) => (r.source === "cws" ? `cws:${r.id}` : r.source === "updateUrl" ? `url:${r.id}`
-  : isForgeSource(r.source) ? forgeKey(r) : `${r.owner}/${r.repo}`.toLowerCase());
+  : r.source === "customUrl" ? `custom:${r.url}` : isForgeSource(r.source) ? forgeKey(r) : `${r.owner}/${r.repo}`.toLowerCase());
 export const sourceOf = (r) => r.source || "github";
 
 // Runs fn() while holding the state lock in this browser profile.
@@ -167,6 +167,28 @@ export function newForgeRecord(source, host, path, { addedAt = Date.now() } = {}
     identityChange: null,
     releases: null,
     pages: null,
+    redirectOrigins: [],
+    checkedAt: null,
+    error: null,
+    addedAt,
+  };
+}
+
+export function newCustomSourceRecord(url, { mode = "json", name = null, versionPath = null, urlPath = null, addedAt = Date.now() } = {}) {
+  return {
+    source: "customUrl",
+    url,
+    mode,
+    name,
+    versionPath,
+    urlPath,
+    template: null,
+    includePrereleases: false,
+    trackRolling: true,
+    extensionId: null,
+    installed: null,
+    identityChange: null,
+    releases: null,
     redirectOrigins: [],
     checkedAt: null,
     error: null,
@@ -298,7 +320,7 @@ export function patchRepo(key, patch) {
 // while theme is "system".
 export async function getSettings() {
   const { settings } = await chrome.storage.local.get("settings");
-  return { githubToken: "", theme: "system", observedScheme: null, minReleaseAgeDays: 0, ...settings };
+  return { githubToken: "", forgeTokens: {}, theme: "system", observedScheme: null, minReleaseAgeDays: 0, ...settings };
 }
 
 export function setSettings(patch) {
@@ -470,6 +492,7 @@ export function makeBackup(records, keys, now = new Date(), fileKeys = {}, setti
       extensionId: r.extensionId,
       installed: r.installed,
       addedAt: r.addedAt,
+      ...(r.trackRolling ? { trackRolling: true } : {}),
       ...paused(r),
       ...notes(r),
       ...lastAccessOf(r),
@@ -483,17 +506,19 @@ export function makeBackup(records, keys, now = new Date(), fileKeys = {}, setti
       extensionId: r.extensionId,
       installed: r.installed,
       addedAt: r.addedAt,
+      ...(r.trackRolling ? { trackRolling: true } : {}),
       ...paused(r),
       ...notes(r),
       ...lastAccessOf(r),
     })) } : {}),
-    sources: records.filter((r) => sourceOf(r) !== "github" && !isForgeSource(r.source)).map((r) => ({
+    sources: records.filter((r) => sourceOf(r) !== "github" && !isForgeSource(r.source) && r.source !== "customUrl").map((r) => ({
       source: r.source,
       id: r.id,
       ...(r.source === "updateUrl" ? { updateUrl: r.updateUrl } : {}),
       name: r.name,
       installed: r.installed,
       addedAt: r.addedAt,
+      ...(r.trackRolling ? { trackRolling: true } : {}),
       ...paused(r),
       ...(r.latestSeen ? { latestSeen: { version: r.latestSeen.version, at: r.latestSeen.at } } : {}),
       ...lastAccessOf(r),
