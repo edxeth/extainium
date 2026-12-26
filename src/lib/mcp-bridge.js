@@ -15,8 +15,7 @@ import {
   dismissAccessReview,
   environment,
   exportList,
-  installRelease,
-  installUpdate,
+  handOffState,
   installedOverview,
   previewAdd,
   previewList,
@@ -31,6 +30,7 @@ import {
 import { forgeOrigins, isForgeSource } from "./forges.js";
 import { missingOriginsOf } from "./net.js";
 import { parseSourceInput } from "./sources.js";
+import { installInPage, installReleaseTool, installUpdateTool } from "./mcp-install.js";
 import { getSettings, withStateLock } from "./store.js";
 import { MIN_RELEASE_AGE_MAX_DAYS, checkMinReleaseAge } from "./hold.js";
 
@@ -209,7 +209,7 @@ export const MCP_TOOLS = Object.freeze([
   },
   {
     name: "install_update",
-    description: "Hand off the latest available update for a tracked extension to the browser. Never bypasses access review or browser confirmation prompts.",
+    description: "Hand off the latest available update for a tracked extension to the browser, through an Extainium tab. Reports the hand-off, not an install; reason says why nothing was handed off. Never bypasses access review or browser confirmation prompts.",
     readOnly: false,
     inputSchema: {
       type: "object",
@@ -222,7 +222,7 @@ export const MCP_TOOLS = Object.freeze([
   },
   {
     name: "install_release",
-    description: "Hand off a specific release tag (or latest build for non-release sources) of a tracked extension to the browser. Never bypasses access review or browser prompts.",
+    description: "Hand off a specific release tag (or latest build for non-release sources) of a tracked extension to the browser, through an Extainium tab. Reports the hand-off, not an install. Never bypasses access review or browser prompts.",
     readOnly: false,
     inputSchema: {
       type: "object",
@@ -438,8 +438,10 @@ const DEFAULT_DISPATCH_DEPS = {
   checkAll,
   checkRepo,
   addRepo,
-  installUpdate,
-  installRelease,
+  // The worker cannot start a hand-off itself: an extension page does.
+  installUpdate: (key) => installInPage({ key }),
+  installRelease: (key, tag) => installInPage({ key, release: true, tag }),
+  handOffState,
   trackInstalled,
   removeRepo,
   setPaused,
@@ -576,78 +578,11 @@ export async function dispatchTool(name, args = {}, deps = DEFAULT_DISPATCH_DEPS
         return { added: false, ...permissionNeeded(origins) };
       }
     }
-    case "install_update": {
-      const key = requireString(args, "key");
-      const views = await d.trackedView();
-      const view = views.find((v) => v.key === key);
-      if (!view) throw new Error(`Tracked extension not found: ${key}`);
-      if (view.needsOrigins && view.needsOrigins.length) {
-        return {
-          handedOff: false,
-          needsPermission: true,
-          origins: view.needsOrigins,
-          message: `Host permission required (${view.needsOrigins.join(", ")}). Open Extainium Options to grant access.`,
-        };
-      }
-      if (view.record && view.record.accessReview) {
-        return {
-          handedOff: false,
-          needsAccessReview: true,
-          accessReview: view.record.accessReview,
-          message: "This update requests new permissions. Review and confirm it in Extainium.",
-        };
-      }
-      const res = await d.installUpdate(key);
-      if (!res) {
-        return { handedOff: false, alreadyUpToDate: true, state: view.state };
-      }
-      if (res.accessReview) {
-        return {
-          handedOff: false,
-          needsAccessReview: true,
-          accessReview: res.accessReview,
-          message: "This update requests new permissions. Review and confirm it in Extainium.",
-        };
-      }
-      return {
-        handedOff: true,
-        extensionId: res.extensionId,
-        version: res.version,
-        name: res.name,
-        message: "CRX handed off to the browser. Confirm the browser install prompt if shown.",
-      };
-    }
+    case "install_update":
+      return installUpdateTool(requireString(args, "key"), d);
     case "install_release": {
       const key = requireString(args, "key");
-      const tag = args && args.tag !== undefined ? requireString(args, "tag") : undefined;
-      const views = await d.trackedView();
-      const view = views.find((v) => v.key === key);
-      if (!view) throw new Error(`Tracked extension not found: ${key}`);
-      if (view.needsOrigins && view.needsOrigins.length) {
-        return {
-          handedOff: false,
-          needsPermission: true,
-          origins: view.needsOrigins,
-          message: `Host permission required (${view.needsOrigins.join(", ")}). Open Extainium Options to grant access.`,
-        };
-      }
-      // Never pass acceptAccess from MCP — access review must remain human-in-the-loop.
-      const res = await d.installRelease(key, tag);
-      if (res && res.accessReview) {
-        return {
-          handedOff: false,
-          needsAccessReview: true,
-          accessReview: res.accessReview,
-          message: "This release requests new permissions. Review and confirm it in Extainium.",
-        };
-      }
-      return {
-        handedOff: true,
-        extensionId: res.extensionId,
-        version: res.version,
-        name: res.name,
-        message: "CRX handed off to the browser. Confirm the browser install prompt if shown.",
-      };
+      return installReleaseTool(key, args.tag !== undefined ? requireString(args, "tag") : undefined, d);
     }
     case "track_installed": {
       const extensionId = requireString(args, "extensionId");

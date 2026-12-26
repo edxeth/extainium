@@ -2339,6 +2339,10 @@ export const installRelease = operation(async (key, tag, onProgress, options) =>
   return result;
 });
 
+// installRelease whose result keeps the hand-off's token (handOffState). It
+// takes no accepted access: a build that asks for more always gives accessReview.
+export const installReleaseWithToken = operation((key, tag, onProgress) => attemptInstall(key, tag, onProgress));
+
 // Inside an operation, keep the token so Update all can check its own prompt.
 async function attemptInstall(key, tag, onProgress, options) {
   const record = await getRepo(key);
@@ -2413,9 +2417,12 @@ async function installReleaseNow(key, record, tag, onProgress = () => {}, { acce
 // True when trackedView entry v's latest build is in a pending hand-off (in
 // flight or prompted): a release record's build (GitHub, GitLab, Forgejo) by
 // its release tag, another by version value (as the UI's waitingForBrowser).
-const handingOffLatest = (v) => !!v.pendingInstall && (isReleaseSource(v.source)
+export const handingOffLatest = (v) => !!v.pendingInstall && (isReleaseSource(v.source)
   ? v.pendingInstall.tag === v.latest.tag
   : sameVersion(v.pendingInstall.version, v.latest.version));
+
+// True when installUpdate would hand off trackedView entry v's update.
+export const offersUpdate = (v) => v.state === "update" && v.canInstall && !handingOffLatest(v);
 
 // Updates record key as installRelease does (also its accessReview result), but only while trackedView still
 // offers that update, decided inside the operation (so under the lock that
@@ -2427,7 +2434,7 @@ const handingOffLatest = (v) => !!v.pendingInstall && (isReleaseSource(v.source)
 // pages at once, so each update is handed to the browser once.
 export const installUpdate = operation(async (key, onProgress) => {
   const v = (await trackedView()).find((x) => x.key === key);
-  if (!v || v.state !== "update" || !v.canInstall || handingOffLatest(v)) return null;
+  if (!v || !offersUpdate(v)) return null;
   try {
     return await attemptInstall(key, undefined, onProgress);
   } catch (e) {

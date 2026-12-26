@@ -88,10 +88,27 @@ last for the stdio session. Changes while disconnected are not replayed.
 | `set_min_release_age` | Set minimum release age in days (`0`–`365`) |
 | `dismiss_access_review` | Dismiss a pending permission access review notice |
 
+## Installation results
+
+`install_update` and `install_release` open an Extainium tab for the download.
+Keep it open while the handoff runs. Reloading it does not repeat the request.
+The tab stays open to show the outcome.
+
+- `handedOff: true` means the file reached the browser. Check `handOffState`:
+  `confirmed` means the browser reported the version, `pending` means it has
+  not, `no-prompt` means no prompt was detected, and `ended` means Extainium
+  no longer has a handoff to check.
+- With `handedOff: false`, check `reason`. Only `current` means already up to
+  date. An update can instead be paused, waiting for its minimum age, unavailable,
+  or awaiting permission or review.
+- After 20 seconds a request still running in its tab returns `in-progress`.
+  Check the tab and `list_tracked` before retrying. Do not start another
+  release install while the browser is waiting for confirmation.
+
 ## Security & Human-in-the-Loop Guarantees
 
 - **Secrets never leave the browser:** Signing keys (`key:*`, `fileKey:*`), GitHub personal access tokens, and encrypted/raw backups are never exposed over MCP.
 - **Browser prompts stay human-in-the-loop:**
   - Host permission requests (`chrome.permissions.request`) require a user gesture in Extainium Options; tools return `needsPermission: true` with the needed origins instead of failing silently.
   - Access-review warnings (`needsAccessReview: true`) are never bypassed from MCP; confirm them in Extainium's UI.
-  - Installing or updating a `.crx` always triggers the browser's own **Add extension** confirmation prompt.
+  - The browser controls whether to offer an **Add extension** prompt. MCP cannot accept it.
