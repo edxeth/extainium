@@ -236,6 +236,12 @@ const RULES = [
 // friendly(error or message, { retry: label of the retry button }) -> { text, detail }
 export function friendly(err, ctx = {}) {
   const raw = String((err && err.message) || err || "");
+  if (err?.code === "VT_BUILD_CHANGED") {
+    return { text: "The installed build could not be confirmed. Check the current scan before trying again.", detail: raw };
+  }
+  if (err?.code === "VT_ANALYSIS_UNAVAILABLE") {
+    return { text: "VirusTotal analysis unavailable. Try again later.", detail: raw };
+  }
   for (const [re, say] of RULES) {
     const m = raw.match(re);
     if (m) return { text: say(m, ctx, raw), detail: raw };

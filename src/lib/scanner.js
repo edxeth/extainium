@@ -2,7 +2,8 @@
 // Zero external dependencies; VirusTotal lookup is strictly opt-in and never runs without a user-configured API key.
 
 import { isCrx, zipFromCrx } from "./crx.js";
-import { parseZip, readEntry } from "./zip.js";
+import { sha256Hex } from "./github.js";
+import { normalizeExtensionZip, parseZip, readEntry, readManifest } from "./zip.js";
 
 export const SECURITY_REPORTS_KEY = "securityReports";
 export const VT_ORIGIN = "https://www.virustotal.com/*";
@@ -72,7 +73,8 @@ const SCRIPT_RULES = [
 const URL_RE = /\b(?:https?|wss?):\/\/([a-z0-9.-]+(?::\d+)?)(?:\/[^\s"'`<>)]*)?/gi;
 
 const SEVERITY_WEIGHT = { critical: 40, high: 20, medium: 10, low: 3 };
-const RISK_ORDER = { low: 0, medium: 1, high: 2, critical: 3 };
+// "incomplete" (nothing above low found, but scripts were omitted) ranks as low.
+const RISK_ORDER = { incomplete: 0, low: 0, medium: 1, high: 2, critical: 3 };
 
 function computeRiskLevel(score, findings) {
   if (findings.some((f) => f.severity === "critical") || score >= 60) return "critical";
@@ -81,16 +83,12 @@ function computeRiskLevel(score, findings) {
   return "low";
 }
 
-async function sha256Hex(bytes) {
-  const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  const digest = await crypto.subtle.digest("SHA-256", buf);
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 // Analyzes an extension manifest.json object for risky permissions, combinations, and CSP weaknesses.
 export function scanManifest(manifest) {
   const findings = [];
-  if (!manifest || typeof manifest !== "object") return findings;
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
+    throw Object.assign(new Error("Cannot scan manifest.json: expected a JSON object."), { code: "INVALID_MANIFEST" });
+  }
 
   const perms = new Set([
     ...(Array.isArray(manifest.permissions) ? manifest.permissions : []),
@@ -142,7 +140,8 @@ export function scanManifest(manifest) {
   const csp = typeof manifest.content_security_policy === "string"
     ? manifest.content_security_policy
     : (manifest.content_security_policy?.extension_pages || "");
-  if (csp && /unsafe-eval/i.test(csp)) {
+  // Compared as a whole keyword: 'wasm-unsafe-eval' does not permit eval.
+  if (String(csp).toLowerCase().split(/[\s;,]+/).includes("'unsafe-eval'")) {
     findings.push({
       severity: "high",
       category: "csp",
@@ -196,45 +195,53 @@ export function scanScriptText(filename, text) {
   return { findings, domains: [...domains].sort() };
 }
 
-// Performs a full offline static security scan on raw CRX or ZIP archive bytes.
-export async function scanArchive(archiveBytes, { maxJsFiles = 80, maxJsBytes = 1024 * 1024 } = {}) {
-  const bytes = archiveBytes instanceof Uint8Array ? archiveBytes : new Uint8Array(archiveBytes);
-  const sha256 = await sha256Hex(bytes);
-  const zipBytes = isCrx(bytes) ? zipFromCrx(bytes) : bytes;
-  const entries = parseZip(zipBytes);
+// The entries an install of the package uses: a ZIP wrapping the extension in a
+// folder is unwrapped as the installer does; a CRX is installed as it is.
+async function installedEntries(bytes) {
+  if (isCrx(bytes)) return parseZip(zipFromCrx(bytes));
+  const entries = parseZip(bytes);
+  if (entries.some((e) => e.name === "manifest.json")) return entries;
+  return parseZip((await normalizeExtensionZip(bytes)).bytes);
+}
 
-  const findings = [];
+// Performs a full offline static security scan on raw CRX or ZIP archive bytes.
+// sha256: the archive's hex digest, when the caller already has it.
+// Throws when the archive or its manifest cannot be read. Scripts left out of the
+// scan are counted in coverage: oversized (over maxJsBytes), overLimit (past the
+// first maxJsFiles) and failed (entry unreadable); jsFileCount counts the scanned
+// ones. With omissions, riskLevel is "incomplete" where it would be "low".
+export async function scanArchive(archiveBytes, { maxJsFiles = 80, maxJsBytes = 1024 * 1024, sha256 } = {}) {
+  const bytes = archiveBytes instanceof Uint8Array ? archiveBytes : new Uint8Array(archiveBytes);
+  const digest = sha256 ?? await sha256Hex(bytes);
+  const entries = await installedEntries(bytes);
+
+  const findings = scanManifest(await readManifest(entries));
   const domainSet = new Set();
-  const decoder = new TextDecoder("utf-8", { fatal: false });
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const coverage = { oversized: 0, overLimit: 0, failed: 0 };
   let jsFileCount = 0;
 
-  // 1. Scan manifest.json
-  const manifestEntry = entries.find((e) => e.name === "manifest.json" || e.name.endsWith("/manifest.json"));
-  if (manifestEntry) {
-    try {
-      const mBytes = await readEntry(manifestEntry);
-      const manifest = JSON.parse(decoder.decode(mBytes));
-      findings.push(...scanManifest(manifest));
-    } catch {
-      // Malformed manifest is caught by the package verifier
-    }
-  }
-
-  // 2. Scan JS / MJS files
   for (const entry of entries) {
     if (!/\.(?:m?js)$/i.test(entry.name)) continue;
-    if (jsFileCount >= maxJsFiles) break;
-    if (entry.uncompSize > maxJsBytes) continue;
-    jsFileCount++;
-    try {
-      const contentBytes = await readEntry(entry);
-      const text = decoder.decode(contentBytes);
-      const res = scanScriptText(entry.name, text);
-      findings.push(...res.findings);
-      for (const d of res.domains) domainSet.add(d);
-    } catch {
-      // Skip unreadable entry
+    if (entry.uncompSize > maxJsBytes) {
+      coverage.oversized++;
+      continue;
     }
+    if (jsFileCount + coverage.failed >= maxJsFiles) {
+      coverage.overLimit++;
+      continue;
+    }
+    let content;
+    try {
+      content = decoder.decode(await readEntry(entry));
+    } catch {
+      coverage.failed++;
+      continue;
+    }
+    const res = scanScriptText(entry.name, content);
+    findings.push(...res.findings);
+    for (const d of res.domains) domainSet.add(d);
+    jsFileCount++;
   }
 
   // Deduplicate identical findings by (category, message, file)
@@ -249,17 +256,20 @@ export async function scanArchive(archiveBytes, { maxJsFiles = 80, maxJsBytes = 
   }
 
   const score = uniqueFindings.reduce((acc, f) => acc + (SEVERITY_WEIGHT[f.severity] || 0), 0);
-  const riskLevel = computeRiskLevel(score, uniqueFindings);
+  const foundLevel = computeRiskLevel(score, uniqueFindings);
+  const omitted = coverage.oversized + coverage.overLimit + coverage.failed > 0;
+  const riskLevel = foundLevel === "low" && omitted ? "incomplete" : foundLevel;
 
   return {
     scannedAt: Date.now(),
-    sha256,
+    sha256: digest,
     riskLevel,
     score,
     findings: uniqueFindings.slice(0, 100),
     externalDomains: [...domainSet].sort().slice(0, 200),
     fileCount: entries.length,
     jsFileCount,
+    coverage,
     vt: null,
   };
 }
@@ -287,6 +297,7 @@ export async function lookupVirusTotal(sha256, apiKey, { fetchImpl = fetch } = {
     method: "GET",
     credentials: "omit",
     cache: "no-store",
+    redirect: "error",
     headers: { "x-apikey": key, Accept: "application/json" },
   });
   if (res.status === 404) {
@@ -294,19 +305,28 @@ export async function lookupVirusTotal(sha256, apiKey, { fetchImpl = fetch } = {
   }
   if (!res.ok) throw new Error(`VirusTotal lookup failed: HTTP ${res.status}`);
   const data = await res.json();
-  const stats = data?.data?.attributes?.last_analysis_stats || {};
+  const stats = data?.data?.attributes?.last_analysis_stats;
+  if (!["malicious", "suspicious", "harmless", "undetected"].every(
+    (field) => Number.isSafeInteger(stats?.[field]) && stats[field] >= 0,
+  )) {
+    throw Object.assign(new Error("VirusTotal returned incomplete or invalid analysis counts."), { code: "VT_ANALYSIS_UNAVAILABLE" });
+  }
   return {
     enabled: true,
     found: true,
-    malicious: Number(stats.malicious || 0),
-    suspicious: Number(stats.suspicious || 0),
-    harmless: Number(stats.harmless || 0),
-    undetected: Number(stats.undetected || 0),
+    malicious: stats.malicious,
+    suspicious: stats.suspicious,
+    harmless: stats.harmless,
+    undetected: stats.undetected,
     permalink: `https://www.virustotal.com/gui/file/${hash}`,
   };
 }
 
 // --- Storage helpers (chrome.storage.local) ---
+// SECURITY_REPORTS_KEY: { [extensionId]: report }, the report of the last
+// build of each extension the browser confirmed (manager.js "Security
+// reports" decides when one is stored, shown and deleted).
+// saveSecurityReport and deleteSecurityReport: call only inside withStateLock.
 
 export async function listSecurityReports() {
   const data = await chrome.storage.local.get(SECURITY_REPORTS_KEY);
@@ -314,22 +334,20 @@ export async function listSecurityReports() {
   return map && typeof map === "object" ? map : {};
 }
 
-export async function getSecurityReport(repokey) {
+export async function getSecurityReport(extensionId) {
   const map = await listSecurityReports();
-  return map[repokey] || null;
+  return map[extensionId] || null;
 }
 
-export async function saveSecurityReport(repokey, report) {
-  if (!repokey || !report) return;
+export async function saveSecurityReport(extensionId, report) {
   const map = await listSecurityReports();
-  map[repokey] = report;
+  map[extensionId] = report;
   await chrome.storage.local.set({ [SECURITY_REPORTS_KEY]: map });
 }
 
-export async function deleteSecurityReport(repokey) {
-  if (!repokey) return;
+export async function deleteSecurityReport(extensionId) {
   const map = await listSecurityReports();
-  if (!(repokey in map)) return;
-  delete map[repokey];
+  if (!(extensionId in map)) return;
+  delete map[extensionId];
   await chrome.storage.local.set({ [SECURITY_REPORTS_KEY]: map });
 }

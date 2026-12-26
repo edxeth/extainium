@@ -211,6 +211,8 @@ const sourceLabelOf = (record) => {
 // nowhere as an update (badge, popup, Update all, the Updates section).
 // notes: the release notes (releaseNotes text) of a release record's latest
 // release, from record.latestNotes when it is of that release, else null.
+// securityReport: the scan report of the build the browser runs, or null when
+// that build is not known or was not scanned (runningReport).
 // The array also carries installBlocked: environment()'s installBlocked.
 export async function trackedView() {
   await ready();
@@ -284,7 +286,7 @@ export async function trackedView() {
         : edge ? `https://microsoftedge.microsoft.com/addons/detail/${record.id}` : record.updateUrl,
       needsOrigins: await missingOriginsOf(neededOrigins(record)),
       canInstall: releases ? !!(latest && latest.asset) : !record.unavailable && !!(latest && latest.codebase),
-      securityReport: securityReports[key] || null,
+      securityReport: runningReport(securityReports, runningCrx, ext),
     };
   }));
   views.installBlocked = installBlocked;
@@ -1306,13 +1308,15 @@ export const setPrereleases = operation(async (key, includePrereleases) => {
 //   { token, repoKey|null, extensionId, version|null, installed: {tag, digest, version},
 //     crxHash, fromVersion|null, signedWith|null, downloadId|null, blobUrl|null?, startedAt|null,
 //     downloadDone, promptAt|null, promptFrom?, promptTo?, promptSeq?, at, confirmedAt|null, fileGone, removeError|null,
-//     targetAt?, noPrompt? }
+//     targetAt?, noPrompt?, securityReport? }
 // version: the manifest version while the entry is pending; null once it ended
 // without being confirmed (failed, detached, or resolved by another entry).
 // crxHash (sha256 hex of the CRX) names the build the entry stands for.
 // access: the access its manifest asks for (access.js accessOf), recorded as
 // the record's lastAccess once the browser's evidence confirms it
 // (settleInstalled); entries of older versions lack it.
+// securityReport: the scan of its CRX while it is pending (see "Security
+// reports"); entries of older versions lack it.
 // startedAt: when download() returned the download ID (a download the sweep
 // adopted: the browser's start time).
 // blobUrl: the blob URL the download starts from, recorded before it starts
@@ -1470,7 +1474,10 @@ const detached = (e) => ({ ...e, repoKey: null, version: e.confirmedAt ? e.versi
 const isFinished = (e) => (e.confirmedAt || !e.version) && e.fileGone;
 
 function storeInstall(entry) {
-  return isFinished(entry) ? removeInstall(entry.token) : putInstall(entry);
+  if (isFinished(entry)) return removeInstall(entry.token);
+  if (!entry.confirmedAt && entry.version) return putInstall(entry);
+  const { securityReport, ...rest } = entry; // only a pending entry's scan is still needed
+  return putInstall(rest);
 }
 
 // The time an entry's prompt appeared, or its hand-off time for entries of older versions.
@@ -1534,24 +1541,29 @@ async function deleteReleasedKeys(now = Date.now()) {
 // Inside an operation. claim: { key, keyPkcs8 (the repo key that signed the
 // CRX, or null), change } for an install of tracked repo key; linked (claimLocked) in the same locked step that records
 // the entry. newFileKey: the new key of a zip installed without a repo, kept
-// in the file-key store. Returns { token, promptAt, confirmed, fromVersion }
+// in the file-key store. The CRX is scanned first (scanArchive); a scan that
+// fails throws before anything is written or handed off.
+// Returns { token, promptAt, confirmed, fromVersion, securityReport }
 // once the download completed: promptAt is when the prompt appeared, confirmed
 // is true when the browser already reported the install, fromVersion the
 // extension's version at the hand-off (null: not installed).
 async function handOff(crx, { repoKey: key, extensionId, manifest, installed, claim = null, newFileKey = null }) {
   const token = crypto.randomUUID();
   const crxHash = await sha256Hex(crx);
+  const scan = await scanArchive(crx, { sha256: crxHash });
   const exts = await installedExtensions();
   const fromVersion = exts.has(extensionId) ? exts.get(extensionId).version : null;
+  let securityReport;
   const conflict = await withStateLock(async () => {
     const at = Date.now();
+    securityReport = comparedReport(scan, await getSecurityReport(extensionId));
     if (claim) {
       const changed = await claimLocked(claim, extensionId, exts);
       if (changed) return changed;
     }
     if (newFileKey) await putFileKeyIfAbsent(extensionId, newFileKey);
     await putInstall({
-      token, repoKey: key, extensionId, version: manifest.version, installed, crxHash, fromVersion, access: accessOf(manifest),
+      token, repoKey: key, extensionId, version: manifest.version, installed, crxHash, fromVersion, access: accessOf(manifest), securityReport,
       signedWith: claim && claim.keyPkcs8 ? claim.key : null,
       downloadId: null, blobUrl: null, downloadDone: false, promptAt: null, at, confirmedAt: null, fileGone: false, removeError: null,
     });
@@ -1560,16 +1572,6 @@ async function handOff(crx, { repoKey: key, extensionId, manifest, installed, cl
   if (conflict) {
     await refreshBadge();
     throw identityError(claim.key, conflict);
-  }
-  if (key) {
-    try {
-      const prev = await getSecurityReport(key);
-      const report = await scanArchive(crx);
-      report.diff = diffSecurityReports(prev, report);
-      await saveSecurityReport(key, report);
-    } catch {
-      // Static security scan is best-effort and never blocks hand-off.
-    }
   }
   // Recorded before the download starts, so a sweep can find the download should this page go away first.
   const onUrl = (blobUrl) => withStateLock(async () => {
@@ -1600,7 +1602,7 @@ async function handOff(crx, { repoKey: key, extensionId, manifest, installed, cl
     failure = e; // not handled here: the entry is cleaned up below, then it is rethrown
   }
   try {
-    return await finishHandOff({ token, key, fromVersion, failure, startedId });
+    return { ...(await finishHandOff({ token, key, fromVersion, failure, startedId })), securityReport };
   } catch (error) {
     // The download can still prompt after a bookkeeping failure. Let Update
     // all check this attempt even when no successful result reached the card.
@@ -1933,7 +1935,48 @@ async function runsCrxNow(e) {
 // management.onUninstalled: the browser no longer runs any CRX of extension id.
 export async function handleExtensionUninstalled(id) {
   await ready();
-  await withStateLock(() => setRunningCrxLocked(id, null));
+  await withStateLock(async () => {
+    await setRunningCrxLocked(id, null);
+    await deleteSecurityReport(id);
+  });
+}
+
+// ---- Security reports ----
+// Every hand-off's CRX is scanned (scanner.js scanArchive). Until the browser
+// confirms the install the report is only on the install entry, and it ends
+// with that entry. When the evidence names that CRX as the one that runs
+// (settleInstalled), it becomes the extension's report (saveSecurityReport,
+// by extension ID, so a file installed without a repo keeps its report when
+// it is tracked later). That one is shown and looked up only while the
+// browser is known to run its CRX (runningReport), and stays as the build the
+// next one is compared with otherwise. It is deleted when the extension is
+// uninstalled (handleExtensionUninstalled) or its record removed (removeRepo).
+
+// report with diff: what is new against prev, the extension's last confirmed
+// report (or null). A new scan of that same CRX keeps its diff and VirusTotal result.
+function comparedReport(report, prev) {
+  if (prev && prev.sha256 === report.sha256) return { ...report, diff: prev.diff, vt: prev.vt };
+  return { ...report, diff: diffSecurityReports(prev, report) };
+}
+
+// Of reports (listSecurityReports), the one of the CRX that installed
+// extension ext (or null) is known to run (runningCrx: the stored map), else null.
+function runningReport(reports, runningCrx, ext) {
+  const running = ext && runningCrx[ext.id];
+  const report = ext && reports[ext.id];
+  return running && report && !report.stale && report.sha256 === running.crxHash && sameVersion(ext.version, running.version) ? report : null;
+}
+
+// runningReport of record key's extension, read now. Throws, naming the
+// VirusTotal lookup, unless it is of the CRX with hash sha256.
+async function reportToLookUp(key, sha256) {
+  const { extensionId } = await getRepo(key);
+  const [exts, reports, { runningCrx = {} }] = await Promise.all([installedExtensions(), listSecurityReports(), chrome.storage.local.get("runningCrx")]);
+  const report = runningReport(reports, runningCrx, exts.get(extensionId) || null);
+  if (!report || report.sha256 !== sha256) {
+    throw Object.assign(new Error(`Cannot confirm the installed build of ${key} for VirusTotal.`), { code: "VT_BUILD_CHANGED" });
+  }
+  return report;
 }
 
 // Inside the lock: the browser's evidence that extension info.id runs
@@ -1964,6 +2007,17 @@ async function settleInstalled(info, ofVersion, applied, now, retry) {
   // An event that names no entry says nothing about which build of its version runs.
   const unknown = !applied.length && buildUnknown(await runningCrxOf(info.id), info);
   if (!unknown) await setRunningCrxLocked(info.id, crxHash ? { version: info.version, crxHash } : null);
+  // With three or more same-version prompts the next event could be for
+  // a middle prompt, even though only the newest remains pending. Keep the
+  // baseline but do not attribute either scan to an uncertain build.
+  const ambiguous = applied.some((e) => e.scanAmbiguous) || (!crxHash && applied.length > 2);
+  if (ambiguous) {
+    const prev = await getSecurityReport(info.id);
+    if (prev && !prev.stale) await saveSecurityReport(info.id, { ...prev, stale: true });
+  } else if (crxHash) {
+    const scanned = applied.find((e) => e.securityReport);
+    if (scanned) await saveSecurityReport(info.id, comparedReport(scanned.securityReport, await getSecurityReport(info.id)));
+  }
   // It may be a build of that version from outside Extainium, so the access
   // recorded for that version no longer says what runs.
   if (!applied.length) {
@@ -1978,6 +2032,9 @@ async function settleInstalled(info, ofVersion, applied, now, retry) {
     const open = prompted.length
       ? [...(prompted.length > 1 ? newestPrompts(prompted) : []), ...applied.filter((e) => !e.downloadDone)]
       : applied.length > 1 ? applied : [];
+    if (ambiguous) {
+      for (const e of open) await putInstall({ ...e, scanAmbiguous: true });
+    }
     resolved = applied.filter((e) => !open.includes(e));
     await chrome.storage.local.remove("installBlocked");
     await chrome.storage.local.set({ installWorkedAt: now });
@@ -2625,7 +2682,9 @@ export const FILE_KEY_CHOICE = "file:";
 // installed, name, token, repoKey: the tracked repo the install belongs to, or
 // null, promptAt: when the browser's prompt appeared (as in trackedView's
 // pendingInstall), confirmed: the browser already reported the install,
-// fromVersion: the extension's version at the hand-off, or null }.
+// fromVersion: the extension's version at the hand-off, or null,
+// securityReport: the scan of the CRX handed off (scanner.js scanArchive, with
+// diff: diffSecurityReports against the last confirmed build) }.
 export const installFile = operation(async (bytes, filename, signWith) => {
   const crxFile = isCrx(bytes);
   const fileKeyId = !crxFile && signWith && signWith.startsWith(FILE_KEY_CHOICE) ? signWith.slice(FILE_KEY_CHOICE.length) : null;
@@ -2642,12 +2701,12 @@ export const installFile = operation(async (bytes, filename, signWith) => {
   }
   const { crx, extensionId, manifest } = await prepare(bytes, keyPkcs8, filename);
   const installed = { tag: null, digest: null, version: manifest.version };
-  const { token, promptAt, confirmed, fromVersion } = await handOff(crx, {
+  const { token, promptAt, confirmed, fromVersion, securityReport } = await handOff(crx, {
     repoKey: repo, extensionId, manifest: { ...manifest, name: manifest.name || filename }, installed,
     claim: repo ? { key: repo, keyPkcs8, change: { tag: null, asset: filename } } : null,
     newFileKey: repo || fileKeyId ? null : keyPkcs8,
   });
-  return { extensionId, keyPkcs8: repo ? null : keyPkcs8, installed, name: manifest.name, token, repoKey: repo, promptAt, confirmed, fromVersion };
+  return { extensionId, keyPkcs8: repo ? null : keyPkcs8, installed, name: manifest.name, token, repoKey: repo, promptAt, confirmed, fromVersion, securityReport };
 });
 
 // The file keys (zips installed from a file without a repo), for the sign-with
@@ -2757,6 +2816,7 @@ const removeRepoOp = operation(async (key, uninstall) => {
     // Extainium's own record, however created: the user opted out of trackSelf.
     if (record.extensionId === chrome.runtime.id) await chrome.storage.local.set({ [SELF_OPT_OUT]: Date.now() });
     await removeRepoRecord(key);
+    if (record.extensionId) await deleteSecurityReport(record.extensionId);
     // Its pending installs end with it (their copies are still deleted).
     for (const e of await listInstalls()) if (e.repoKey === key) await storeInstall(detached(e));
     if (uninstall && (await getSigningKey(key))) {
@@ -2852,19 +2912,23 @@ export const setGithubToken = operation((githubToken) => setSettings({ githubTok
 // Saves the optional VirusTotal API key (empty string disables VirusTotal lookups completely).
 export const setVtApiKey = operation((vtApiKey) => setSettings({ vtApiKey: String(vtApiKey || "").trim() }));
 
-export { VT_ORIGIN, getSecurityReport, listSecurityReports };
+export { VT_ORIGIN };
 
-// Runs an optional VirusTotal SHA-256 hash lookup for a tracked extension's latest scanned CRX.
-// Strictly opt-in: if no VirusTotal API key is configured, returns { enabled: false, skipped: true } with zero network requests.
-export const checkVirusTotal = operation(async (key) => {
+// Asks VirusTotal about sha256, the hash of record key's securityReport as the
+// user saw it (trackedView), and keeps the answer in that report (vt).
+// Strictly opt-in: without a VirusTotal API key it returns { enabled: false, skipped: true } and sends nothing.
+// Throws VT_BUILD_CHANGED when the build the browser runs is
+// not (known to be) that one: before the lookup nothing is sent, after it
+// (an install or uninstall came meanwhile) the answer is dropped.
+export const checkVirusTotal = operation(async (key, sha256) => {
   const { vtApiKey } = await getSettings();
-  if (!vtApiKey || !vtApiKey.trim()) return { enabled: false, skipped: true };
-  const report = await getSecurityReport(key);
-  if (!report || !report.sha256) throw new Error(`No scanned archive hash recorded for ${key} yet`);
-  const vt = await lookupVirusTotal(report.sha256, vtApiKey);
-  if (vt.enabled) {
-    await saveSecurityReport(key, { ...report, vt });
-  }
+  if (!vtApiKey) return { enabled: false, skipped: true };
+  await reportToLookUp(key, sha256);
+  const vt = await lookupVirusTotal(sha256, vtApiKey);
+  await withStateLock(async () => {
+    const report = await reportToLookUp(key, sha256);
+    await saveSecurityReport((await getRepo(key)).extensionId, { ...report, vt });
+  });
   return vt;
 });
 

@@ -23,7 +23,9 @@
 //                      without a repo; written once, moved to "key:" when tracked
 //   "install:<token>"  a CRX handed to the browser, until its install is
 //                      confirmed and its downloaded copy deleted (manager.js)
-//   "settings"         { githubToken, theme, observedScheme, minReleaseAgeDays }
+//   "securityReports"  { [extension ID]: report } of the last confirmed build
+//                      (scanner.js, manager.js "Security reports")
+//   "settings"         { githubToken, vtApiKey, theme, observedScheme, minReleaseAgeDays }
 //   "schema"           storage format version (SCHEMA)
 // Every read-modify-write runs inside withStateLock, a Web Lock shared by the
 // service worker and the extension pages, so no write is based on a stale read.

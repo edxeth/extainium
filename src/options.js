@@ -506,30 +506,38 @@ const checkedAt = (record) => (record.checkedAt ? new Date(record.checkedAt).toL
 
 let vtKeyConfigured = false;
 
-function securitySection(v, key, title) {
-  const rep = v.securityReport;
+function securitySection(rep, key, title) {
   if (!rep) return null;
-  const tone = rep.riskLevel === "critical" || rep.riskLevel === "high" ? "err" : rep.riskLevel === "medium" ? "warn" : "ok";
+  const tone = rep.riskLevel === "critical" || rep.riskLevel === "high" ? "err" : rep.riskLevel === "low" && rep.coverage ? "ok" : "warn";
+  const { coverage } = rep;
+  const omissions = coverage && [
+    coverage.oversized && `${coverage.oversized} too large`,
+    coverage.overLimit && `${coverage.overLimit} beyond the file limit`,
+    coverage.failed && `${coverage.failed} unreadable`,
+  ].filter(Boolean);
+  const assessment = !coverage ? "coverage unknown" : rep.riskLevel === "incomplete" ? "incomplete" : `${rep.riskLevel} risk`;
   const topFindings = (rep.findings || []).slice(0, 6);
   const vtText = rep.vt && rep.vt.enabled
     ? (rep.vt.found ? `VirusTotal: ${rep.vt.malicious} malicious, ${rep.vt.suspicious} suspicious` : "VirusTotal: hash not seen yet")
     : null;
   return h("div", { className: "security-scan" },
     h("p", { className: `security-badge ${tone}` },
-      `Security scan: ${rep.riskLevel} risk (${rep.findings.length} ${rep.findings.length === 1 ? "finding" : "findings"}, ${(rep.externalDomains || []).length} external domains)`),
-    rep.diff && rep.diff.riskIncreased ? h("p", { className: "hint warn" }, "Risk level increased compared to the previous scanned build.") : null,
+      `${key ? "Security scan" : `Scan of ${title}`}: ${assessment} (${rep.findings.length} ${rep.findings.length === 1 ? "finding" : "findings"}, ${(rep.externalDomains || []).length} external domains)`),
+    omissions?.length ? h("p", { className: "hint warn" },
+      `Checked ${plural(rep.jsFileCount, "JavaScript file", "JavaScript files")}. Skipped: ${omissions.join(", ")}.`) : null,
+    rep.diff && rep.diff.riskIncreased ? h("p", { className: "hint warn" }, "Risk level increased compared to the previously installed build.") : null,
     topFindings.length ? h("ul", { className: "security-findings" }, topFindings.map((f) => h("li", {}, `[${f.severity}] ${f.message}`))) : null,
     vtText ? h("p", { className: "meta" }, vtText) : null,
-    vtKeyConfigured
+    key && vtKeyConfigured
       ? h("div", { className: "card-actions" },
           h("button", {
             "data-ctl": "vt-check",
             "aria-label": `Check VirusTotal hash for ${title}`,
             onclick: (e) => {
-              const asked = askOrigins([VT_ORIGIN], true);
+              const asked = requestOrigins([VT_ORIGIN], true);
               act(e.currentTarget, async () => {
                 await asked;
-                await checkVirusTotal(key);
+                await checkVirusTotal(key, rep.sha256);
               }, { card: key });
             },
           }, "Check VirusTotal"))
@@ -661,7 +669,7 @@ function card(v) {
       h("div", { className: "latest" }, h("dt", {}, "Latest"), latestDd)),
     holdLine(v),
     whatsNew(v, title),
-    securitySection(v, key, title),
+    securitySection(v.securityReport, key, title),
     state === "ambiguous"
       ? h("div", { className: "candidates" }, h("p", { className: "meta" }, "Several assets match. Pick the one to install:"),
           latest.candidates.map((a) => h("button", { className: "asset", "data-ctl": `asset-${a.name}`, onclick: (e) => act(e.currentTarget, () => chooseAsset(key, a.name, latest.tag), { card: key }) },
@@ -1085,7 +1093,8 @@ function renderList(view) {
 }
 
 async function renderNow() {
-  const view = await trackedView();
+  const [view, settings] = await Promise.all([trackedView(), getSettings()]);
+  vtKeyConfigured = !!settings.vtApiKey.trim();
   // Cards are rebuilt; focus goes back to the same control of the same card.
   const active = document.activeElement;
   const memo = ctlOf(active) || (!active || active === document.body ? focusMemo : null);
@@ -1125,7 +1134,7 @@ async function renderNow() {
   clearTimeout(holdTimer);
   const holdEnd = nextHoldEnd(view);
   if (holdEnd !== null) holdTimer = setTimeout(render, Math.min(Math.max(holdEnd - Date.now() + 1000, 0), 2 ** 31 - 1));
-  if (!minAgeEdited) $("minAge").value = String((await getSettings()).minReleaseAgeDays);
+  if (!minAgeEdited) $("minAge").value = String(settings.minReleaseAgeDays);
   await renderInstalledNow();
   await renderPicker();
 }
@@ -1371,6 +1380,8 @@ function fileInstallAdded(info) {
 let fileResult = null;
 $("fileInstall").addEventListener("click", (e) =>
   act(e.currentTarget, async (wait) => {
+    $("fileScan").replaceChildren();
+    $("fileTrack").hidden = true;
     const file = $("fileInput").files[0];
     if (!file) {
       say("fileStatus", "Choose a .crx or .zip file first.", true);
@@ -1379,6 +1390,7 @@ $("fileInstall").addEventListener("click", (e) =>
     const signWith = $("fileKey").value || null;
     const bytes = new Uint8Array(await file.arrayBuffer());
     const res = await whenQueued(wait, () => installFile(bytes, file.name, signWith));
+    $("fileScan").replaceChildren(securitySection(res.securityReport, null, file.name));
     // A zip installed without a repo keeps its key in the file-key store; tracking takes it
     // from there, so the page does not hold on to the private key.
     fileResult = res.repoKey ? res : { ...res, keyPkcs8: null };
@@ -1448,18 +1460,15 @@ $("fileTrackForm").addEventListener("submit", (e) => {
 
 getSettings().then((s) => {
   $("token").value = s.githubToken;
-  vtKeyConfigured = !!(s.vtApiKey && s.vtApiKey.trim());
-  if ($("vtKey")) $("vtKey").value = s.vtApiKey || "";
+  $("vtKey").value = s.vtApiKey;
 });
-if ($("vtKeyForm")) $("vtKeyForm").addEventListener("submit", (e) => {
+$("vtKeyForm").addEventListener("submit", (e) => {
   e.preventDefault();
   const val = $("vtKey").value.trim();
-  const asked = val ? askOrigins([VT_ORIGIN], false) : Promise.resolve(true);
+  const asked = val ? requestOrigins([VT_ORIGIN], false) : Promise.resolve(true);
   act(e.submitter, async () => {
     await asked;
     await setVtApiKey(val);
-    vtKeyConfigured = !!val;
-    await renderNow();
     return val ? "VirusTotal API key saved." : "VirusTotal API key cleared (feature disabled).";
   }, "vtKeyStatus");
 });
