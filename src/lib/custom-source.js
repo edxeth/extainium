@@ -69,6 +69,13 @@ function isoDate(value) {
   return Number.isFinite(at) ? new Date(at).toISOString() : null;
 }
 
+// The release page value names (relative to the source's url), or url itself
+// when value is no https URL: the UI links to it.
+function releasePage(value, url) {
+  const page = typeof value === "string" ? URL.parse(value, url) : null;
+  return page && page.protocol === "https:" ? page.href : url;
+}
+
 // The tag of the build a direct URL serves, from what identifies it: its ETag,
 // else its Last-Modified date; "latest" when the server gives neither (a new
 // build cannot be told then). Holds no digit: updateState would read digits
@@ -160,7 +167,7 @@ export async function checkCustomSource(record, { fetchFn = fetchFrom } = {}) {
       prerelease: data.prerelease === true,
       publishedAt,
       updatedAt: publishedAt,
-      htmlUrl: typeof data.html_url === "string" ? data.html_url : url,
+      htmlUrl: releasePage(data.html_url, url),
       notes: typeof data.notes === "string" ? data.notes.slice(0, 2000) : (typeof data.changelog === "string" ? data.changelog.slice(0, 2000) : null),
       assets: [{ name: assetName, url: dl.href, size: Number.isFinite(data.size) ? data.size : null, digest }],
     }],

@@ -158,6 +158,20 @@ test("an update without a publish date waits from when a check first saw that bu
   assert.deepEqual(await state(), ["update", null]);
 });
 
+// ---- the release page link ----
+
+// Requirement: the UI links to htmlUrl, so it is an https URL whatever the answer holds.
+test("property: a release page that is not an https URL is replaced by the source's own URL", async () => {
+  const pageOf = async (html_url) => (await checkJson({ version: "1.0", url: DIRECT, html_url })).releases[0].htmlUrl;
+  const other = fc.oneof(
+    fc.constantFrom("javascript", "data", "http", "file", "chrome-extension", "JavaScript", " javascript").chain((s) => fc.webPath().map((p) => `${s}://example.org${p}`)),
+    fc.constantFrom("javascript:alert(1)", "data:text/html,x", "https://", "https://[", "http:page"), fc.integer(), fc.constant(null), fc.constant({}),
+  );
+  await fc.assert(fc.asyncProperty(other, async (v) => assert.equal(await pageOf(v), META)));
+  assert.equal(await pageOf("https://example.org/notes/1.0"), "https://example.org/notes/1.0");
+  assert.equal(await pageOf("/notes/1.0"), "https://dl.example.org/notes/1.0", "relative to the source, as the download URL");
+});
+
 // ---- file names ----
 
 // Requirement: a custom source announces one file, which stays the selected one when its name changes.
