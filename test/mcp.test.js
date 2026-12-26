@@ -144,7 +144,7 @@ test("parseCliArgs parses env and flags", () => {
   assert.equal(fromEnv.token, "xyz");
 });
 
-test("end-to-end loopback WebSocket bridge: auth rejection, initialize, tools/list, and tools/call", async () => {
+test("end-to-end loopback WebSocket bridge: auth rejection, initialize, tools/list, and tools/call", { timeout: 10000 }, async () => {
   fakeChrome();
   const token = "a".repeat(64);
   const notifications = [];
@@ -160,14 +160,18 @@ test("end-to-end loopback WebSocket bridge: auth rejection, initialize, tools/li
 
   try {
     // 1. Wrong token is rejected with close code 4001.
+    const rejected = Promise.withResolvers();
     const badBridge = createMcpBridge({
+      onStatusChange(status) {
+        if (status.state === "disconnected" && status.lastError) rejected.resolve();
+      },
       getMcpSettings: async () => ({ enabled: true, port, token: "b".repeat(64), allowMutations: false }),
       dispatchTool,
       alarms: null,
     });
     try {
       await badBridge.sync(true);
-      await new Promise((r) => setTimeout(r, 150));
+      await rejected.promise;
       assert.equal(adapter.isExtensionConnected(), false);
       assert.match(badBridge.status().lastError || "", /Authentication failed/i);
     } finally {

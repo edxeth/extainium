@@ -41,6 +41,8 @@ export const MCP_PROTOCOL_VERSION = 1;
 
 const MIN_PORT = 1024;
 const MAX_PORT = 65535;
+// Close code either end uses when it receives a frame that is not JSON.
+const CLOSE_MALFORMED_JSON = 4002;
 const PING_INTERVAL_MS = 20_000;
 const RECONNECT_BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
 
@@ -683,11 +685,17 @@ export function createMcpBridge(overrides = {}) {
   let ws = null;
   let state = "disabled"; // "disabled" | "disconnected" | "connecting" | "connected"
   let lastError = null;
+  let lastErrorCode = null;
   let activePort = MCP_DEFAULT_PORT;
   let reconnectTimer = null;
   let pingTimer = null;
   let backoffIndex = 0;
   let generation = 0;
+
+  function setError(message, code = null) {
+    lastError = message;
+    lastErrorCode = code;
+  }
 
   function emitStatus() {
     if (!onStatusChange) return;
@@ -709,14 +717,14 @@ export function createMcpBridge(overrides = {}) {
     }
   }
 
-  function closeSocket() {
+  function closeSocket(code = 1000, reason = "reconfigure") {
     clearTimers();
     if (ws) {
       const old = ws;
       ws = null;
       try {
         old.onopen = old.onmessage = old.onerror = old.onclose = null;
-        if (old.readyState === 0 || old.readyState === 1) old.close(1000, "reconfigure");
+        if (old.readyState === 0 || old.readyState === 1) old.close(code, reason);
       } catch {
         // Ignore close errors on already-closed sockets.
       }
@@ -743,16 +751,33 @@ export function createMcpBridge(overrides = {}) {
     }
   }
 
+  // Browser WebSockets have no drain event. Stop this connection rather than
+  // queuing more replies if the adapter is no longer reading.
+  function send(socket, data) {
+    if (socket !== ws || socket.readyState !== 1) return false;
+    const text = JSON.stringify(data);
+    try {
+      if (socket.bufferedAmount >= 16 * 1024 * 1024) {
+        setError("The local MCP adapter is not reading messages", "SEND_BUFFER_FULL");
+      } else {
+        socket.send(text);
+        return true;
+      }
+    } catch (e) {
+      setError(e.message, "SEND_FAILED");
+    }
+    closeSocket(4003, "Send failed");
+    state = "disconnected";
+    emitStatus();
+    scheduleReconnect(generation);
+    return false;
+  }
+
   function schedulePing(gen, socket) {
     if (pingTimer !== null) clearTimer(pingTimer);
     pingTimer = setTimer(() => {
       if (gen !== generation || socket !== ws || socket.readyState !== 1) return;
-      try {
-        socket.send(JSON.stringify({ type: "ping", ts: Date.now() }));
-      } catch {
-        // onclose will handle reconnect.
-      }
-      schedulePing(gen, socket);
+      if (send(socket, { type: "ping", ts: Date.now() })) schedulePing(gen, socket);
     }, PING_INTERVAL_MS);
   }
 
@@ -772,13 +797,18 @@ export function createMcpBridge(overrides = {}) {
     try {
       msg = JSON.parse(typeof rawData === "string" ? rawData : String(rawData));
     } catch {
+      closeSocket(CLOSE_MALFORMED_JSON, "Malformed JSON");
+      state = "disconnected";
+      setError("The local MCP adapter sent a frame that is not JSON", "MALFORMED_JSON");
+      emitStatus();
+      scheduleReconnect(gen);
       return;
     }
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "pong" || msg.type === "welcome") return;
     if (msg.type === "ping") {
       if (gen === generation && socket === ws && socket.readyState === 1) {
-        socket.send(JSON.stringify({ type: "pong", ts: msg.ts ?? Date.now() }));
+        send(socket, { type: "pong", ts: msg.ts ?? Date.now() });
       }
       return;
     }
@@ -788,7 +818,7 @@ export function createMcpBridge(overrides = {}) {
 
     const reply = (payload) => {
       if (gen === generation && socket === ws && socket.readyState === 1) {
-        socket.send(JSON.stringify({ id, ...payload }));
+        send(socket, { id, ...payload });
       }
     };
 
@@ -823,7 +853,7 @@ export function createMcpBridge(overrides = {}) {
       closeSocket();
       await clearAlarm();
       state = "disabled";
-      lastError = null;
+      setError(null);
       emitStatus();
       return status();
     }
@@ -836,7 +866,7 @@ export function createMcpBridge(overrides = {}) {
       generation++;
       closeSocket();
       state = "disconnected";
-      lastError = e.message;
+      setError(e.message, e.code);
       emitStatus();
       await clearAlarm();
       return status();
@@ -851,7 +881,7 @@ export function createMcpBridge(overrides = {}) {
     const gen = ++generation;
     closeSocket();
     state = "connecting";
-    lastError = null;
+    setError(null);
     emitStatus();
 
     const url = `ws://127.0.0.1:${port}/extainium-mcp`;
@@ -860,7 +890,7 @@ export function createMcpBridge(overrides = {}) {
       socket = new WebSocketCtor(url);
     } catch (e) {
       state = "disconnected";
-      lastError = e instanceof Error ? e.message : String(e);
+      setError(e instanceof Error ? e.message : String(e));
       emitStatus();
       scheduleReconnect(gen);
       return status();
@@ -871,21 +901,12 @@ export function createMcpBridge(overrides = {}) {
     socket.onopen = () => {
       if (gen !== generation || socket !== ws) return;
       state = "connected";
-      lastError = null;
+      setError(null);
       backoffIndex = 0;
       emitStatus();
-      try {
-        socket.send(JSON.stringify({
-          type: "hello",
-          protocol: MCP_PROTOCOL_VERSION,
-          token: mcp.token,
-          version,
-        }));
-      } catch (e) {
-        lastError = e instanceof Error ? e.message : String(e);
-        emitStatus();
+      if (send(socket, { type: "hello", protocol: MCP_PROTOCOL_VERSION, token: mcp.token, version })) {
+        schedulePing(gen, socket);
       }
-      schedulePing(gen, socket);
     };
 
     socket.onmessage = (event) => {
@@ -895,7 +916,7 @@ export function createMcpBridge(overrides = {}) {
 
     socket.onerror = () => {
       if (gen !== generation || socket !== ws) return;
-      lastError = `Unable to reach local MCP adapter on 127.0.0.1:${port}`;
+      setError(`Unable to reach local MCP adapter on 127.0.0.1:${port}`);
       emitStatus();
     };
 
@@ -905,7 +926,9 @@ export function createMcpBridge(overrides = {}) {
       clearTimers();
       state = "disconnected";
       if (event && event.code === 4001) {
-        lastError = "Authentication failed: token mismatch with local MCP adapter";
+        setError("Authentication failed: token mismatch with local MCP adapter");
+      } else if (event && event.code === CLOSE_MALFORMED_JSON) {
+        setError("The local MCP adapter received a frame that is not JSON", "MALFORMED_JSON");
       }
       emitStatus();
       scheduleReconnect(gen);
@@ -915,30 +938,20 @@ export function createMcpBridge(overrides = {}) {
   }
 
   function status() {
-    return { state, port: activePort, lastError };
+    return { state, port: activePort, lastError, lastErrorCode };
   }
 
   function stop() {
     generation++;
     closeSocket();
     state = "disabled";
-    lastError = null;
+    setError(null);
     emitStatus();
     return clearAlarm();
   }
 
   function notifyResourceUpdated(uri) {
-    if (!ws || ws.readyState !== 1) return false;
-    try {
-      ws.send(JSON.stringify({
-        type: "notification",
-        method: "notifications/resources/updated",
-        params: { uri },
-      }));
-      return true;
-    } catch {
-      return false;
-    }
+    return !!ws && send(ws, { type: "notification", method: "notifications/resources/updated", params: { uri } });
   }
 
   return { sync, status, stop, notifyResourceUpdated };

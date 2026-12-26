@@ -4,8 +4,8 @@
 // when stdin closes. No long-running daemon required.
 import { MCP_RESOURCES } from "../src/lib/mcp-resources.js";
 import crypto from "node:crypto";
-import readline from "node:readline";
 import { pathToFileURL } from "node:url";
+import { createStdioTransport } from "./stdio.js";
 import { createLoopbackWsServer } from "./ws.js";
 
 export const DEFAULT_PORT = 18473;
@@ -13,6 +13,30 @@ export const DEFAULT_CONNECT_TIMEOUT_MS = 10000;
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30000;
 export const SERVER_INFO = Object.freeze({ name: "extainium", version: "0.4.0" });
 const DEFAULT_PROTOCOL_VERSION = "2025-03-26";
+const MAX_OUTSTANDING_REQUESTS = 64;
+const SHUTDOWN_FLUSH_MS = 1000;
+// Close code either end uses when it receives a frame that is not JSON.
+const CLOSE_MALFORMED_JSON = 4002;
+
+// A transport failure. code is stable; details may add closeCode and closeReason.
+function transportError(code, message, { cause, ...details } = {}) {
+  return Object.assign(new Error(message, cause ? { cause } : undefined), { code, ...details });
+}
+
+// The stable properties of a transport failure for the MCP client; undefined for other errors.
+function errorData(e) {
+  if (typeof e.code !== "string") return undefined;
+  const data = { code: e.code };
+  if (e.closeCode !== undefined) data.closeCode = e.closeCode;
+  if (e.closeReason) data.closeReason = e.closeReason;
+  if (e.cause?.code) data.causeCode = e.cause.code;
+  return data;
+}
+
+function rpcError(id, e) {
+  const data = errorData(e);
+  return { jsonrpc: "2.0", id, error: { code: -32000, message: e.message, ...(data && { data }) } };
+}
 
 function tokensEqual(a, b) {
   if (typeof a !== "string" || typeof b !== "string" || !a || !b) return false;
@@ -52,6 +76,8 @@ export function createMcpAdapter({
   requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
   log = (msg) => process.stderr.write(`[extainium-mcp] ${msg}\n`),
   onNotification = null,
+  maxOutstandingRequests = MAX_OUTSTANDING_REQUESTS,
+  maxBufferedBytes = undefined,
 } = {}) {
   if (!token) {
     throw new Error(
@@ -62,6 +88,7 @@ export function createMcpAdapter({
   const subscriptions = new Set();
   let activeConn = null;
   let nextRpcId = 1;
+  let outstanding = 0; // waiting for the extension to connect or to answer
   const pending = new Map();
   const waiters = [];
 
@@ -73,10 +100,10 @@ export function createMcpAdapter({
     }
   }
 
-  function rejectPending(reason) {
+  function rejectPending(error) {
     for (const [id, entry] of pending) {
       clearTimeout(entry.timer);
-      entry.reject(new Error(reason));
+      entry.reject(error);
       pending.delete(id);
     }
   }
@@ -88,7 +115,8 @@ export function createMcpAdapter({
       entry.timer = setTimeout(() => {
         const idx = waiters.indexOf(entry);
         if (idx >= 0) waiters.splice(idx, 1);
-        reject(new Error(
+        reject(transportError(
+          "CONNECT_TIMEOUT",
           `Timed out waiting for the Extainium browser extension on 127.0.0.1:${boundPort}. `
           + "Ensure the MCP bridge is enabled in Extainium Options with a matching port and token "
           + "(and run `adb reverse tcp:" + boundPort + " tcp:" + boundPort + "` for Android Titanium).",
@@ -99,19 +127,33 @@ export function createMcpAdapter({
   }
 
   async function callExtension(method, params = {}) {
+    if (outstanding >= maxOutstandingRequests) {
+      throw transportError("TOO_MANY_REQUESTS", `${outstanding} requests already wait for the Extainium extension`);
+    }
+    outstanding++;
+    try {
+      return await requestExtension(method, params);
+    } finally {
+      outstanding--;
+    }
+  }
+
+  async function requestExtension(method, params) {
     const conn = await waitForExtension();
     const id = nextRpcId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(id);
-        reject(new Error(`Extainium bridge request "${method}" timed out after ${requestTimeoutMs}ms`));
+        reject(transportError("REQUEST_TIMEOUT", `Extainium bridge request "${method}" timed out after ${requestTimeoutMs}ms`));
       }, requestTimeoutMs);
       pending.set(id, { resolve, reject, timer });
       const sent = conn.send(JSON.stringify({ id, method, params }));
       if (!sent) {
         clearTimeout(timer);
         pending.delete(id);
-        reject(new Error("Extainium extension connection closed before sending request"));
+        reject(conn.closed
+          ? transportError("EXTENSION_DISCONNECTED", "Extainium extension connection closed before sending request")
+          : transportError("SEND_BUFFER_FULL", `The Extainium extension is not reading; request "${method}" was not sent`));
       }
     });
   }
@@ -119,6 +161,7 @@ export function createMcpAdapter({
   const wsServer = createLoopbackWsServer({
     port,
     host: "127.0.0.1",
+    maxBufferedBytes,
     onConnection(conn) {
       let authed = false;
       const authTimer = setTimeout(() => {
@@ -127,7 +170,13 @@ export function createMcpAdapter({
 
       conn.on("message", (raw) => {
         let msg;
-        try { msg = JSON.parse(raw); } catch { return; }
+        try {
+          msg = JSON.parse(raw);
+        } catch {
+          // The parser's message quotes the frame, which can hold the token.
+          conn.close(CLOSE_MALFORMED_JSON, "Malformed JSON", transportError("MALFORMED_JSON", "The Extainium extension sent a frame that is not JSON"));
+          return;
+        }
         if (!msg || typeof msg !== "object") return;
 
         if (!authed) {
@@ -138,7 +187,7 @@ export function createMcpAdapter({
           }
           authed = true;
           if (activeConn && activeConn !== conn) {
-            try { activeConn.close(1000, "Replaced by newer extension connection"); } catch {}
+            activeConn.close(1000, "Replaced by newer extension connection");
           }
           activeConn = conn;
           conn.send(JSON.stringify({ type: "welcome", protocol: 1 }));
@@ -154,9 +203,7 @@ export function createMcpAdapter({
         if (msg.type === "notification" && typeof msg.method === "string") {
           if (msg.method === "notifications/resources/updated" && !subscriptions.has(msg.params?.uri)) return;
           if (typeof onNotification === "function") {
-            try {
-              onNotification({ jsonrpc: "2.0", method: msg.method, params: msg.params || {} });
-            } catch {}
+            onNotification({ jsonrpc: "2.0", method: msg.method, params: msg.params || {} });
           }
           return;
         }
@@ -170,11 +217,14 @@ export function createMcpAdapter({
         }
       });
 
-      conn.on("close", () => {
+      conn.on("close", (closeCode, closeReason, closeCause) => {
         clearTimeout(authTimer);
         if (activeConn === conn) {
           activeConn = null;
-          rejectPending("Extainium extension disconnected");
+          const cause = closeCause ?? (closeCode === CLOSE_MALFORMED_JSON
+            ? transportError("MALFORMED_JSON", "The Extainium extension received a frame that is not JSON")
+            : undefined);
+          rejectPending(transportError("EXTENSION_DISCONNECTED", `Extainium extension disconnected (${closeCode}${closeReason ? ` ${closeReason}` : ""})`, { closeCode, closeReason, cause }));
         }
       });
 
@@ -225,7 +275,7 @@ export function createMcpAdapter({
         const res = await callExtension("resources/list", {});
         return { jsonrpc: "2.0", id, result: { resources: res.resources || [] } };
       } catch (e) {
-        return { jsonrpc: "2.0", id, error: { code: -32000, message: e.message } };
+        return rpcError(id, e);
       }
     }
 
@@ -252,7 +302,7 @@ export function createMcpAdapter({
         const res = await callExtension("resources/read", { uri });
         return { jsonrpc: "2.0", id, result: { contents: res.contents || [] } };
       } catch (e) {
-        return { jsonrpc: "2.0", id, error: { code: -32000, message: e.message } };
+        return rpcError(id, e);
       }
     }
 
@@ -261,7 +311,7 @@ export function createMcpAdapter({
         const res = await callExtension("tools/list", {});
         return { jsonrpc: "2.0", id, result: { tools: res.tools || [] } };
       } catch (e) {
-        return { jsonrpc: "2.0", id, error: { code: -32000, message: e.message } };
+        return rpcError(id, e);
       }
     }
 
@@ -282,12 +332,14 @@ export function createMcpAdapter({
           },
         };
       } catch (e) {
+        const data = errorData(e);
         return {
           jsonrpc: "2.0",
           id,
           result: {
             isError: true,
             content: [{ type: "text", text: e.message }],
+            ...(data && { _meta: { "extainium/error": data } }),
           },
         };
       }
@@ -308,11 +360,12 @@ export function createMcpAdapter({
       return Boolean(activeConn && !activeConn.closed);
     },
     async close() {
+      const error = transportError("ADAPTER_SHUTDOWN", "MCP adapter shutting down");
       for (const w of waiters.splice(0)) {
         clearTimeout(w.timer);
-        w.reject(new Error("MCP adapter shutting down"));
+        w.reject(error);
       }
-      rejectPending("MCP adapter shutting down");
+      rejectPending(error);
       await wsServer.close();
     },
   };
@@ -327,52 +380,35 @@ async function runCli() {
     process.exit(1);
   }
 
-  const writeOut = (obj) => {
-    if (obj) process.stdout.write(JSON.stringify(obj) + "\n");
-  };
-
+  let transport;
   let adapter;
   try {
-    adapter = createMcpAdapter({ ...opts, onNotification: writeOut });
+    adapter = createMcpAdapter({ ...opts, onNotification: (msg) => transport.send(msg) });
     await adapter.start();
   } catch (e) {
     process.stderr.write(`[extainium-mcp] ${e.message}\n`);
     process.exit(1);
   }
 
-  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-
-  rl.on("line", (line) => {
-    const trimmed = line.trim();
-    if (!trimmed) return;
-    let msg;
-    try {
-      msg = JSON.parse(trimmed);
-    } catch {
-      writeOut({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
-      return;
-    }
-    adapter.handleMcpMessage(msg).then(writeOut, (err) => {
-      writeOut({
-        jsonrpc: "2.0",
-        id: msg && msg.id !== undefined ? msg.id : null,
-        error: { code: -32603, message: err.message },
-      });
-    });
-  });
-
   let shuttingDown = false;
-  const shutdown = async () => {
+  const shutdown = async (error) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    rl.close();
-    await adapter.close();
-    process.exit(0);
+    if (error) process.stderr.write(`[extainium-mcp] ${error.code}: ${error.message}\n`);
+    // Closing the adapter answers the running requests; drain flushes those answers.
+    const [, flushed] = await Promise.all([adapter.close(), transport.drain(SHUTDOWN_FLUSH_MS)]);
+    if (!error && !flushed) process.stderr.write("[extainium-mcp] OUTPUT_NOT_FLUSHED: shutdown left unsent responses\n");
+    process.exit(error || !flushed ? 1 : 0);
   };
 
-  rl.on("close", shutdown);
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  transport = createStdioTransport({
+    input: process.stdin,
+    output: process.stdout,
+    onMessage: (msg) => adapter.handleMcpMessage(msg),
+    onEnd: shutdown,
+  });
+  process.on("SIGINT", () => shutdown(null));
+  process.on("SIGTERM", () => shutdown(null));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
