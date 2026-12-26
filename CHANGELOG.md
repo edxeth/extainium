@@ -5,6 +5,22 @@ All notable changes to Extainium are listed here. Versions match the
 
 ## [Unreleased]
 
+Thanks to [@hongkongkiwi](https://github.com/hongkongkiwi) for the checksum,
+rollback and history features in [#24](https://github.com/edxeth/extainium/pull/24).
+
+### Added
+
+- When a release file has no GitHub digest, Extainium checks its SHA-256
+  against a matching checksum in the release. If a published checksum file
+  cannot be downloaded or the hash does not match, installation stops.
+- Under **More**, you can reinstall a cached build without downloading it
+  again. Extainium keeps up to two builds per tracked extension. To restore
+  an older version, first uninstall the extension in the browser, which
+  deletes its data. Removing the tracking record also deletes its cache.
+- **Files & settings** now shows recent installs, updates, rollbacks and
+  permission changes. You can clear the history and the cached builds
+  separately.
+
 ### Changed
 
 - The extension description now names Chromium-based browsers instead of

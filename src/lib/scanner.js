@@ -2,7 +2,7 @@
 // Zero external dependencies; VirusTotal lookup is strictly opt-in and never runs without a user-configured API key.
 
 import { isCrx, zipFromCrx } from "./crx.js";
-import { sha256Hex } from "./github.js";
+import { sha256Hex } from "./integrity.js";
 import { normalizeExtensionZip, parseZip, readEntry, readManifest } from "./zip.js";
 
 export const SECURITY_REPORTS_KEY = "securityReports";

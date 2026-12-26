@@ -1,0 +1,55 @@
+<!doctype html>
+<!-- Serve this repository locally in a fresh browser profile. -->
+<title>Rollback cache upgrade and metadata reads</title>
+<body>Running…
+<script type="module">
+import * as cache from "../src/lib/rollback.js";
+function check(ok, message) {
+  if (!ok) throw new Error(message);
+}
+async function run() {
+  const name = cache.ROLLBACK_DB_NAME;
+  check(!(await indexedDB.databases()).some(db => db.name === name), "Use a fresh origin");
+  const bytes = new Uint8Array(1024 * 1024).fill(42);
+  await new Promise((resolve, reject) => {
+    const open = indexedDB.open(name, 1);
+    open.onerror = () => reject(open.error);
+    open.onupgradeneeded = () => {
+      const builds = open.result.createObjectStore("builds", { keyPath: "id" });
+      builds.createIndex("byRepo", "repoKey");
+      for (const repoKey of ["one", "two"]) {
+        builds.put({ id: repoKey + "::a", crxHash: "a", repoKey, bytes, cachedAt: 1, size: bytes.length });
+      }
+    };
+    open.onsuccess = () => { open.result.close(); resolve(); };
+  });
+  const first = await cache.listRollbackBuilds();
+  check(first.length === 2 && first.every(b => b.size === bytes.length && !("bytes" in b)), "upgrade metadata");
+  check((await cache.getRollbackBuild("one::a")).bytes.every(b => b === 42), "upgrade bytes");
+
+  // Count payload bytes returned by IndexedDB, not just what the UI sees.
+  let read = 0;
+  for (const proto of [IDBObjectStore.prototype, IDBIndex.prototype]) {
+    const getAll = proto.getAll;
+    proto.getAll = function (...args) {
+      const request = getAll.apply(this, args);
+      request.addEventListener("success", () => {
+        for (const row of request.result) read += row.bytes?.byteLength ?? 0;
+      });
+      return request;
+    };
+  }
+  for (const crxHash of ["b", "c"]) {
+    await cache.saveRollbackBuild({ repoKey: "one", crxHash, bytes, keepCrxHash: "a" });
+  }
+  check((await cache.listRollbackBuilds()).length === 3, "list all");
+  check((await cache.listRollbackBuilds("one")).map(b => b.crxHash).join() === "c,a", "pruning");
+  check(!await cache.getRollbackBuild("one::b"), "pruned payload");
+  await cache.deleteRollbackBuildsForRepo("one");
+  check(!await cache.getRollbackBuild("one::a") && (await cache.listRollbackBuilds()).length === 1, "repo deletion");
+  await cache.clearAllRollbackBuilds();
+  check(!await cache.getRollbackBuild("two::a") && !(await cache.listRollbackBuilds()).length, "clear");
+  check(!read, "bulk reads loaded " + read + " payload bytes");
+}
+run().then(() => document.body.textContent = "PASS", error => document.body.textContent = "FAIL " + error);
+</script>

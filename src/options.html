@@ -59,6 +59,16 @@
       </form>
       <section id="addPreview" class="card preview" aria-labelledby="previewTitle" hidden></section>
       <p id="checkInfo" class="meta"></p>
+      <div id="listToolbar" class="list-toolbar" hidden>
+        <input type="search" id="listSearch" placeholder="Search by name, repo, ID or tag…" aria-label="Search tracked extensions" autocomplete="off" spellcheck="false">
+        <select id="listTagFilter" aria-label="Filter by tag"><option value="">All tags</option></select>
+        <select id="listSort" aria-label="Sort extensions">
+          <option value="default">Sort: Status groups</option>
+          <option value="name">Sort: Name (A–Z)</option>
+          <option value="updated">Sort: Recently updated</option>
+          <option value="status">Sort: Attention first</option>
+        </select>
+      </div>
       <div id="listFilters" class="filters" role="group" aria-label="Show" hidden></div>
 
       <section aria-labelledby="listHeading">
@@ -72,7 +82,11 @@
     </div>
 
     <div id="panelInstalled" class="panel" role="tabpanel" aria-labelledby="tabInstalled" hidden>
-      <p id="installedInfo" class="meta"></p>
+      <div class="installed-bar">
+        <p id="installedInfo" class="meta"></p>
+        <button id="trackAllUnmanaged" class="btn" hidden>Track all unmanaged</button>
+      </div>
+      <p id="trackAllStatus" class="inline-status"></p>
       <div id="installedList" class="installed"></div>
     </div>
 
@@ -117,6 +131,21 @@
           <p id="minAgeStatus" class="inline-status"></p>
         </form>
         <p id="minAgeHint" class="hint">An update younger than this is not offered yet: no badge, no popup row, not in Update all. GitHub releases count from their release date, store and self-hosted versions from when Extainium first found them. 0 offers updates at once. Install a specific release still works.</p>
+        <div class="subgroup">
+          <label for="checkInterval" class="label">Background check frequency</label>
+          <select id="checkInterval" aria-describedby="checkIntervalHint">
+            <option value="1">Every hour</option>
+            <option value="3">Every 3 hours</option>
+            <option value="6">Every 6 hours (default)</option>
+            <option value="12">Every 12 hours</option>
+            <option value="24">Once a day</option>
+            <option value="48">Every 2 days</option>
+            <option value="168">Once a week</option>
+            <option value="0">Manual only (disable automatic checks)</option>
+          </select>
+          <p id="checkIntervalHint" class="hint">How often Extainium checks tracked extensions for updates in the background.</p>
+          <p id="checkIntervalStatus" class="inline-status"></p>
+        </div>
       </section>
 
       <section class="group" aria-labelledby="tokenHeading">
@@ -183,6 +212,17 @@
         <label class="switch"><input type="checkbox" id="pageButtonNative" aria-describedby="pageButtonNativeHint" disabled><span>Use Add to Chrome on Chrome Web Store listings</span></label>
         <p id="pageButtonNativeHint" class="hint">Open Extainium’s preview or an existing card instead of Chrome’s install dialog. Nothing installs automatically. If Extainium can’t recognize the Add to Chrome button, it shows the floating button instead. No extra access is needed. Turning off the page button resets this choice.</p>
         <p id="pageButtonStatus" class="inline-status"></p>
+      </section>
+
+      <section class="group" aria-labelledby="historyHeading">
+        <h2 id="historyHeading">Update &amp; permission history</h2>
+        <p class="hint">Recent installs, updates, rollbacks, and permission changes recorded locally. Find up to two cached builds under each extension’s More menu. The browser cannot install an older version over a newer one.</p>
+        <div class="actions">
+          <button id="clearHistory" class="btn">Clear history</button>
+          <button id="clearRollback" class="btn">Clear rollback cache</button>
+        </div>
+        <p id="historyStatus" class="inline-status"></p>
+        <div id="historyList" class="subgroup"></div>
       </section>
 
       <section class="group" aria-labelledby="themeHeading">

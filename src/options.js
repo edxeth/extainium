@@ -1,15 +1,15 @@
 import {
-  VT_ORIGIN, addRepo, checkAll, checkRepo, checkVirusTotal, chooseAsset, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
-  handOffState, importBackup, installFile, installRelease, installUpdate, installedOverview, linkInstalledToGithub, previewAdd, refreshBadge,
-  removeRepo, saveBackup, setGithubToken, setPrereleases, setTemplate, setVtApiKey, takeUpdateRequest, trackInstalled, trackInstalledFile, trackedView,
+  VT_ORIGIN, addRepo, canBulkTrack, checkAll, checkRepo, checkVirusTotal, chooseAsset, clearRollbackCache, clearUpdateHistory, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
+  getUpdateHistory, handOffState, importBackup, installFile, installRelease, installRollback, installUpdate, installedOverview, linkInstalledToGithub, listRollbackBuilds, previewAdd, refreshBadge,
+  removeRepo, saveBackup, setCheckInterval, setGithubToken, setPrereleases, setTags, setTemplate, setVtApiKey, takeUpdateRequest, trackAllUnmanaged, trackInstalled, trackInstalledFile, trackedView,
   whenQueued, setMinReleaseAge, setPaused,
 } from "./lib/manager.js";
-import { getRepo, getSettings } from "./lib/store.js";
+import { getRepo, getSettings, MAX_TAG_LENGTH, MAX_TAGS_PER_RECORD, normalizeTags } from "./lib/store.js";
 import { isPackageAsset, matchAssets } from "./lib/releases.js";
 import { isReleaseSource } from "./lib/forges.js";
 import { friendly } from "./friendly.js";
 import {
-  addOrigins, askOrigins, canReloadSelf, cardId, checkLine, fileInstallStatus, hostOf, isConversionError, isFileInstallEvent, listFilter, lookupGate, notAppliedText,
+  addOrigins, askOrigins, canReloadSelf, cardId, checkLine, collectTags, extensionHealth, fileInstallStatus, filterAndSortView, hostOf, isConversionError, isFileInstallEvent, listFilter, lookupGate, notAppliedText,
   cardErrors, installLabelFor, runUpdateBatch, plural, popupUpdateOrigins, noPromptText, restartTip, updateTabToken, notesOf, noteSegments, nextHoldEnd, previewAfterLookup,
   previewTitle, sourceLatest,
 } from "./ui-logic.js";
@@ -20,7 +20,7 @@ import { addListEntry, previewList, saveList } from "./lib/manager.js";
 import { checkListFileSize, entryLabel, entrySourceLabel } from "./lib/sharelist.js";
 import { listImportCounts, listImportOrigins, listImportSession } from "./ui-logic.js";
 import { dismissAccessReview } from "./lib/manager.js";
-import { accessReviewOf, accessReviewText } from "./ui-logic.js";
+import { accessReviewOf, accessReviewText, resumeInstall, rollbackBlocked, rollbackReviewOf } from "./ui-logic.js";
 import { storeLinks } from "./ui-logic.js";
 
 const $ = (id) => document.getElementById(id);
@@ -223,6 +223,9 @@ const cardStatus = new Map();
 // Runs an action of one tracked repo; its progress and errors show on the card.
 // retry: the label of the button that retries it, named in download errors.
 async function cardAct(key, fn, retry) {
+  // A held rollback ends with the card's next action, unless that fails.
+  const heldRollback = rollbackReviews.get(key);
+  rollbackReviews.delete(key);
   focusMemo = ctlOf(document.activeElement);
   const set = (s) => {
     cardStatus.set(key, s);
@@ -240,6 +243,7 @@ async function cardAct(key, fn, retry) {
     else cardStatus.delete(key);
   } catch (e) {
     console.error(e);
+    if (heldRollback) rollbackReviews.set(key, heldRollback);
     const error = friendly(e, { retry });
     announce(error.text, true);
     set({ error, checkError: e.checkError });
@@ -404,6 +408,7 @@ function identityNotice(key, change, title) {
 // The update of v asks for more access than the installed extension holds
 // (review: ui-logic accessReviewOf): what is new, and Install anyway (hands off
 // that build, agreeing to exactly this access; more asks again) or Not now.
+// Also for a rollback (rollbackReviewOf), whose cached build needs no host.
 // The hint says only what upstream Chromium's source supports (see DESIGN.md):
 // the prompt shows permission warnings, Add grants the requested access before
 // the update registers, withheld sites and file access stay as the user set
@@ -417,16 +422,19 @@ function accessNotice(v, review, title, needs) {
       h("button", {
         "data-ctl": "access-install", "aria-label": `Install ${title} ${review.version} anyway`,
         onclick: () => {
-          const asked = requestOrigins(needs, false);
+          const asked = requestOrigins(review.rollbackId ? [] : needs, false);
           cardAct(key, async (progress) => {
             await asked;
-            const res = await installRelease(key, isReleaseSource(v.source) ? review.tag : undefined, progress, { acceptAccess: review });
-            if (res && res.accessReview) announce(accessReviewText(res.accessReview));
+            const res = await resumeInstall(v, review, progress, { installRelease, installRollback });
+            if (res && res.accessReview) holdReview(key, res.accessReview);
             return null;
           }, "Install anyway");
         },
       }, "Install anyway"),
-      h("button", { "data-ctl": "access-dismiss", "aria-label": `Not now for ${title}`, onclick: (e) => act(e.currentTarget, () => dismissAccessReview(key), { card: key }) }, "Not now")));
+      h("button", { "data-ctl": "access-dismiss", "aria-label": `Not now for ${title}`, onclick: (e) => act(e.currentTarget, async () => {
+        if (review.rollbackId) rollbackReviews.delete(key);
+        else await dismissAccessReview(key);
+      }, { card: key }) }, "Not now")));
 }
 
 // Install handed to the browser and not confirmed yet: still downloading, or
@@ -559,7 +567,7 @@ function card(v) {
   // An update held for more access: its notice holds the install actions.
   // Also on a held-back card for a release picked under More, and for a release
   // other than an installable latest (accessReviewOf decides).
-  const review = !identity ? accessReviewOf(v) : null;
+  const review = !identity ? rollbackReviewOf(v, rollbackReviews.get(key), rollbackByRepo.get(key) || []) || accessReviewOf(v) : null;
   const installLabel = installLabelFor(v, review);
   // A migration that could not convert the pattern asks for the asset again: a
   // to-do on the "No asset" card, not a failed check. Once a template is set it is stale.
@@ -613,6 +621,8 @@ function card(v) {
         h("div", { className: "more" },
           h("div", { className: "card-actions" }, checkButton),
           pauseSwitch(key, record),
+          tagsForm(key, record, title),
+          rollbackControls(v, title),
           h("dl", { className: "facts" },
             h("dt", {}, "Source"), h("dd", {}, v.sourceLabel),
             h("dt", {}, "Extension ID"), h("dd", {}, record.extensionId || record.id || "unknown"),
@@ -644,7 +654,9 @@ function card(v) {
         h("input", { type: "checkbox", "data-ctl": "pre", checked: record.includePrereleases, onchange: (e) => act(null, () => setPrereleases(key, e.target.checked), { card: key }) }),
         h("span", {}, "Include pre-releases")),
       pauseSwitch(key, record),
+      tagsForm(key, record, title),
       identity ? null : olderReleases(key, record, title),
+      identity ? null : rollbackControls(v, title),
       h("dl", { className: "facts" },
         github ? null : [h("dt", {}, "Source"), h("dd", {}, v.sourceLabel)],
         h("dt", {}, "Extension ID"), h("dd", {}, record.extensionId || "unknown"),
@@ -664,6 +676,7 @@ function card(v) {
           h("a", { href: github ? `https://github.com/${name}` : v.sourceUrl, target: "_blank", rel: "noopener", "data-ctl": "repo",
             "aria-label": releases ? null : `${link.label} of ${title}` }, releases ? name : link.label)),
         h("span", { className: `state ${state}${failed ? " failed" : ""}` }, failed ? "Error" : STATE_LABEL[state]))),
+    cardBadges(v),
     h("dl", { className: "versions" },
       h("div", { className: "installed" }, h("dt", {}, "Installed"), installed),
       h("div", { className: "latest" }, h("dt", {}, "Latest"), latestDd)),
@@ -711,6 +724,91 @@ function card(v) {
             : null)
       : null,
     details);
+}
+
+function tagsForm(key, record, title) {
+  const current = Array.isArray(record.tags) ? record.tags.join(", ") : "";
+  return h("form", {
+    onsubmit: (e) => {
+      e.preventDefault();
+      const input = e.target.elements.tags;
+      const raw = input.value.split(",");
+      try {
+        normalizeTags(raw);
+      } catch (error) {
+        if (!(error instanceof RangeError)) throw error;
+        input.setCustomValidity(error.message);
+        input.reportValidity();
+        return;
+      }
+      cardAct(key, async () => { await setTags(key, raw); });
+    },
+  },
+    h("label", { className: "group-label", htmlFor: `tags-${key}` }, `Tags (comma-separated, up to ${MAX_TAGS_PER_RECORD} tags, ${MAX_TAG_LENGTH} characters each)`),
+    h("div", { className: "field" },
+      h("input", {
+        type: "text", id: `tags-${key}`, name: "tags", "data-ctl": "tags",
+        oninput: (e) => e.target.setCustomValidity(""),
+        value: current, placeholder: "privacy, dev, media", autocapitalize: "off", autocomplete: "off", spellcheck: "false",
+      }),
+      h("button", { "data-ctl": "save-tags", "aria-label": `Save tags for ${title}` }, "Save")));
+}
+
+function cardBadges(v) {
+  const health = extensionHealth(v);
+  const tags = Array.isArray(v.tags) ? v.tags : [];
+  if (!health.length && !tags.length) return null;
+  return h("div", { className: "tag-row" },
+    ...health.map((b) => h("span", { className: `health-badge ${b.tone}` }, b.label)),
+    ...tags.map((t) => h("span", { className: "tag-chip" }, `#${t}`)));
+}
+
+const rollbackByRepo = new Map();
+const rollbackChoice = new Map();
+// Rollbacks held for more access: key -> installRollback's accessReview, which
+// names the cached build. Only while this page is open; the record's own
+// accessReview is about the source's builds.
+const rollbackReviews = new Map();
+
+// An install stopped for more access: the card's notice shows what is new.
+function holdReview(key, review) {
+  if (review.rollbackId) rollbackReviews.set(key, review);
+  announce(accessReviewText(review));
+}
+
+function rollbackControls(v, title) {
+  const { key } = v;
+  const builds = rollbackByRepo.get(key);
+  if (!builds || !builds.length) return null;
+  const options = builds.map((b) => h("option", { value: b.id },
+    `${b.version || b.tag || "cached"}${b.tag && b.tag !== b.version ? ` (${b.tag})` : ""} · ${formatDate(b.cachedAt)}${Number.isFinite(b.size) ? ` · ${formatSize(b.size)}` : ""}`));
+  const select = h("select", { id: `rollback-${key}`, "data-ctl": "rollback", "aria-describedby": `rollback-hint-${key}`,
+    onchange: () => {
+      rollbackChoice.set(key, select.value);
+      announce(explain());
+    } }, options);
+  if (options.some((o) => o.value === rollbackChoice.get(key))) select.value = rollbackChoice.get(key);
+  const button = h("button", {
+    "data-ctl": "rollback-install", "aria-label": `Roll back ${title} to selected cached build`,
+    onclick: () => cardAct(key, (progress) => installRollback(key, select.value, progress).then((res) => {
+      if (res && res.accessReview) holdReview(key, res.accessReview);
+      return null;
+    }), "Roll back"),
+  }, "Roll back");
+  const hint = h("p", { className: "hint field-hint", id: `rollback-hint-${key}` });
+  // A build the browser would refuse has its reason in place of the button.
+  const explain = () => {
+    const why = rollbackBlocked(v, builds.find((b) => b.id === select.value), chrome.runtime.id) || "";
+    hint.textContent = why;
+    hint.hidden = !why;
+    button.hidden = !!why;
+    return why;
+  };
+  explain();
+  return h("div", {},
+    h("label", { className: "group-label", htmlFor: `rollback-${key}` }, "Roll back to a cached CRX"),
+    h("div", { className: "field" }, select, button),
+    hint);
 }
 
 function olderReleases(key, record, title) {
@@ -846,7 +944,12 @@ function installedSource(x, tracked) {
 
 async function showCard(key) {
   selectTab($("tabList"));
-  if (sections.showAll()) await render();
+  const reveal = !document.getElementById(cardId(key)) && (listSearchQuery || listTagValue);
+  if (reveal) {
+    listSearchQuery = $("listSearch").value = "";
+    listTagValue = $("listTagFilter").value = "";
+  }
+  if (sections.showAll() || reveal) await render();
   const el = document.getElementById(cardId(key));
   if (el) {
     el.scrollIntoView({ block: "start" });
@@ -968,8 +1071,16 @@ function renderInstalledNow() {
   installedRendering = installedRendering.then(renderInstalledInner, renderInstalledInner);
   return installedRendering;
 }
+let lastInstalledList = [];
 async function renderInstalledInner() {
   const [list, view] = await Promise.all([installedOverview(), trackedView()]);
+  lastInstalledList = list;
+  const unmanaged = list.filter(canBulkTrack);
+  const trackAllBtn = $("trackAllUnmanaged");
+  if (trackAllBtn) {
+    trackAllBtn.hidden = unmanaged.length === 0;
+    trackAllBtn.textContent = `Track all unmanaged (${unmanaged.length})`;
+  }
   const trackedByKey = new Map(view.map((v) => [v.key, v]));
   // Rows are rebuilt: focus goes back to the same control of the same row, or to its
   // replacement (Track -> Tracked, Link -> Link repo).
@@ -1080,21 +1191,93 @@ function renderFilters(chips) {
   }, g.label, h("span", { className: "filter-count" }, String(g.count)))));
 }
 
+let listSearchQuery = "";
+let listTagValue = "";
+let listSortValue = "default";
+
 // The cards in sections (listGroups), each with a heading and a muted count.
 function renderList(view) {
-  const { chips, shown } = sections.view(view);
+  const toolbar = $("listToolbar");
+  if (toolbar) toolbar.hidden = !view.length;
+  const tagSelect = $("listTagFilter");
+  if (tagSelect) {
+    const tags = collectTags(view);
+    if (listTagValue && !tags.includes(listTagValue)) listTagValue = "";
+    tagSelect.replaceChildren(
+      h("option", { value: "" }, "All tags"),
+      ...tags.map((t) => h("option", { value: t }, `#${t}`)),
+    );
+    tagSelect.value = listTagValue;
+  }
+  const filtered = filterAndSortView(view, { query: listSearchQuery, tag: listTagValue, sort: listSortValue });
+  if (listSortValue !== "default") {
+    renderFilters([]);
+    $("list").replaceChildren(
+      filtered.length
+        ? h("section", { className: "card-group" },
+            h("h2", {}, "Extensions", h("span", { className: "group-count" }, String(filtered.length))),
+            h("div", { className: "card-grid" }, filtered.map(card)))
+        : h("p", { className: "meta" }, "No tracked extensions match the current search or tag filter."),
+    );
+    return;
+  }
+  const { chips, shown } = sections.view(filtered);
   renderFilters(chips);
-  $("list").replaceChildren(...shown.map((g) => {
-    const headingId = `list-group-${g.id}`;
-    return h("section", { className: "card-group", "aria-labelledby": headingId },
-      h("h2", { id: headingId }, g.label, h("span", { className: "group-count" }, String(g.items.length))),
-      h("div", { className: "card-grid" }, g.items.map(card)));
-  }));
+  $("list").replaceChildren(...(shown.length
+    ? shown.map((g) => {
+        const headingId = `list-group-${g.id}`;
+        return h("section", { className: "card-group", "aria-labelledby": headingId },
+          h("h2", { id: headingId }, g.label, h("span", { className: "group-count" }, String(g.items.length))),
+          h("div", { className: "card-grid" }, g.items.map(card)));
+      })
+    : view.length
+      ? [h("p", { className: "meta" }, "No tracked extensions match the current search or tag filter.")]
+      : []));
+}
+
+function renderSchedule(settings, lastCheck, view) {
+  $("checkInterval").value = String(settings.checkIntervalHours);
+  const when = (at) => new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  $("checkInfo").textContent = checkLine(lastCheck, view, when, settings.checkIntervalHours);
+}
+
+async function renderHistory() {
+  const box = $("historyList");
+  if (!box) return;
+  const entries = await getUpdateHistory();
+  if (!entries.length) {
+    box.replaceChildren(h("p", { className: "hint" }, "No update history recorded yet."));
+    return;
+  }
+  const items = entries.slice(0, 50).map((e) => {
+    const ver = e.fromVersion && e.toVersion && e.fromVersion !== e.toVersion
+      ? `${e.fromVersion} → ${e.toVersion}`
+      : (e.toVersion || e.fromVersion || "");
+    const changes = [];
+    if (e.addedPermissions.length) changes.push(`+perms: ${e.addedPermissions.join(", ")}`);
+    if (e.addedHosts.length) changes.push(`+hosts: ${e.addedHosts.join(", ")}`);
+    if (e.addedScripts.length) changes.push(`+scripts: ${e.addedScripts.join(", ")}`);
+    if (e.removedPermissions.length) changes.push(`-perms: ${e.removedPermissions.join(", ")}`);
+    if (e.removedHosts.length) changes.push(`-hosts: ${e.removedHosts.join(", ")}`);
+    if (e.removedScripts.length) changes.push(`-scripts: ${e.removedScripts.join(", ")}`);
+    return h("div", { className: "history-row" },
+      h("strong", {}, e.name),
+      " · ",
+      h("span", { className: "muted" }, `${e.action}${ver ? ` ${ver}` : ""} · ${new Date(e.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`),
+      changes.length ? h("div", { className: "hint" }, changes.join(" · ")) : null);
+  });
+  box.replaceChildren(...items);
 }
 
 async function renderNow() {
-  const [view, settings] = await Promise.all([trackedView(), getSettings()]);
+  const [view, settings, cachedBuilds] = await Promise.all([trackedView(), getSettings(), listRollbackBuilds().catch(() => [])]);
   vtKeyConfigured = !!settings.vtApiKey.trim();
+  rollbackByRepo.clear();
+  for (const b of cachedBuilds) {
+    const list = rollbackByRepo.get(b.repoKey) || [];
+    list.push(b);
+    rollbackByRepo.set(b.repoKey, list);
+  }
   // Cards are rebuilt; focus goes back to the same control of the same card.
   const active = document.activeElement;
   const memo = ctlOf(active) || (!active || active === document.body ? focusMemo : null);
@@ -1121,7 +1304,7 @@ async function renderNow() {
   renderKeyChoice(view, fileKeys);
   renderFileKeys(fileKeys);
   const { lastCheck, rateLimit } = await chrome.storage.local.get(["lastCheck", "rateLimit"]);
-  $("checkInfo").textContent = checkLine(lastCheck, view, (at) => new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }));
+  renderSchedule(settings, lastCheck, view);
   // After the reset time the stored count is stale: say so, and re-render at the reset.
   clearTimeout(rateTimer);
   const resetAt = rateLimit && new Date(rateLimit.reset).toLocaleTimeString(undefined, { timeStyle: "short" });
@@ -1137,6 +1320,7 @@ async function renderNow() {
   if (!minAgeEdited) $("minAge").value = String(settings.minReleaseAgeDays);
   await renderInstalledNow();
   await renderPicker();
+  await renderHistory();
 }
 
 // ---- top-level actions ----
@@ -1471,6 +1655,55 @@ $("vtKeyForm").addEventListener("submit", (e) => {
     return val ? "VirusTotal API key saved." : "VirusTotal API key cleared (feature disabled).";
   }, "vtKeyStatus");
 });
+if ($("listSearch")) {
+  $("listSearch").addEventListener("input", (e) => {
+    listSearchQuery = e.target.value;
+    render();
+  });
+}
+if ($("listTagFilter")) {
+  $("listTagFilter").addEventListener("change", (e) => {
+    listTagValue = e.target.value;
+    render();
+  });
+}
+if ($("listSort")) {
+  $("listSort").addEventListener("change", (e) => {
+    listSortValue = e.target.value;
+    render();
+  });
+}
+if ($("trackAllUnmanaged")) {
+  $("trackAllUnmanaged").addEventListener("click", (e) => {
+    const unmanaged = lastInstalledList.filter(canBulkTrack);
+    const origins = [...new Set(unmanaged.flatMap((x) => x.needsOrigins))];
+    const asked = requestOrigins(origins, true);
+    act(e.currentTarget, async (wait) => {
+      await asked;
+      const { tracked, failed } = await whenQueued(wait, () => trackAllUnmanaged(unmanaged.map((x) => x.id)));
+      if (!tracked.length && !failed.length) return "No unmanaged extensions to track.";
+      const parts = [];
+      if (tracked.length) parts.push(`Tracked ${plural(tracked.length, "extension", "extensions")}`);
+      if (!failed.length) return `${parts.join(", ")}.`;
+      parts.push(`${failed.length} failed`);
+      const details = failed.map(({ name, error, retained, needsAccess }) => {
+        const next = needsAccess ? "Tracking saved. Allow access on the extension card."
+          : retained ? "Tracking saved. Retry from the extension card." : "Not tracked.";
+        return `${name}: ${error}. ${next}`;
+      });
+      say("trackAllStatus", `${parts.join(", ")}.\n${details.join("\n")}`, true);
+    }, "trackAllStatus");
+  });
+}
+if ($("checkInterval")) {
+  $("checkInterval").addEventListener("change", (e) => {
+    const hours = e.target.value;
+    act(null, async () => {
+      await setCheckInterval(hours);
+      return "Check frequency saved.";
+    }, "checkIntervalStatus");
+  });
+}
 $("minAge").addEventListener("input", () => { minAgeEdited = true; });
 $("minAgeForm").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -1687,6 +1920,11 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
   const typing = document.activeElement && document.activeElement.matches("#list input[type=text], #installedList input[type=text]");
   if (!typing) render();
+  else if (changes.settings) {
+    // Update the schedule without rebuilding the field being edited.
+    Promise.all([getSettings(), chrome.storage.local.get("lastCheck"), trackedView()])
+      .then(([settings, { lastCheck }, view]) => renderSchedule(settings, lastCheck, view));
+  }
 });
 chrome.management.onInstalled.addListener((info) => {
   fileInstallAdded(info);
@@ -1725,6 +1963,21 @@ function openAddFromPage() {
   $("addInput").value = input;
   runPreview(null, input, Promise.resolve(true));
 }
+
+$("clearHistory")?.addEventListener("click", (e) =>
+  act(e.currentTarget, async () => {
+    await clearUpdateHistory();
+    await renderHistory();
+    return "History cleared.";
+  }, { status: "historyStatus" })
+);
+$("clearRollback")?.addEventListener("click", (e) =>
+  act(e.currentTarget, async () => {
+    await clearRollbackCache();
+    await render();
+    return "Rollback cache cleared.";
+  }, { status: "historyStatus" })
+);
 
 // ---- page button (Files & settings) ----
 // The switch asks for "scripting" and the store hosts in its click; the worker
