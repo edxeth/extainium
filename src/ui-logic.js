@@ -703,3 +703,83 @@ export function listImportSession({ onChange = () => {} } = {}) {
     },
   };
 }
+
+// ---- Search, tags, sorting & health indicators ----
+
+export function collectTags(view) {
+  const set = new Set();
+  for (const v of view) {
+    for (const t of v.tags || []) set.add(t);
+  }
+  return [...set].sort((a, b) => a.localeCompare(b));
+}
+
+const STATUS_RANK = {
+  update: 0,
+  "not-applied": 1,
+  "identity-change": 2,
+  "not-offered": 3,
+  "no-asset": 4,
+  ambiguous: 5,
+  unknown: 6,
+  "not-installed": 7,
+  paused: 8,
+  waiting: 9,
+  current: 10,
+};
+
+export function filterAndSortView(view, { query = "", tag = "", sort = "default" } = {}) {
+  const q = String(query || "").trim().toLowerCase();
+  const tagLower = String(tag || "").trim().toLowerCase();
+  let list = view.filter((v) => {
+    if (tagLower && !(v.tags || []).includes(tagLower)) return false;
+    if (!q) return true;
+    const hay = [
+      v.title,
+      v.key,
+      v.repoName,
+      v.sourceLabel,
+      v.record?.extensionId,
+      ...(v.tags || []),
+    ].filter(Boolean).join(" ").toLowerCase();
+    return hay.includes(q);
+  });
+  if (sort === "name") {
+    list = [...list].sort((a, b) => (a.title || "").localeCompare(b.title || ""));
+  } else if (sort === "updated") {
+    const ts = (v) => {
+      const pubRaw = v.latest?.release?.publishedAt ?? v.latest?.publishedAt;
+      const pub = pubRaw ? Date.parse(pubRaw) : 0;
+      return Math.max(Number.isFinite(pub) ? pub : 0, v.record?.checkedAt || 0, v.record?.addedAt || 0);
+    };
+    list = [...list].sort((a, b) => ts(b) - ts(a) || (a.title || "").localeCompare(b.title || ""));
+  } else if (sort === "status") {
+    const rank = (v) => STATUS_RANK[v.state] ?? 99;
+    list = [...list].sort((a, b) => rank(a) - rank(b) || (a.title || "").localeCompare(b.title || ""));
+  }
+  return list;
+}
+
+const BROAD_HOSTS = new Set(["<all_urls>", "*://*/*", "https://*/*", "http://*/*"]);
+const STALE_MS = 365 * 24 * 60 * 60 * 1000;
+
+export function extensionHealth(v, now = Date.now()) {
+  const badges = [];
+  if (v.record?.unavailable || v.state === "not-offered") {
+    badges.push({ kind: "delisted", label: "Delisted / unavailable", tone: "err" });
+  }
+  const pubRaw = v.latest?.release?.publishedAt ?? v.latest?.publishedAt;
+  const pubAt = pubRaw ? Date.parse(pubRaw) : NaN;
+  if (Number.isFinite(pubAt) && now - pubAt > STALE_MS) {
+    const years = Math.floor((now - pubAt) / STALE_MS);
+    badges.push({ kind: "stale", label: years >= 2 ? `Stale (${years}y)` : "Stale (1y+)", tone: "warn" });
+  }
+  const hosts = [
+    ...(v.ext?.hostPermissions || []),
+    ...(v.lastAccess?.hosts || []),
+  ];
+  if (hosts.some((h) => BROAD_HOSTS.has(h))) {
+    badges.push({ kind: "broad", label: "Broad site access", tone: "warn" });
+  }
+  return badges;
+}

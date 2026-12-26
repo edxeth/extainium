@@ -20,9 +20,9 @@ import {
   validateTemplate, versionFromTag,
 } from "./releases.js";
 import {
-  INSTALL_PREFIX, findRepo, getFileKey, getRepo, getSettings, getSigningKey, listFileKeys, listInstalls,
+  INSTALL_PREFIX, checkCheckIntervalHours, findRepo, getFileKey, getRepo, getSettings, getSigningKey, listFileKeys, listInstalls,
   listKeyDeletions, listRepos, listSigningKeys, makeBackup, markKeyForDeletion, migrateStorage, newForgeRecord, newRecord,
-  newSourceRecord, parseBackup, patchRepo, putFileKeyIfAbsent, putInstall, putRepo, putSigningKeyIfAbsent, removeFileKey,
+  newSourceRecord, normalizeTags, parseBackup, patchRepo, putFileKeyIfAbsent, putInstall, putRepo, putSigningKeyIfAbsent, removeFileKey,
   removeInstall, removeKeyDeletion, removeRepoRecord, removeSigningKey, repoKey, setSettings, sourceOf, updateRepo, withOpLock,
   withStateLock,
 } from "./store.js";
@@ -271,6 +271,8 @@ export async function trackedView() {
     return {
       key, record, latest, ext, state, hold,
       notes: releases && latest && record.latestNotes && record.latestNotes.tag === latest.tag ? record.latestNotes.text : null,
+      tags: Array.isArray(record.tags) ? record.tags : [],
+      lastAccess: record.lastAccess || null,
       hasKey: key in keys,
       pendingInstall,
       source,
@@ -2852,6 +2854,48 @@ export const setPaused = operation(async (key, paused) => {
 export const setMinReleaseAge = operation(async (days) => {
   await setSettings({ minReleaseAgeDays: checkMinReleaseAge(days) });
   await refreshBadge();
+});
+
+// Sets the background update check interval in hours (0 = manual only).
+export const setCheckInterval = operation(async (hours) => {
+  await setSettings({ checkIntervalHours: checkCheckIntervalHours(hours) });
+});
+
+// Sets user-defined tags on a tracked record (normalized lowercase strings).
+export const setTags = operation(async (key, tags) => {
+  const normalized = normalizeTags(tags);
+  return updateRepo(key, (r) => ({ ...r, tags: normalized }));
+});
+
+// Tracks all unmanaged installed Chrome Web Store and self-hosted update-URL extensions in one batch.
+// Caller should request the needed host permissions in the user-gesture click handler before invoking.
+export const trackAllUnmanaged = operation(async () => {
+  const [exts, records] = await Promise.all([installedExtensions(), listRepos()]);
+  const trackedIds = new Set(records.map((r) => r.extensionId).filter(Boolean));
+  const trackedKeys = new Set(records.map(repoKey));
+  const tracked = [];
+  const failed = [];
+  for (const ext of exts.values()) {
+    if (ext.id === chrome.runtime.id) continue;
+    if (trackedIds.has(ext.id)) continue;
+    const can = canTrackOf(ext, installedKind(ext, null));
+    if (can !== "cws" && can !== "updateUrl") continue;
+    const record = can === "cws"
+      ? newSourceRecord("cws", ext.id, { name: ext.name })
+      : newSourceRecord("updateUrl", ext.id, { updateUrl: ext.updateUrl, name: ext.name });
+    const key = repoKey(record);
+    if (trackedKeys.has(key)) continue;
+    try {
+      await addSourceRecordNow(record, `track ${ext.id}`);
+      trackedKeys.add(key);
+      trackedIds.add(ext.id);
+      tracked.push({ id: ext.id, key, name: ext.name });
+    } catch (e) {
+      failed.push({ id: ext.id, name: ext.name, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  await refreshBadge();
+  return { tracked, failed };
 });
 
 // How long saveBackup waits for the end of its download before it reports

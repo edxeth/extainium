@@ -296,9 +296,37 @@ export function patchRepo(key, patch) {
 // observedScheme: "light" | "dark" | null, what prefers-color-scheme reported
 // in the options page (a tab); the popup, whose own report can differ, uses it
 // while theme is "system".
+export const CHECK_INTERVAL_HOURS = [0, 1, 3, 6, 12, 24, 48, 168];
+
+export function checkCheckIntervalHours(hours) {
+  const n = Number(hours);
+  if (!Number.isInteger(n) || !CHECK_INTERVAL_HOURS.includes(n)) {
+    throw new Error(`check interval must be one of ${CHECK_INTERVAL_HOURS.join(", ")} hours`);
+  }
+  return n;
+}
+
+export const MAX_TAGS_PER_RECORD = 10;
+export const MAX_TAG_LENGTH = 32;
+
+export function normalizeTags(tags) {
+  if (!Array.isArray(tags)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const raw of tags) {
+    if (typeof raw !== "string") continue;
+    const tag = raw.trim().toLowerCase().slice(0, MAX_TAG_LENGTH);
+    if (!tag || seen.has(tag)) continue;
+    seen.add(tag);
+    out.push(tag);
+    if (out.length >= MAX_TAGS_PER_RECORD) break;
+  }
+  return out;
+}
+
 export async function getSettings() {
   const { settings } = await chrome.storage.local.get("settings");
-  return { githubToken: "", theme: "system", observedScheme: null, minReleaseAgeDays: 0, ...settings };
+  return { githubToken: "", theme: "system", observedScheme: null, minReleaseAgeDays: 0, checkIntervalHours: 6, ...settings };
 }
 
 export function setSettings(patch) {
@@ -455,6 +483,7 @@ export function migrateStorage() {
 export function makeBackup(records, keys, now = new Date(), fileKeys = {}, settings = null) {
   const paused = (r) => (r.paused ? { paused: true } : {});
   const notes = (r) => (r.latestNotes ? { latestNotes: { tag: r.latestNotes.tag, text: r.latestNotes.text } } : {});
+  const tagsOf = (r) => (Array.isArray(r.tags) && r.tags.length ? { tags: normalizeTags(r.tags) } : {});
   const forges = records.filter((r) => isForgeSource(r.source));
   // A retained forge signing key (its record removed) needs version 5 too.
   const v5 = forges.length > 0 || Object.keys(keys).some((k) => parseForgeKey(k));
@@ -472,6 +501,7 @@ export function makeBackup(records, keys, now = new Date(), fileKeys = {}, setti
       addedAt: r.addedAt,
       ...paused(r),
       ...notes(r),
+      ...tagsOf(r),
       ...lastAccessOf(r),
     })),
     ...(v5 ? { forges: forges.map((r) => ({
@@ -485,6 +515,7 @@ export function makeBackup(records, keys, now = new Date(), fileKeys = {}, setti
       addedAt: r.addedAt,
       ...paused(r),
       ...notes(r),
+      ...tagsOf(r),
       ...lastAccessOf(r),
     })) } : {}),
     sources: records.filter((r) => sourceOf(r) !== "github" && !isForgeSource(r.source)).map((r) => ({
@@ -496,11 +527,17 @@ export function makeBackup(records, keys, now = new Date(), fileKeys = {}, setti
       addedAt: r.addedAt,
       ...paused(r),
       ...(r.latestSeen ? { latestSeen: { version: r.latestSeen.version, at: r.latestSeen.at } } : {}),
+      ...tagsOf(r),
       ...lastAccessOf(r),
     })),
     keys,
     fileKeys,
-    ...(settings ? { settings: { minReleaseAgeDays: settings.minReleaseAgeDays } } : {}),
+    ...(settings ? {
+      settings: {
+        minReleaseAgeDays: settings.minReleaseAgeDays,
+        ...(settings.checkIntervalHours !== undefined && settings.checkIntervalHours !== 6 ? { checkIntervalHours: settings.checkIntervalHours } : {}),
+      },
+    } : {}),
   };
 }
 
@@ -576,6 +613,15 @@ function checkLatestNotes(where, notes) {
   return { latestNotes: { tag: notes.tag, text: notes.text } };
 }
 
+function checkTags(where, tags) {
+  if (tags === undefined) return {};
+  if (!Array.isArray(tags) || !tags.every((t) => typeof t === "string")) {
+    throw new Error(`${where}: tags is not a list of strings: ${show(tags)}`);
+  }
+  const normalized = normalizeTags(tags);
+  return normalized.length ? { tags: normalized } : {};
+}
+
 // The CWS and update-URL records of a version 4 backup, as records.
 function parseSources(list, seen) {
   if (!Array.isArray(list)) throw new Error("import backup: sources is not a list");
@@ -609,6 +655,7 @@ function parseSources(list, seen) {
       }),
       ...checkPaused(where, s.paused),
       ...checkLatestSeen(where, s.latestSeen),
+      ...checkTags(where, s.tags),
       ...checkLastAccess(where, s.lastAccess),
     };
   });
@@ -652,6 +699,7 @@ function parseForges(list, seen) {
       installed: checkInstalled(where, f.installed),
       ...checkPaused(where, f.paused),
       ...checkLatestNotes(where, f.latestNotes),
+      ...checkTags(where, f.tags),
       ...checkLastAccess(where, f.lastAccess),
     };
   });
@@ -750,6 +798,7 @@ export async function parseBackup(text) {
       addedAt: r.addedAt ?? Date.now(),
       ...paused,
       ...latestNotes,
+      ...checkTags(where, r.tags),
       ...checkLastAccess(where, r.lastAccess),
     });
   }
@@ -765,6 +814,13 @@ export async function parseBackup(text) {
       settings = { minReleaseAgeDays: checkMinReleaseAge(data.settings.minReleaseAgeDays) };
     } catch (e) {
       throw new Error(`import backup: settings.minReleaseAgeDays: ${e.message}`);
+    }
+    if (data.settings.checkIntervalHours !== undefined) {
+      try {
+        settings.checkIntervalHours = checkCheckIntervalHours(data.settings.checkIntervalHours);
+      } catch (e) {
+        throw new Error(`import backup: settings.checkIntervalHours: ${e.message}`);
+      }
     }
   }
   return { repos, keys, fileKeys, warnings, settings };
