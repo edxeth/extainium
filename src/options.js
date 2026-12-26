@@ -1,6 +1,6 @@
 import {
-  addRepo, checkAll, checkRepo, chooseAsset, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
-  handOffState, importBackup, installFile, installRelease, installUpdate, installedOverview, linkInstalledToGithub, previewAdd, refreshBadge,
+  addRepo, checkAll, checkRepo, chooseAsset, clearRollbackCache, clearUpdateHistory, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
+  getUpdateHistory, handOffState, importBackup, installFile, installRelease, installRollback, installUpdate, installedOverview, linkInstalledToGithub, listRollbackBuilds, previewAdd, refreshBadge,
   removeRepo, saveBackup, setGithubToken, setPrereleases, setTemplate, takeUpdateRequest, trackInstalled, trackInstalledFile, trackedView,
   whenQueued, setMinReleaseAge, setPaused,
 } from "./lib/manager.js";
@@ -573,6 +573,7 @@ function card(v) {
         h("div", { className: "more" },
           h("div", { className: "card-actions" }, checkButton),
           pauseSwitch(key, record),
+          rollbackControls(key, title),
           h("dl", { className: "facts" },
             h("dt", {}, "Source"), h("dd", {}, v.sourceLabel),
             h("dt", {}, "Extension ID"), h("dd", {}, record.extensionId || record.id || "unknown"),
@@ -605,6 +606,7 @@ function card(v) {
         h("span", {}, "Include pre-releases")),
       pauseSwitch(key, record),
       identity ? null : olderReleases(key, record, title),
+      identity ? null : rollbackControls(key, title),
       h("dl", { className: "facts" },
         github ? null : [h("dt", {}, "Source"), h("dd", {}, v.sourceLabel)],
         h("dt", {}, "Extension ID"), h("dd", {}, record.extensionId || "unknown"),
@@ -670,6 +672,28 @@ function card(v) {
             : null)
       : null,
     details);
+}
+
+const rollbackByRepo = new Map();
+const rollbackChoice = new Map();
+
+function rollbackControls(key, title) {
+  const builds = rollbackByRepo.get(key);
+  if (!builds || !builds.length) return null;
+  const options = builds.map((b) => h("option", { value: b.id },
+    `${b.version || b.tag || "cached"}${b.tag && b.tag !== b.version ? ` (${b.tag})` : ""} · ${formatDate(b.cachedAt)}${Number.isFinite(b.size) ? ` · ${formatSize(b.size)}` : ""}`));
+  const select = h("select", { id: `rollback-${key}`, "data-ctl": "rollback", onchange: () => rollbackChoice.set(key, select.value) }, options);
+  if (options.some((o) => o.value === rollbackChoice.get(key))) select.value = rollbackChoice.get(key);
+  return h("div", {},
+    h("label", { className: "group-label", htmlFor: `rollback-${key}` }, "Roll back to a cached CRX"),
+    h("div", { className: "field" }, select,
+      h("button", {
+        "data-ctl": "rollback-install", "aria-label": `Roll back ${title} to selected cached build`,
+        onclick: () => cardAct(key, (progress) => installRollback(key, select.value, progress).then((res) => {
+          if (res && res.accessReview) announce(accessReviewText(res.accessReview));
+          return null;
+        }), "Roll back"),
+      }, "Roll back")));
 }
 
 function olderReleases(key, record, title) {
@@ -1051,8 +1075,42 @@ function renderList(view) {
   }));
 }
 
+async function renderHistory() {
+  const box = $("historyList");
+  if (!box) return;
+  const entries = await getUpdateHistory();
+  if (!entries.length) {
+    box.replaceChildren(h("p", { className: "hint" }, "No update history recorded yet."));
+    return;
+  }
+  const items = entries.slice(0, 50).map((e) => {
+    const ver = e.fromVersion && e.toVersion && e.fromVersion !== e.toVersion
+      ? `${e.fromVersion} → ${e.toVersion}`
+      : (e.toVersion || e.fromVersion || "");
+    const changes = [];
+    if (e.addedPermissions.length) changes.push(`+perms: ${e.addedPermissions.join(", ")}`);
+    if (e.addedHosts.length) changes.push(`+hosts: ${e.addedHosts.join(", ")}`);
+    if (e.addedScripts.length) changes.push(`+scripts: ${e.addedScripts.join(", ")}`);
+    if (e.removedPermissions.length) changes.push(`-perms: ${e.removedPermissions.join(", ")}`);
+    if (e.removedHosts.length) changes.push(`-hosts: ${e.removedHosts.join(", ")}`);
+    if (e.removedScripts.length) changes.push(`-scripts: ${e.removedScripts.join(", ")}`);
+    return h("div", { className: "history-row" },
+      h("strong", {}, e.name),
+      " · ",
+      h("span", { className: "muted" }, `${e.action}${ver ? ` ${ver}` : ""} · ${new Date(e.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`),
+      changes.length ? h("div", { className: "hint" }, changes.join(" · ")) : null);
+  });
+  box.replaceChildren(...items);
+}
+
 async function renderNow() {
-  const view = await trackedView();
+  const [view, cachedBuilds] = await Promise.all([trackedView(), listRollbackBuilds().catch(() => [])]);
+  rollbackByRepo.clear();
+  for (const b of cachedBuilds) {
+    const list = rollbackByRepo.get(b.repoKey) || [];
+    list.push(b);
+    rollbackByRepo.set(b.repoKey, list);
+  }
   // Cards are rebuilt; focus goes back to the same control of the same card.
   const active = document.activeElement;
   const memo = ctlOf(active) || (!active || active === document.body ? focusMemo : null);
@@ -1095,6 +1153,7 @@ async function renderNow() {
   if (!minAgeEdited) $("minAge").value = String((await getSettings()).minReleaseAgeDays);
   await renderInstalledNow();
   await renderPicker();
+  await renderHistory();
 }
 
 // ---- top-level actions ----
@@ -1670,6 +1729,21 @@ function openAddFromPage() {
   $("addInput").value = input;
   runPreview(null, input, Promise.resolve(true));
 }
+
+$("clearHistory")?.addEventListener("click", (e) =>
+  act(e.currentTarget, async () => {
+    await clearUpdateHistory();
+    await renderHistory();
+    return "History cleared.";
+  }, { status: "historyStatus" })
+);
+$("clearRollback")?.addEventListener("click", (e) =>
+  act(e.currentTarget, async () => {
+    await clearRollbackCache();
+    await render();
+    return "Rollback cache cleared.";
+  }, { status: "historyStatus" })
+);
 
 // ---- page button (Files & settings) ----
 // The switch asks for "scripting" and the store hosts in its click; the worker
