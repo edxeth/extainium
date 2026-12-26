@@ -161,6 +161,20 @@
         <p id="rateInfo" class="meta"></p>
       </section>
 
+      <section class="group" aria-labelledby="securityScanHeading">
+        <h2 id="securityScanHeading">Security scanner</h2>
+        <p class="hint">Extainium automatically runs an offline static security scan (risky permissions, CSP, JS heuristics, and external domains) on every CRX/ZIP package before install. No API key is needed.</p>
+        <form id="vtKeyForm">
+          <label for="vtKey" class="label">VirusTotal API key (optional)</label>
+          <div class="field">
+            <input type="password" id="vtKey" placeholder="Leave blank to disable VirusTotal lookups" autocomplete="off">
+            <button class="btn">Save</button>
+          </div>
+          <p id="vtKeyStatus" class="inline-status"></p>
+        </form>
+        <p class="hint">Strictly opt-in: if left blank, VirusTotal is completely disabled and zero requests are sent. When configured, only the SHA-256 hash of a scanned package is queried.</p>
+      </section>
+
       <section class="group" aria-labelledby="backupHeading">
         <h2 id="backupHeading">Backup</h2>
         <p class="hint warn">The export file contains the signing keys of your .zip-based extensions. Keep it private. Without these keys a reinstall gets a new extension ID and loses its data.</p>

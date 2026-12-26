@@ -331,7 +331,7 @@ export function normalizeTags(tags) {
 
 export async function getSettings() {
   const { settings } = await chrome.storage.local.get("settings");
-  return { githubToken: "", theme: "system", observedScheme: null, minReleaseAgeDays: 0, checkIntervalHours: 6, ...settings };
+  return { githubToken: "", vtApiKey: "", theme: "system", observedScheme: null, minReleaseAgeDays: 0, checkIntervalHours: 6, ...settings };
 }
 
 export function setSettings(patch) {

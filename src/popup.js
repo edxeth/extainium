@@ -5,7 +5,7 @@ import { canReloadSelf, cardId, checkLine, notAppliedSuffix, plural, popupPageOf
 import { startTheme } from "./theme.js";
 import { pageOptionsUrl } from "./page-button.js";
 import { listingAction, listingIdentityChanged } from "./store-listing-state.js";
-import { accessReviewOf, accessReviewText, nextHoldEnd } from "./ui-logic.js";
+import { accessReviewOf, accessReviewText, nextHoldEnd, securityReviewOf, securityReviewText } from "./ui-logic.js";
 
 const $ = (id) => document.getElementById(id);
 const selfId = chrome.runtime.id;
@@ -120,8 +120,10 @@ function row(v, action = null) {
 // store or self-hosted record whose server offers no build to this browser, or an
 // update held because it asks for more access (its card asks).
 function attentionRow(v) {
-  const review = accessReviewOf(v);
+  const secReview = securityReviewOf(v);
+  const review = !secReview ? accessReviewOf(v) : null;
   const why = review ? `${review.tag || review.version}: ${accessReviewText(review)} Review in Extainium.`
+    : secReview ? `${secReview.tag || secReview.version || "Update"}: ${securityReviewText(secReview)} Review in Extainium.`
     : v.state === "identity-change"
     ? `${v.record.identityChange.tag || v.record.identityChange.asset} installs as a new extension. Review in Extainium.`
     : v.state === "not-installed"

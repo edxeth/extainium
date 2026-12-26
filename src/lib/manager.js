@@ -42,6 +42,7 @@ import {
   saveRollbackBuild,
 } from "./rollback.js";
 import { appendHistoryLocked, clearHistoryLocked, listHistory } from "./history.js";
+import { VT_ORIGIN, deleteSecurityReport, diffSecurityReports, getSecurityReport, listSecurityReports, lookupVirusTotal, saveSecurityReport, scanArchive, shouldGateSecurityReport } from "./scanner.js";
 import {
   assetOrigin, downloadForgeAsset, fetchForgeReleases, forgeLabel, forgeName, forgeOrigins, forgeWebUrl, isForgeSource, isReleaseSource,
 } from "./forges.js";
@@ -221,8 +222,8 @@ const sourceLabelOf = (record) => {
 // The array also carries installBlocked: environment()'s installBlocked.
 export async function trackedView() {
   await ready();
-  const [records, exts, keys, installs, { installBlocked = null, runningCrx = {} }, { minReleaseAgeDays }] = await Promise.all([
-    listRepos(), installedExtensions(), listSigningKeys(), listInstalls(), chrome.storage.local.get(["installBlocked", "runningCrx"]), getSettings(),
+  const [records, exts, keys, installs, { installBlocked = null, runningCrx = {} }, { minReleaseAgeDays }, securityReports] = await Promise.all([
+    listRepos(), installedExtensions(), listSigningKeys(), listInstalls(), chrome.storage.local.get(["installBlocked", "runningCrx"]), getSettings(), listSecurityReports(),
   ]);
   const now = Date.now();
   const views = await Promise.all(records.map(async (record) => {
@@ -293,6 +294,7 @@ export async function trackedView() {
         : edge ? `https://microsoftedge.microsoft.com/addons/detail/${record.id}` : record.updateUrl,
       needsOrigins: await missingOriginsOf(neededOrigins(record)),
       canInstall: releases ? !!(latest && latest.asset) : !record.unavailable && !!(latest && latest.codebase),
+      securityReport: securityReports[key] || null,
     };
   }));
   views.installBlocked = installBlocked;
@@ -1118,10 +1120,13 @@ async function checkNewRepo(key, undo = null, after = null) {
 const listExport = operation(async () => {
   const exts = await installedExtensions();
   const nameOf = (r) => (r.extensionId && exts.has(r.extensionId) ? exts.get(r.extensionId).name : r.name) || null;
-  const { records, secrets } = await withStateLock(async () => ({
-    records: await listRepos(),
-    secrets: [(await getSettings()).githubToken, ...Object.values(await listSigningKeys()), ...Object.values(await listFileKeys())],
-  }));
+  const { records, secrets } = await withStateLock(async () => {
+    const settings = await getSettings();
+    return {
+      records: await listRepos(),
+      secrets: [settings.githubToken, settings.vtApiKey, ...Object.values(await listSigningKeys()), ...Object.values(await listFileKeys())],
+    };
+  });
   const { list, omitted } = makeShareList(records, { nameOf, secrets });
   return { text: JSON.stringify(list, null, 2), omitted };
 });
@@ -1563,7 +1568,7 @@ async function deleteReleasedKeys(now = Date.now()) {
 // once the download completed: promptAt is when the prompt appeared, confirmed
 // is true when the browser already reported the install, fromVersion the
 // extension's version at the hand-off (null: not installed).
-async function handOff(crx, { repoKey: key, extensionId, manifest, installed, claim = null, newFileKey = null, action = null, verifiedHash = null }) {
+async function handOff(crx, { repoKey: key, extensionId, manifest, installed, claim = null, newFileKey = null, action = null, verifiedHash = null, skipSecurityScan = false }) {
   const token = crypto.randomUUID();
   const crxHash = verifiedHash ?? await sha256Hex(crx);
   const exts = await installedExtensions();
@@ -1601,6 +1606,21 @@ async function handOff(crx, { repoKey: key, extensionId, manifest, installed, cl
         keepCrxHash: await runningCachedCrx(key, extensionId, fromVersion),
       });
     } catch (_) { /* Rollback cache is best-effort and never blocks an install. */ }
+    if (!skipSecurityScan) {
+      try {
+        const prev = await getSecurityReport(key);
+        const report = await scanArchive(crx);
+        if (prev && prev.sha256 === report.sha256) {
+          report.diff = prev.diff || diffSecurityReports(null, report);
+          if (prev.vt) report.vt = prev.vt;
+        } else {
+          report.diff = diffSecurityReports(prev, report);
+        }
+        await saveSecurityReport(key, report);
+      } catch {
+        // Static security scan is best-effort and never blocks hand-off.
+      }
+    }
   }
   // Recorded before the download starts, so a sweep can find the download should this page go away first.
   const onUrl = (blobUrl) => withStateLock(async () => {
@@ -2345,10 +2365,10 @@ async function newAccessNow(key, { extensionId, manifest, tag, explicit = false 
 }
 
 // Inside handOff's lock, once the download of a package of record key
-// completed: ends a review (the user agreed, or nothing was new).
+// completed: ends any pending access or security review (the user agreed, or nothing was new).
 async function endAccessReviewLocked(key) {
   const r = await findRepo(key);
-  if (r && r.accessReview) await putRepo({ ...r, accessReview: null });
+  if (r && (r.accessReview || r.securityReview)) await putRepo({ ...r, accessReview: null, securityReview: null });
 }
 
 // "Not now" on a card's access notice: forgets record key's accessReview. The
@@ -2356,6 +2376,12 @@ async function endAccessReviewLocked(key) {
 export const dismissAccessReview = operation((key) => withStateLock(async () => {
   const r = await findRepo(key);
   if (r && r.accessReview) await putRepo({ ...r, accessReview: null });
+}));
+
+// "Cancel" on a card's security review notice: forgets record key's securityReview.
+export const dismissSecurityReview = operation((key) => withStateLock(async () => {
+  const r = await findRepo(key);
+  if (r && r.securityReview) await putRepo({ ...r, securityReview: null });
 }));
 
 // The last failed install or update of record key, kept until a later attempt
@@ -2440,12 +2466,48 @@ async function attemptInstall(key, tag, onProgress, options) {
     if (!e.held && !e.trackedKey && !e.installRefused) await saveInstallOutcome(key, e.handOffToken, e);
     throw e;
   }
-  if (!result.accessReview) await saveInstallOutcome(key, result.token);
+  if (!result.accessReview && !result.securityReview) await saveInstallOutcome(key, result.token);
   return result;
 }
 
-async function installReleaseNow(key, record, tag, onProgress = () => {}, { acceptAccess = null } = {}) {
-  if (!isReleaseSource(record.source)) return installSourceNow(key, onProgress, acceptAccess);
+// Runs the offline static security scanner before handing off to the browser.
+// Saves the report and persists a securityReview on the record when critical risk is
+// detected and the caller has not explicitly accepted the risk.
+async function reviewSecurityNow(key, crx, { tag = null, extensionId = null, explicit = false, acceptSecurityRisk = false } = {}) {
+  if (!key) return null;
+  let report;
+  try {
+    const prev = await getSecurityReport(key);
+    report = await scanArchive(crx);
+    if (prev && prev.sha256 === report.sha256) {
+      report.diff = prev.diff || diffSecurityReports(null, report);
+      if (prev.vt) report.vt = prev.vt;
+    } else {
+      report.diff = diffSecurityReports(prev, report);
+    }
+    await saveSecurityReport(key, report);
+  } catch {
+    return null;
+  }
+  if (!acceptSecurityRisk && shouldGateSecurityReport(report)) {
+    const securityReview = {
+      extensionId,
+      version: null,
+      tag,
+      explicit,
+      riskLevel: report.riskLevel,
+      score: report.score,
+      findings: (report.findings || []).slice(0, 8),
+      at: Date.now(),
+    };
+    await patchRepo(key, { securityReview });
+    return securityReview;
+  }
+  return null;
+}
+
+async function installReleaseNow(key, record, tag, onProgress = () => {}, { acceptAccess = null, acceptSecurityRisk = false } = {}) {
+  if (!isReleaseSource(record.source)) return installSourceNow(key, onProgress, acceptAccess, acceptSecurityRisk);
   if (record.identityChange) throw identityError(key, record);
   let release;
   if (tag) {
@@ -2494,6 +2556,10 @@ async function installReleaseNow(key, record, tag, onProgress = () => {}, { acce
   }
   const accessReview = await reviewAccessNow(key, { extensionId, manifest, tag: release.tag, explicit: !!tag }, acceptAccess);
   if (accessReview) return { extensionId, version: manifest.version, name: manifest.name, accessReview };
+  const securityReview = await reviewSecurityNow(key, crx, {
+    tag: release.tag, extensionId, explicit: !!tag, acceptSecurityRisk,
+  });
+  if (securityReview) return { extensionId, version: manifest.version, name: manifest.name, securityReview };
   onProgress("Handing the CRX to the browser…");
   const { token } = await handOff(crx, {
     repoKey: key, extensionId, manifest,
@@ -2501,6 +2567,7 @@ async function installReleaseNow(key, record, tag, onProgress = () => {}, { acce
     verifiedHash: crx === bytes ? verifiedHash : null,
     installed: { tag: release.tag, digest: asset.digest, version: manifest.version },
     claim: { key, keyPkcs8, change: { tag: release.tag, asset: asset.name } },
+    skipSecurityScan: true,
   });
   return { extensionId, version: manifest.version, name: manifest.name, token };
 }
@@ -2566,7 +2633,7 @@ export function takeUpdateRequest(token, now = Date.now()) {
 // its size and SHA-256 against the announcement, verifies the CRX (for the
 // CWS also Google's publisher proof), its ID (the record's) and its version
 // (the announced one), then hands it to the browser. Returns { extensionId, version, name }.
-async function installSourceNow(key, onProgress, acceptAccess = null) {
+async function installSourceNow(key, onProgress, acceptAccess = null, acceptSecurityRisk = false) {
   const what = `install ${key}`;
   const record = await getRepo(key);
   const cws = record.source === "cws";
@@ -2606,11 +2673,16 @@ async function installSourceNow(key, onProgress, acceptAccess = null) {
   await patchRepo(key, { name });
   const accessReview = await reviewAccessNow(key, { extensionId, manifest, tag: null }, acceptAccess);
   if (accessReview) return { extensionId, version: manifest.version, name, accessReview };
+  const securityReview = await reviewSecurityNow(key, crx, {
+    tag: null, extensionId, explicit: false, acceptSecurityRisk,
+  });
+  if (securityReview) return { extensionId, version: manifest.version, name, securityReview };
   onProgress("Handing the CRX to the browser…");
   const { token } = await handOff(crx, {
     repoKey: key, extensionId, manifest: { ...manifest, name },
     verifiedHash: digest,
     installed: { tag: null, digest: `sha256:${digest}`, version: manifest.version },
+    skipSecurityScan: true,
   });
   return { extensionId, version: manifest.version, name, token };
 }
@@ -2860,6 +2932,7 @@ const removeRepoOp = operation(async (key, uninstall) => {
     }
   });
   try { await deleteRollbackBuildsForRepo(key); } catch (_) { /* Best-effort cache cleanup. */ }
+  try { await deleteSecurityReport(key); } catch { /* Best-effort security report cleanup. */ }
   await refreshBadge();
   return offered;
 });
@@ -3007,6 +3080,25 @@ export const exportBackup = operation(async () => {
 
 // Saves the GitHub token used by checks.
 export const setGithubToken = operation((githubToken) => setSettings({ githubToken }));
+
+// Saves the optional VirusTotal API key (empty string disables VirusTotal lookups completely).
+export const setVtApiKey = operation((vtApiKey) => setSettings({ vtApiKey: String(vtApiKey || "").trim() }));
+
+export { VT_ORIGIN, getSecurityReport, listSecurityReports };
+
+// Runs an optional VirusTotal SHA-256 hash lookup for a tracked extension's latest scanned CRX.
+// Strictly opt-in: if no VirusTotal API key is configured, returns { enabled: false, skipped: true } with zero network requests.
+export const checkVirusTotal = operation(async (key) => {
+  const { vtApiKey } = await getSettings();
+  if (!vtApiKey || !vtApiKey.trim()) return { enabled: false, skipped: true };
+  const report = await getSecurityReport(key);
+  if (!report || !report.sha256) throw new Error(`No scanned archive hash recorded for ${key} yet`);
+  const vt = await lookupVirusTotal(report.sha256, vtApiKey);
+  if (vt.enabled) {
+    await saveSecurityReport(key, { ...report, vt });
+  }
+  return vt;
+});
 
 // Pause updates of record key (paused true) or offer them again (false): a
 // paused record is still checked, but trackedView never offers its update
