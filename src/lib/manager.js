@@ -1020,7 +1020,10 @@ function previewReleaseOf(releases) {
 //   sourceLabel, sourceUrl, needsOrigins, release (as for GitHub) }: a
 //   GitLab or Forgejo project; needsOrigins: the host permissions to request
 //   first (its instance, or a redirect's destination); while not empty,
-//   nothing was asked and release is null.
+//   nothing was asked and release is null;
+// - { kind: "customUrl", key, url, mode, title (the host), sourceLabel,
+//   sourceUrl, needsOrigins, release (as for GitHub) }: a custom source;
+//   needsOrigins as for a forge project.
 // Other failures throw "preview <key>: <cause>".
 export async function previewAdd(input) {
   await ready();
@@ -1056,7 +1059,14 @@ export async function previewAdd(input) {
     const origins = customSourceOrigins(record);
     const preview = { kind: "customUrl", key, url: parsed.url, mode: parsed.mode, title: new URL(parsed.url).hostname, sourceLabel: new URL(parsed.url).host, sourceUrl: parsed.url, needsOrigins: await missingOriginsOf(origins), release: null };
     if (preview.needsOrigins.length) return preview;
-    const res = await checkCustomSource(record);
+    let res;
+    try {
+      res = await checkCustomSource(record);
+    } catch (e) {
+      // A redirect to a host without a permission: the preview asks for it.
+      if (e.neededOrigins && e.neededOrigins.length) return { ...preview, needsOrigins: e.neededOrigins };
+      throw e;
+    }
     const release = previewReleaseOf(res.releases);
     return { ...preview, release: release && { tag: release.tag, publishedAt: release.publishedAt, htmlUrl: release.htmlUrl, prerelease: false, assets: release.assets.map((a) => ({ name: a.name, size: a.size, package: isPackageAsset(a.name) })) } };
   }
@@ -2627,7 +2637,7 @@ export const trackInstalled = originOperation(async (id) => {
     return addSourceRecordNow(newSourceRecord("updateUrl", id, { updateUrl: ext.updateUrl, name: ext.name }), `track ${id}`);
   }
   const why = kind === "browser" ? "the browser provides it"
-    : kind === "unmanaged" ? "it has no update URL; link it to a GitHub repo instead"
+    : kind === "unmanaged" ? "it has no update URL; link it to a repository instead"
       : `its update URL is not https: ${JSON.stringify(ext.updateUrl)}`;
   throw new Error(`track ${id}: ${ext.name} cannot be tracked through its own update server: ${why}`);
 });
@@ -2637,7 +2647,7 @@ export const trackInstalled = originOperation(async (id) => {
 export const linkInstalledToGithub = originOperation(async (id, text) => {
   const parsed = parseSourceInput(text);
   if (parsed.source !== "github" && !isForgeSource(parsed.source)) {
-    throw new Error(`link ${id}: not a GitHub repository: "${String(text).trim()}"`);
+    throw new Error(`link ${id}: not a supported repository: "${String(text).trim()}"`);
   }
   const fresh = isForgeSource(parsed.source)
     ? newForgeRecord(parsed.source, parsed.host, parsed.path)

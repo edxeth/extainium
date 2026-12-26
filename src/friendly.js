@@ -152,15 +152,15 @@ const RULES = [
   [/^track \S+: (.+) cannot be tracked through its own update server: the browser provides it/, (m) =>
     `${m[1]} is provided by the browser, so Extainium does not update it.`],
   [/^track \S+: (.+) cannot be tracked through its own update server: it has no update URL/, (m) =>
-    `${m[1]} has no update server of its own. Use Link repo to follow its GitHub releases instead.`],
+    `${m[1]} has no update server of its own. Use Link repo to follow its releases instead.`],
   [/^track \S+: (.+) cannot be tracked through its own update server: its update URL is not https/, (m) =>
-    `${m[1]} updates over plain http, which Extainium does not trust. Use Link repo to follow its GitHub releases instead.`],
+    `${m[1]} updates over plain http, which Extainium does not trust. Use Link repo to follow its releases instead.`],
   [/^link \S+ to \S+: (.+) is provided by the browser$/, (m) =>
     `${m[1]} is provided by the browser, so it cannot be linked to a repo.`],
   [/^link \S+ to \S+: (.+) updates from its own update URL \S+; track it instead/, (m) =>
     `${m[1]} updates from its own server. Use Track instead.`],
-  [/^link \S+: not a GitHub repository:/, () =>
-    "Enter the extension's GitHub repository as owner/repo or a github.com link."],
+  [/^link \S+: not a supported repository:/, () =>
+    "Enter the extension's repository as owner/repo for GitHub, or paste a GitHub, GitLab or Forgejo link."],
   [/(?:^|: )read browser version:/, () =>
     "Extainium could not read this browser's version, which the Chrome Web Store check needs. Report this with the details below."],
   // ---- end of Sources ----

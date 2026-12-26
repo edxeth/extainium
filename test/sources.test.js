@@ -467,7 +467,7 @@ test("trackInstalled refuses browser-provided and unmanaged extensions and a sec
   fakeGithub([]);
   fakeUpdateServers({ cws: { [JUST_BLACK]: REAL_APPS.get(JUST_BLACK) } });
   await assert.rejects(trackInstalled("a".repeat(32)), /^Error: track a{32}: Policy cannot be tracked through its own update server: the browser provides it$/);
-  await assert.rejects(trackInstalled("b".repeat(32)), /^Error: track b{32}: Plain cannot be tracked through its own update server: it has no update URL; link it to a GitHub repo instead$/);
+  await assert.rejects(trackInstalled("b".repeat(32)), /^Error: track b{32}: Plain cannot be tracked through its own update server: it has no update URL; link it to a repository instead$/);
   await assert.rejects(trackInstalled("c".repeat(32)), /^Error: track c{32}: no installed extension has this ID$/);
   assert.equal(await trackInstalled(JUST_BLACK), JB_KEY);
   await assert.rejects(trackInstalled(JUST_BLACK), new RegExp(`^Error: track ${JUST_BLACK}: ${JB_KEY} is already tracked$`));
@@ -483,7 +483,7 @@ test("linking an unmanaged extension to a GitHub repo follows its ID; an asset o
   const pkcs8 = new Uint8Array(privateKey.export({ type: "pkcs8", format: "der" }));
   const otherId = await extensionIdFromSpki(new Uint8Array(nodeCrypto.createPublicKey(privateKey).export({ type: "spki", format: "der" })));
   fakeGithub([{ tag: "v1", assets: [{ name: "example.crx", bytes: await packCrx3(zip, pkcs8) }] }]);
-  await assert.rejects(linkInstalledToGithub(PLAIN, JUST_BLACK), new RegExp(`^Error: link ${PLAIN}: not a GitHub repository: "${JUST_BLACK}"$`));
+  await assert.rejects(linkInstalledToGithub(PLAIN, JUST_BLACK), new RegExp(`^Error: link ${PLAIN}: not a supported repository: "${JUST_BLACK}"$`));
   await assert.rejects(linkInstalledToGithub(JUST_BLACK, "o/r"), new RegExp(`^Error: link ${JUST_BLACK} to o/r: Ext updates from its own update URL ${CWS_URL}; track it instead$`));
   assert.equal(await linkInstalledToGithub(PLAIN, "https://github.com/o/r"), "o/r");
   await assert.rejects(linkInstalledToGithub(PLAIN, "o/s"), new RegExp(`^Error: link ${PLAIN} to o/s: extension ${PLAIN} is already tracked as o/r$`));

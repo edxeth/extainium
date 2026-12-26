@@ -36,6 +36,20 @@ export function addOrigins(input) {
     : isForgeSource(parsed.source) ? forgeOrigins(parsed) : [];
 }
 
+// The host permissions the Installed tab's link form requests in its submit
+// gesture: a GitLab or Forgejo project's instance. GitHub's hosts are required
+// ones, and input the form refuses (a store item, a custom source, text that
+// does not parse) fails in linkInstalledToGithub without a prompt.
+export function linkOrigins(input) {
+  let parsed;
+  try {
+    parsed = parseSourceInput(input);
+  } catch {
+    return [];
+  }
+  return isForgeSource(parsed.source) ? forgeOrigins(parsed) : [];
+}
+
 // Requests origins with request (chrome.permissions.request, which needs the
 // user gesture: call this synchronously in the click handler, before any
 // await) and returns a promise of whether they were granted; [] asks nothing.
@@ -51,6 +65,14 @@ export function askOrigins(request, origins, { required }) {
   });
 }
 
+// True when previewAdd's answer data previews a release with files to choose
+// from (GitHub, GitLab, Forgejo or a custom source), not a store item.
+export const isReleasePreview = (data) => ["github", "forge", "customUrl"].includes(data.kind);
+
+// addRepo's asset choice for preview data and its chosen file, or null when
+// there is none (a store item, or a release without a package file).
+export const previewChoice = (data, assetName) => (isReleasePreview(data) && assetName ? { name: assetName, tag: data.release.tag } : null);
+
 // The Add preview after a lookup (options.js runPreview): data: previewAdd's
 // answer; kept: { assetName, needs } of the preview whose Allow access started
 // the lookup, else null; granted: whether the browser granted kept.needs.
@@ -59,7 +81,7 @@ export function askOrigins(request, origins, { required }) {
 // user declined stay asked for, also one the lookup itself does not reach (a
 // release file's redirect destination, which only Add meets).
 export function previewAfterLookup(data, kept, granted) {
-  const files = (data.kind === "github" || data.kind === "forge") && data.release ? data.release.assets.filter((a) => a.package) : [];
+  const files = isReleasePreview(data) && data.release ? data.release.assets.filter((a) => a.package) : [];
   const keptFile = kept && kept.assetName && files.some((a) => a.name === kept.assetName) ? kept.assetName : null;
   const assetName = keptFile || (files.length ? files[0].name : null);
   if (!kept || granted || !kept.needs.length) return { data, assetName };
@@ -199,12 +221,13 @@ export function listFilter() {
 }
 
 // The Add preview's title for previewAdd's answer d: owner/repo, a forge
-// project's path, or for a store or update-URL item the installed name, else
+// project's path, a custom source's host, or for a store or update-URL item the installed name, else
 // the listing's name hint (d.name, optional, from the store link), else the
 // extension ID. The ID stays the identity: a title other than d.id shows it beside.
 export function previewTitle(d) {
   if (d.kind === "github") return `${d.owner}/${d.repo}`;
   if (d.kind === "forge") return d.path;
+  if (d.kind === "customUrl") return d.title;
   if (d.installed && d.installed.name) return d.installed.name;
   return typeof d.name === "string" && d.name.trim() ? d.name.trim() : d.id;
 }

@@ -112,7 +112,7 @@ const CASES = [
   [`install o/r: extension ${ID} is already tracked as a/b`,
     "This file belongs to an extension that is already tracked as a/b, so nothing was installed. Install a different file, or remove that card first."],
   [`track ${ID}: no installed extension has this ID`, "This extension is no longer installed, so nothing was tracked."],
-  [`link ${ID}: not a GitHub repository: "abc"`, "Enter the extension's GitHub repository as owner/repo or a github.com link."],
+  [`link ${ID}: not a supported repository: "abc"`, "Enter the extension's repository as owner/repo for GitHub, or paste a GitHub, GitLab or Forgejo link."],
   [`install url:${ID}: check url:${ID}: example.org lists no update for this extension`,
     "example.org does not list this extension in its update feed. The author may have moved it; check the extension's homepage."],
   [`preview cws:${ID}: read browser version: no Chrome/<version> in the user agent "x"`,
