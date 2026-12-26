@@ -170,6 +170,17 @@
         <p id="pageButtonStatus" class="inline-status"></p>
       </section>
 
+      <section class="group" aria-labelledby="historyHeading">
+        <h2 id="historyHeading">Update &amp; permission history</h2>
+        <p class="hint">Recent installs, updates, rollbacks, and permission changes recorded locally. Find up to two cached builds under each extension’s More menu. The browser cannot install an older version over a newer one.</p>
+        <div class="actions">
+          <button id="clearHistory" class="btn">Clear history</button>
+          <button id="clearRollback" class="btn">Clear rollback cache</button>
+        </div>
+        <p id="historyStatus" class="inline-status"></p>
+        <div id="historyList" class="subgroup"></div>
+      </section>
+
       <section class="group" aria-labelledby="themeHeading">
         <h2 id="themeHeading">Theme</h2>
         <select id="theme" aria-labelledby="themeHeading">
