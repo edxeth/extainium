@@ -189,15 +189,15 @@
 
       <section class="group" aria-labelledby="syncHeading">
         <h2 id="syncHeading">Encrypted cross-device sync</h2>
-        <p class="hint">Encrypts your full backup (including signing keys) locally with AES-256-GCM + PBKDF2 before uploading to a private GitHub Gist or HTTPS WebDAV server, or saving an encrypted file. Your passphrase never leaves this browser.</p>
+        <p class="hint">Encrypts your full backup (including signing keys) locally with AES-256-GCM + PBKDF2 before uploading to a secret GitHub Gist or HTTPS WebDAV server, or saving an encrypted file. Anyone with the Gist link can download the encrypted file. Your passphrase never leaves this browser.</p>
         <form id="syncForm">
           <label for="syncProvider" class="label">Sync provider</label>
           <select id="syncProvider">
-            <option value="gist">GitHub Gist (private, uses GitHub token with gist scope)</option>
+            <option value="gist">GitHub Gist (secret, uses GitHub token with gist scope)</option>
             <option value="webdav">WebDAV (HTTPS URL)</option>
           </select>
           <div id="syncGistFields">
-            <label for="syncGistId" class="label">Gist ID (leave blank to create a new private Gist on first push)</label>
+            <label for="syncGistId" class="label">Gist ID (leave blank to create a new secret Gist on first push)</label>
             <input type="text" id="syncGistId" placeholder="auto-created on first push" autocapitalize="off" autocomplete="off" spellcheck="false">
           </div>
           <div id="syncWebDavFields" hidden>
@@ -216,9 +216,7 @@
             <button type="button" id="syncPreview" class="btn">Preview pull</button>
             <button type="button" id="syncPull" class="btn">Pull sync</button>
             <button type="button" id="exportEncrypted" class="btn">Export encrypted file</button>
-          </div>
-          <div id="syncConflictActions" class="actions" hidden>
-            <button type="button" id="syncForcePush" class="btn">Force push (overwrite remote)</button>
+            <button type="button" id="syncForcePush" class="btn danger" hidden>Force push (overwrite remote)</button>
           </div>
         </form>
         <p id="syncStatus" class="inline-status"></p>

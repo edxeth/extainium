@@ -23,12 +23,12 @@ import {
   INSTALL_PREFIX, checkCheckIntervalHours, findRepo, getFileKey, getRepo, getSettings, getSigningKey, getSyncConfig, listFileKeys, listInstalls,
   listKeyDeletions, listRepos, listSigningKeys, makeBackup, markKeyForDeletion, migrateStorage, newForgeRecord, newRecord,
   newSourceRecord, normalizeTags, parseBackup, patchRepo, putFileKeyIfAbsent, putInstall, putRepo, putSigningKeyIfAbsent, removeFileKey,
-  removeInstall, removeKeyDeletion, removeRepoRecord, removeSigningKey, repoKey, setSettings, setSyncConfig, sourceOf, updateRepo, withOpLock,
+  removeInstall, removeKeyDeletion, removeRepoRecord, removeSigningKey, repoKey, setSettings, setSyncConfig as saveSyncConfig, sourceOf, updateRepo, withOpLock,
   withStateLock,
 } from "./store.js";
 import {
-  decryptPayload, encryptPayload, fetchGistMeta, headWebDav, isEncryptedEnvelope, pullFromGist, pullFromWebDav,
-  pushToGist, pushToWebDav, syncOrigins,
+  decryptPayload, encryptPayload, pullFromGist, pullFromWebDav,
+  pushToGist, pushToWebDav, requirePassphrase, syncOrigins, validateWebDavUrl,
 } from "./crypto-sync.js";
 import {
   CWS_ORIGINS, EDGE_UPDATE_URL, TITANIUM_HELPER_ID, cwsCheckBatches, edgeUpdatecheck, isCwsUpdateUrl, manifestName, originOf,
@@ -3009,10 +3009,11 @@ export async function releasePageButtonOrigins() {
 
 // Repos and keys are read in one locked snapshot (event handlers may delete a
 // released key meanwhile), so a repo is never exported without its key.
-export const exportBackup = operation(async () => {
+export const exportBackup = operation(exportBackupNow);
+async function exportBackupNow() {
   const backup = await withStateLock(async () => makeBackup(await listRepos(), await listSigningKeys(), new Date(), await listFileKeys(), await getSettings()));
   return JSON.stringify(backup, null, 2);
-});
+}
 
 // Saves the GitHub token used by checks.
 export const setGithubToken = operation((githubToken) => setSettings({ githubToken }));
@@ -3156,8 +3157,9 @@ export async function saveBackup(filename) {
 }
 
 // Exports an AES-256-GCM encrypted backup JSON string (includes signing keys).
-export async function exportEncryptedBackup(passphrase) {
-  const plain = await exportBackup();
+export const exportEncryptedBackup = operation(exportEncryptedBackupNow);
+async function exportEncryptedBackupNow(passphrase) {
+  const plain = await exportBackupNow();
   const envelope = await encryptPayload(plain, passphrase);
   return JSON.stringify(envelope, null, 2);
 }
@@ -3166,110 +3168,105 @@ export async function saveEncryptedBackup(filename, passphrase) {
   return saveText(filename, await exportEncryptedBackup(passphrase), "encrypted backup");
 }
 
-// Decrypts an encrypted backup envelope and imports it via importBackup.
-export async function importEncryptedBackup(text, passphrase) {
-  const plain = await decryptPayload(text, passphrase);
-  return importBackup(plain);
+export { getSyncConfig, requirePassphrase, syncOrigins };
+
+// Compare inside the operation lock: another tab may have created a Gist
+// while this form was open, or while Save was queued behind Push.
+async function checkGistSelection(previousGistId) {
+  const saved = await getSyncConfig();
+  // Older builds stored unchecked URLs. Fail before transferring if the
+  // retained WebDAV settings would prevent recording the result.
+  if (saved.webdavUrl) validateWebDavUrl(saved.webdavUrl);
+  if (previousGistId !== undefined && saved.gistId !== previousGistId) {
+    throw Object.assign(new Error("Gist destination changed since the form loaded"), { code: "sync-gist-changed" });
+  }
 }
 
-export { getSyncConfig, setSyncConfig, isEncryptedEnvelope, syncOrigins };
+export const setSyncConfig = operation(async ({ provider, gistId, webdavUrl, webdavUser }, previousGistId = "") => {
+  syncOrigins({ provider, webdavUrl });
+  if (provider === "webdav") return saveSyncConfig({ provider, webdavUrl, webdavUser });
+  await checkGistSelection(previousGistId);
+  return saveSyncConfig({ provider, gistId });
+});
 
-// Pushes an AES-256-GCM encrypted full backup to the configured remote (private GitHub Gist or HTTPS WebDAV).
-// Detects remote-newer conflicts unless force: true.
-export async function syncPush(passphrase, { webdavPassword = "", force = false } = {}) {
-  await ready();
-  const cfg = await getSyncConfig();
-  if (!force && cfg.lastSyncAt) {
-    const localMs = Date.parse(cfg.lastSyncAt);
-    if (Number.isFinite(localMs)) {
-      let remoteMeta = null;
-      try {
-        if (cfg.provider === "webdav") {
-          remoteMeta = await headWebDav({ url: cfg.webdavUrl, username: cfg.webdavUser, password: webdavPassword });
-        } else if (cfg.gistId) {
-          const { githubToken } = await getSettings();
-          remoteMeta = await fetchGistMeta({ token: githubToken, gistId: cfg.gistId });
-        }
-      } catch { /* Best-effort conflict check; push itself handles network/auth errors. */ }
-      const remoteMs = remoteMeta && remoteMeta.updatedAt ? Date.parse(remoteMeta.updatedAt) : NaN;
-      if (Number.isFinite(remoteMs) && remoteMs > localMs) {
-        const err = new Error(`Remote backup is newer (${remoteMeta.updatedAt}) than last sync (${cfg.lastSyncAt}). Pull first or force push to overwrite.`);
-        err.conflict = true;
-        err.remoteUpdatedAt = remoteMeta.updatedAt;
-        err.localLastSyncAt = cfg.lastSyncAt;
-        throw err;
-      }
-    }
-  }
-  const payloadJson = await exportEncryptedBackup(passphrase);
-  if (cfg.provider === "webdav") {
-    const res = await pushToWebDav({
-      url: cfg.webdavUrl,
-      username: cfg.webdavUser,
-      password: webdavPassword,
-      payloadJson,
-    });
-    await setSyncConfig({ lastSyncAt: res.updatedAt, lastSyncAction: "push" });
-    return { provider: "webdav", updatedAt: res.updatedAt };
-  }
-  const { githubToken } = await getSettings();
-  const res = await pushToGist({ token: githubToken, gistId: cfg.gistId, payloadJson });
-  await setSyncConfig({ gistId: res.gistId, lastSyncAt: res.updatedAt, lastSyncAction: "push" });
-  return { provider: "gist", gistId: res.gistId, updatedAt: res.updatedAt };
+// Names the one remote file a sync configuration means.
+const syncTarget = ({ provider, gistId, webdavUrl, webdavUser }) =>
+  (provider === "webdav" ? `${validateWebDavUrl(webdavUrl)} ${webdavUser || ""}` : gistId);
+
+// Records a finished transfer and keeps the inactive provider's settings
+// intact. gistSeen / webdavSeen { target, updatedAt }: the remote backup this
+// browser last pushed or pulled there, in the server's time; null when the
+// server gave none.
+function recordSync(config, lastSyncAction, lastSyncAt, updatedAt) {
+  const { provider, gistId, webdavUrl, webdavUser } = config;
+  return saveSyncConfig({
+    provider, ...(provider === "webdav" ? { webdavUrl, webdavUser } : { gistId }), lastSyncAt, lastSyncAction,
+    [`${provider}Seen`]: updatedAt ? { target: syncTarget(config), updatedAt } : null,
+  });
 }
 
-// Pulls and decrypts the remote backup without modifying local state, returning a dry-run diff summary.
-export async function previewSyncPull(passphrase, { webdavPassword = "" } = {}) {
-  await ready();
-  const cfg = await getSyncConfig();
-  let pulled;
-  if (cfg.provider === "webdav") {
-    pulled = await pullFromWebDav({
-      url: cfg.webdavUrl,
-      username: cfg.webdavUser,
-      password: webdavPassword,
-    });
-  } else {
-    const { githubToken } = await getSettings();
-    pulled = await pullFromGist({ token: githubToken, gistId: cfg.gistId });
+// Use the initiating tab's selection, never another tab's saved destination.
+// A remote backup that is newer than the one this browser last synced there,
+// or that it never synced, is not replaced: the push fails with sync-conflict.
+// That error's force, passed back as force, overwrites the backup it reported,
+// but neither a later one nor one at another destination.
+export const syncPush = originOperation(async (passphrase, { config, webdavPassword, previousGistId = "", force = null }) => {
+  syncOrigins(config);
+  const { provider, gistId, webdavUrl, webdavUser } = config;
+  if (provider === "gist") await checkGistSelection(gistId ? undefined : previousGistId);
+  const target = syncTarget(config);
+  const last = (await getSyncConfig())[`${provider}Seen`];
+  const seen = [force, last].find((s) => s?.target === target) || null;
+  const payloadJson = await exportEncryptedBackupNow(passphrase);
+  let res;
+  try {
+    res = provider === "webdav"
+      ? await pushToWebDav({ url: webdavUrl, username: webdavUser, password: webdavPassword, payloadJson, seen })
+      : await pushToGist({ token: (await getSettings()).githubToken, gistId, payloadJson, seen });
+  } catch (e) {
+    if (e.code === "sync-conflict") e.force = { target, updatedAt: e.remoteUpdatedAt };
+    throw e;
   }
-  const plain = await decryptPayload(pulled.payloadJson, passphrase);
-  const parsed = await parseBackup(plain);
-  const existingKeys = new Set((await listRepos()).map(repoKey));
-  const remoteKeys = parsed.repos.map(repoKey);
-  const newRepos = remoteKeys.filter((k) => !existingKeys.has(k)).length;
-  const existingRepos = remoteKeys.length - newRepos;
+  await recordSync({ ...config, ...res }, "push", res.updatedAt, res.updatedAt);
+  return { provider, ...res };
+});
+
+// Downloads and decrypts the backup at config: { plain, updatedAt }.
+async function fetchRemoteBackup(passphrase, { config, webdavPassword }) {
+  requirePassphrase(passphrase);
+  const { provider, gistId, webdavUrl, webdavUser } = config;
+  const { payloadJson, updatedAt } = provider === "webdav"
+    ? await pullFromWebDav({ url: webdavUrl, username: webdavUser, password: webdavPassword })
+    : await pullFromGist({ token: (await getSettings()).githubToken, gistId });
+  // Unlike file imports, remote restores always require an encrypted envelope.
+  return { plain: await decryptPayload(payloadJson, passphrase), updatedAt };
+}
+
+// What a pull would bring, without changing anything stored: counts of the
+// backup's records, new or already tracked here (by record key).
+export const previewSyncPull = originOperation(async (passphrase, options) => {
+  syncOrigins(options.config);
+  const { plain, updatedAt } = await fetchRemoteBackup(passphrase, options);
+  const { repos, warnings } = await parseBackup(plain);
+  const tracked = new Set((await listRepos()).map(repoKey));
+  const newRepos = repos.filter((r) => !tracked.has(repoKey(r))).length;
   return {
-    provider: cfg.provider,
-    remoteUpdatedAt: pulled.updatedAt,
-    totalRepos: parsed.repos.length,
-    newRepos,
-    existingRepos,
-    warnings: parsed.warnings || [],
+    provider: options.config.provider, remoteUpdatedAt: updatedAt,
+    totalRepos: repos.length, newRepos, existingRepos: repos.length - newRepos, warnings,
   };
-}
+});
 
-// Pulls an AES-256-GCM encrypted backup from the configured remote, decrypts it, and imports it.
-export async function syncPull(passphrase, { webdavPassword = "" } = {}) {
-  await ready();
-  const cfg = await getSyncConfig();
-  let pulled;
-  if (cfg.provider === "webdav") {
-    pulled = await pullFromWebDav({
-      url: cfg.webdavUrl,
-      username: cfg.webdavUser,
-      password: webdavPassword,
-    });
-  } else {
-    const { githubToken } = await getSettings();
-    pulled = await pullFromGist({ token: githubToken, gistId: cfg.gistId });
-  }
-  const res = await importEncryptedBackup(pulled.payloadJson, passphrase);
-  const remoteMs = pulled.updatedAt ? Date.parse(pulled.updatedAt) : NaN;
-  const syncAtMs = Number.isFinite(remoteMs) ? Math.max(Date.now(), remoteMs) : Date.now();
-  await setSyncConfig({ lastSyncAt: new Date(syncAtMs).toISOString(), lastSyncAction: "pull" });
-  return { ...res, provider: cfg.provider, remoteUpdatedAt: pulled.updatedAt };
-}
+export const syncPull = originOperation(async (passphrase, options) => {
+  const { config } = options;
+  syncOrigins(config);
+  if (config.provider === "gist") await checkGistSelection();
+  const { plain, updatedAt } = await fetchRemoteBackup(passphrase, options);
+  const res = await importBackupNow(plain);
+  const remoteMs = Date.parse(updatedAt);
+  const syncedAt = Number.isFinite(remoteMs) ? Math.max(Date.now(), remoteMs) : Date.now();
+  await recordSync(config, "pull", new Date(syncedAt).toISOString(), updatedAt);
+  return { ...res, provider: config.provider, remoteUpdatedAt: updatedAt };
+});
 
 // Saves text as filename to Downloads, as saveBackup describes; what ("backup",
 // "list") names the file in the errors.
@@ -3342,8 +3339,9 @@ function restoredSeen(current, backup) {
 // key is a stored repo key. The key of a skipped record stays where it is; one
 // stored nowhere becomes the file key of its extension, so it stays usable.
 // Returns { count (records imported), errors, conflicts: [{ key, keptId, backupId }], warnings }.
-export const importBackup = originOperation(async (text) => {
-  const { repos, keys, fileKeys, warnings, settings } = await parseBackup(text);
+export const importBackup = originOperation(importBackupNow);
+async function importBackupNow(text, passphrase) {
+  const { repos, keys, fileKeys, warnings, settings } = await parseBackup(text, passphrase);
   const conflicts = [];
   let count = 0;
   await withStateLock(async () => {
@@ -3416,4 +3414,4 @@ export const importBackup = originOperation(async (text) => {
   // The backup has no release cache; fetch it so the list shows versions again.
   const { errors } = await checkAllNow();
   return { count, errors, conflicts, warnings };
-});
+}

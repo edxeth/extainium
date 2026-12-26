@@ -238,9 +238,40 @@ const RULES = [
   [/user cancell?ed|uninstall.*cancell?ed|cancell?ed.*uninstall/i, () => "Uninstall cancelled. The repo is still tracked."],
 ];
 
+const SYNC_ERRORS = {
+  "sync-provider-invalid": "Select GitHub Gist or WebDAV before syncing.",
+  "sync-passphrase-required": "Enter the passphrase in Encrypted cross-device sync and try again.",
+  "sync-envelope-invalid": "This encrypted backup is damaged or incomplete. Choose another copy.",
+  "sync-envelope-unsupported": "This backup uses an unsupported encryption format. Check for an Extainium update.",
+  "sync-decrypt-failed": "Check the passphrase. If it is correct, try another copy of the backup.",
+  "sync-webdav-url-invalid": "Enter the full HTTPS address of the WebDAV backup file.",
+  "sync-webdav-url-insecure": "Use an HTTPS address for WebDAV.",
+  "sync-webdav-url-credentials": "Remove the username and password from the WebDAV address. Use the separate sign-in fields.",
+  "sync-token-required": "Save a GitHub token with Gist write access before pushing.",
+  "sync-gist-id-required": "Enter the Gist ID to pull an existing backup.",
+  "sync-gist-id-invalid": "Enter only the Gist ID, not its full address.",
+  "sync-gist-changed": "The saved Gist changed. Reload this page and check the destination before trying again.",
+  "sync-conflict": "The remote backup is newer than this browser's last sync, or was never synced here. Use Preview pull to check it, then Pull sync or Force push.",
+  "sync-gist-public": "Choose a secret Gist or clear the Gist ID to create one. Extainium will not upload to a public Gist.",
+  "sync-gist-truncated": "GitHub returned an incomplete backup. Download the full file from the Gist and import it instead.",
+  "sync-gist-file-missing": "This Gist has no Extainium backup. Check the Gist ID.",
+  "sync-upload-too-large": "The encrypted backup is too large for this destination. Export an encrypted file instead.",
+  "sync-download-too-large": "The server response is too large. Download the encrypted backup and import the file instead.",
+  "sync-permission-missing": "Allow Extainium to access the sync server, then try again.",
+  "sync-redirect": "The sync server redirected the request. Use the final HTTPS file address instead.",
+  "sync-timeout": "Sync timed out. Check the remote backup before retrying a push.",
+  "sync-network": "Could not reach the sync server. Check your connection and the server address.",
+  "sync-response-invalid": "GitHub did not return a valid Gist. Check the destination and try again.",
+  "sync-auth-failed": "Check your WebDAV sign-in or GitHub token and its Gist permissions.",
+  "sync-rate-limited": "The sync server is limiting requests. Wait before trying again.",
+  "sync-not-found": "The backup was not found. Check the WebDAV file address or Gist ID and your access.",
+  "sync-http-error": "The server rejected the sync request. Check the destination and the HTTP status below.",
+};
+
 // friendly(error or message, { retry: label of the retry button }) -> { text, detail }
 export function friendly(err, ctx = {}) {
   const raw = String((err && err.message) || err || "");
+  if (Object.hasOwn(SYNC_ERRORS, err?.code)) return { text: SYNC_ERRORS[err.code], detail: raw };
   if (err?.code === "INVALID_CHECK_INTERVAL") return { text: "Choose a check frequency from the list.", detail: raw };
   for (const [re, say] of RULES) {
     const m = raw.match(re);

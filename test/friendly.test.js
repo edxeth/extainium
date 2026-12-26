@@ -19,6 +19,21 @@ test("a popup row without a retry action does not direct users to a missing Upda
   }
 });
 
+test("expected sync errors give recovery advice by code, independent of the diagnostic", () => {
+  for (const kind of [
+    "provider-invalid", "passphrase-required", "envelope-invalid", "envelope-unsupported", "decrypt-failed",
+    "webdav-url-invalid", "webdav-url-insecure", "webdav-url-credentials", "token-required",
+    "gist-id-required", "gist-id-invalid", "gist-public", "gist-truncated", "gist-file-missing",
+    "gist-changed", "upload-too-large", "download-too-large", "permission-missing", "redirect",
+    "timeout", "network", "response-invalid", "auth-failed", "rate-limited", "not-found", "http-error",
+  ]) {
+    const code = "sync-" + kind;
+    const message = friendly({ code, message: "opaque diagnostic" }).text;
+    assert.notEqual(message, GENERIC, code);
+    assert.equal(friendly({ code, message: "Failed to fetch" }).text, message, code);
+  }
+});
+
 const CASES = [
   // install/update failures kept on the record (manager.js installError)
   ["download o/r 1.0: interrupted", "The download was interrupted, so nothing was installed. Check the connection, then try again."],

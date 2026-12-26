@@ -9,7 +9,8 @@ Thanks to [@hongkongkiwi](https://github.com/hongkongkiwi) for the checksum,
 rollback and history features in [#24](https://github.com/edxeth/extainium/pull/24)
 and for search, tags, sorting, health badges, bulk tracking and check
 schedules in [#25](https://github.com/edxeth/extainium/pull/25). They also
-contributed extension profiles, quick toggles and popup search in
+contributed encrypted sync in [#27](https://github.com/edxeth/extainium/pull/27)
+and extension profiles, quick toggles and popup search in
 [#28](https://github.com/edxeth/extainium/pull/28).
 
 ### Added
@@ -40,6 +41,10 @@ contributed extension profiles, quick toggles and popup search in
 - Save the set of enabled extensions as a profile in **Installed**. Apply
   it there or from the popup. If the browser refuses a change, Extainium
   stops, names the extension and shows how many changes it already made.
+- In **Files & settings**, save an encrypted backup to a file or sync it
+  through a secret GitHub Gist or an HTTPS WebDAV server. Preview a remote
+  backup before importing it. Keep your passphrase safe: you need it to
+  restore the backup, including your signing keys.
 
 ### Changed
 
