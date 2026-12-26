@@ -20,7 +20,7 @@ import { addListEntry, previewList, saveList } from "./lib/manager.js";
 import { checkListFileSize, entryLabel, entrySourceLabel } from "./lib/sharelist.js";
 import { listImportCounts, listImportOrigins, listImportSession } from "./ui-logic.js";
 import { dismissAccessReview } from "./lib/manager.js";
-import { accessReviewOf, accessReviewText } from "./ui-logic.js";
+import { accessReviewOf, accessReviewText, resumeInstall, rollbackBlocked, rollbackReviewOf } from "./ui-logic.js";
 import { storeLinks } from "./ui-logic.js";
 
 const $ = (id) => document.getElementById(id);
@@ -223,6 +223,9 @@ const cardStatus = new Map();
 // Runs an action of one tracked repo; its progress and errors show on the card.
 // retry: the label of the button that retries it, named in download errors.
 async function cardAct(key, fn, retry) {
+  // A held rollback ends with the card's next action, unless that fails.
+  const heldRollback = rollbackReviews.get(key);
+  rollbackReviews.delete(key);
   focusMemo = ctlOf(document.activeElement);
   const set = (s) => {
     cardStatus.set(key, s);
@@ -240,6 +243,7 @@ async function cardAct(key, fn, retry) {
     else cardStatus.delete(key);
   } catch (e) {
     console.error(e);
+    if (heldRollback) rollbackReviews.set(key, heldRollback);
     const error = friendly(e, { retry });
     announce(error.text, true);
     set({ error, checkError: e.checkError });
@@ -404,6 +408,7 @@ function identityNotice(key, change, title) {
 // The update of v asks for more access than the installed extension holds
 // (review: ui-logic accessReviewOf): what is new, and Install anyway (hands off
 // that build, agreeing to exactly this access; more asks again) or Not now.
+// Also for a rollback (rollbackReviewOf), whose cached build needs no host.
 // The hint says only what upstream Chromium's source supports (see DESIGN.md):
 // the prompt shows permission warnings, Add grants the requested access before
 // the update registers, withheld sites and file access stay as the user set
@@ -417,16 +422,19 @@ function accessNotice(v, review, title, needs) {
       h("button", {
         "data-ctl": "access-install", "aria-label": `Install ${title} ${review.version} anyway`,
         onclick: () => {
-          const asked = requestOrigins(needs, false);
+          const asked = requestOrigins(review.rollbackId ? [] : needs, false);
           cardAct(key, async (progress) => {
             await asked;
-            const res = await installRelease(key, isReleaseSource(v.source) ? review.tag : undefined, progress, { acceptAccess: review });
-            if (res && res.accessReview) announce(accessReviewText(res.accessReview));
+            const res = await resumeInstall(v, review, progress, { installRelease, installRollback });
+            if (res && res.accessReview) holdReview(key, res.accessReview);
             return null;
           }, "Install anyway");
         },
       }, "Install anyway"),
-      h("button", { "data-ctl": "access-dismiss", "aria-label": `Not now for ${title}`, onclick: (e) => act(e.currentTarget, () => dismissAccessReview(key), { card: key }) }, "Not now")));
+      h("button", { "data-ctl": "access-dismiss", "aria-label": `Not now for ${title}`, onclick: (e) => act(e.currentTarget, async () => {
+        if (review.rollbackId) rollbackReviews.delete(key);
+        else await dismissAccessReview(key);
+      }, { card: key }) }, "Not now")));
 }
 
 // Install handed to the browser and not confirmed yet: still downloading, or
@@ -519,7 +527,7 @@ function card(v) {
   // An update held for more access: its notice holds the install actions.
   // Also on a held-back card for a release picked under More, and for a release
   // other than an installable latest (accessReviewOf decides).
-  const review = !identity ? accessReviewOf(v) : null;
+  const review = !identity ? rollbackReviewOf(v, rollbackReviews.get(key), rollbackByRepo.get(key) || []) || accessReviewOf(v) : null;
   const installLabel = installLabelFor(v, review);
   // A migration that could not convert the pattern asks for the asset again: a
   // to-do on the "No asset" card, not a failed check. Once a template is set it is stale.
@@ -573,7 +581,7 @@ function card(v) {
         h("div", { className: "more" },
           h("div", { className: "card-actions" }, checkButton),
           pauseSwitch(key, record),
-          rollbackControls(key, title),
+          rollbackControls(v, title),
           h("dl", { className: "facts" },
             h("dt", {}, "Source"), h("dd", {}, v.sourceLabel),
             h("dt", {}, "Extension ID"), h("dd", {}, record.extensionId || record.id || "unknown"),
@@ -606,7 +614,7 @@ function card(v) {
         h("span", {}, "Include pre-releases")),
       pauseSwitch(key, record),
       identity ? null : olderReleases(key, record, title),
-      identity ? null : rollbackControls(key, title),
+      identity ? null : rollbackControls(v, title),
       h("dl", { className: "facts" },
         github ? null : [h("dt", {}, "Source"), h("dd", {}, v.sourceLabel)],
         h("dt", {}, "Extension ID"), h("dd", {}, record.extensionId || "unknown"),
@@ -676,24 +684,50 @@ function card(v) {
 
 const rollbackByRepo = new Map();
 const rollbackChoice = new Map();
+// Rollbacks held for more access: key -> installRollback's accessReview, which
+// names the cached build. Only while this page is open; the record's own
+// accessReview is about the source's builds.
+const rollbackReviews = new Map();
 
-function rollbackControls(key, title) {
+// An install stopped for more access: the card's notice shows what is new.
+function holdReview(key, review) {
+  if (review.rollbackId) rollbackReviews.set(key, review);
+  announce(accessReviewText(review));
+}
+
+function rollbackControls(v, title) {
+  const { key } = v;
   const builds = rollbackByRepo.get(key);
   if (!builds || !builds.length) return null;
   const options = builds.map((b) => h("option", { value: b.id },
     `${b.version || b.tag || "cached"}${b.tag && b.tag !== b.version ? ` (${b.tag})` : ""} · ${formatDate(b.cachedAt)}${Number.isFinite(b.size) ? ` · ${formatSize(b.size)}` : ""}`));
-  const select = h("select", { id: `rollback-${key}`, "data-ctl": "rollback", onchange: () => rollbackChoice.set(key, select.value) }, options);
+  const select = h("select", { id: `rollback-${key}`, "data-ctl": "rollback", "aria-describedby": `rollback-hint-${key}`,
+    onchange: () => {
+      rollbackChoice.set(key, select.value);
+      announce(explain());
+    } }, options);
   if (options.some((o) => o.value === rollbackChoice.get(key))) select.value = rollbackChoice.get(key);
+  const button = h("button", {
+    "data-ctl": "rollback-install", "aria-label": `Roll back ${title} to selected cached build`,
+    onclick: () => cardAct(key, (progress) => installRollback(key, select.value, progress).then((res) => {
+      if (res && res.accessReview) holdReview(key, res.accessReview);
+      return null;
+    }), "Roll back"),
+  }, "Roll back");
+  const hint = h("p", { className: "hint field-hint", id: `rollback-hint-${key}` });
+  // A build the browser would refuse has its reason in place of the button.
+  const explain = () => {
+    const why = rollbackBlocked(v, builds.find((b) => b.id === select.value), chrome.runtime.id) || "";
+    hint.textContent = why;
+    hint.hidden = !why;
+    button.hidden = !!why;
+    return why;
+  };
+  explain();
   return h("div", {},
     h("label", { className: "group-label", htmlFor: `rollback-${key}` }, "Roll back to a cached CRX"),
-    h("div", { className: "field" }, select,
-      h("button", {
-        "data-ctl": "rollback-install", "aria-label": `Roll back ${title} to selected cached build`,
-        onclick: () => cardAct(key, (progress) => installRollback(key, select.value, progress).then((res) => {
-          if (res && res.accessReview) announce(accessReviewText(res.accessReview));
-          return null;
-        }), "Roll back"),
-      }, "Roll back")));
+    h("div", { className: "field" }, select, button),
+    hint);
 }
 
 function olderReleases(key, record, title) {

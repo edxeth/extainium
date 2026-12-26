@@ -15,9 +15,8 @@ import { accessDiff } from "../src/lib/access.js";
 
 describe("integrity (SHA-256 verification & checksums)", () => {
   it("computes lowercase hex SHA-256", async () => {
-    const hex = await sha256Hex(new TextEncoder().encode("hello extainium"));
-    assert.match(hex, /^[0-9a-f]{64}$/);
-    assert.equal(hex, await sha256Hex(new TextEncoder().encode("hello extainium")));
+    // The "abc" example of FIPS 180-2, appendix B.1.
+    assert.equal(await sha256Hex(new TextEncoder().encode("abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
   });
 
   it("parses GNU, BSD, and bare checksum formats", () => {
@@ -27,10 +26,12 @@ describe("integrity (SHA-256 verification & checksums)", () => {
       "# comment",
       `${h1}  dist/ext-1.0.zip`,
       `SHA256 (ext-2.0.crx) = ${h2}`,
+      `SHA2-256(ext-3.0.crx)= ${h1}`, // openssl 3 dgst -sha256
     ].join("\n");
     const parsed = parseSha256Sums(text);
     assert.equal(parsed.byName.get("ext-1.0.zip"), h1);
     assert.equal(parsed.byName.get("ext-2.0.crx"), h2);
+    assert.equal(parsed.byName.get("ext-3.0.crx"), h1);
     assert.equal(parsed.bare, null);
 
     const bare = parseSha256Sums(`  ${h1.toUpperCase()}  \n`);
@@ -62,6 +63,8 @@ describe("integrity (SHA-256 verification & checksums)", () => {
     const res = await verifySha256(bytes, good);
     assert.deepEqual(res, { verified: true, sha256: good });
     await assert.rejects(() => verifySha256(bytes, "0".repeat(64)), /sha256 digest mismatch/i);
+    // Without a checksum there is nothing to verify: never a silent pass.
+    await assert.rejects(() => verifySha256(bytes, null), /invalid expected sha256 digest/);
   });
 });
 

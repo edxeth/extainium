@@ -7,6 +7,11 @@ export const ROLLBACK_STORE = "builds";
 export const MAX_CACHED_PER_REPO = 2;
 export const MAX_CACHE_BYTES_PER_ENTRY = 64 * 1024 * 1024;
 
+// Keep v1 builds intact. Update their small metadata copies atomically with
+// the payloads, so listing and pruning never clone CRX bytes.
+const METADATA = "metadata";
+const STORES = [ROLLBACK_STORE, METADATA];
+
 let memoryStore = new Map();
 
 export function resetRollbackMemoryStore() {
@@ -17,13 +22,24 @@ const hasIndexedDb = () => typeof indexedDB !== "undefined" && indexedDB !== nul
 
 function openDb() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(ROLLBACK_DB_NAME, 1);
+    const req = indexedDB.open(ROLLBACK_DB_NAME, 2);
     req.onupgradeneeded = () => {
       const db = req.result;
+      const metadata = db.createObjectStore(METADATA, { keyPath: "id" });
+      metadata.createIndex("byRepo", "repoKey");
       if (!db.objectStoreNames.contains(ROLLBACK_STORE)) {
-        const store = db.createObjectStore(ROLLBACK_STORE, { keyPath: "id" });
-        store.createIndex("byRepo", "repoKey", { unique: false });
+        db.createObjectStore(ROLLBACK_STORE, { keyPath: "id" });
+        return;
       }
+      const builds = req.transaction.objectStore(ROLLBACK_STORE);
+      builds.deleteIndex("byRepo");
+      const rows = builds.openCursor();
+      rows.onsuccess = () => {
+        const cursor = rows.result;
+        if (!cursor) return;
+        metadata.add(stripBytes(cursor.value));
+        cursor.continue();
+      };
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error || new Error("Failed to open rollback IndexedDB"));
@@ -47,9 +63,19 @@ function reqPromise(req) {
 
 const stripBytes = ({ bytes, ...meta }) => meta;
 
+// The ids of one repo's builds ({ id, crxHash, cachedAt }) to delete after
+// savedId was saved: of MAX_CACHED_PER_REPO places the saved build takes the
+// first, the build with keepCrxHash (when cached) the next, the newest others the rest.
+function staleBuildIds(builds, savedId, keepCrxHash) {
+  const rank = (b) => (b.id === savedId ? 0 : b.crxHash === keepCrxHash ? 1 : 2);
+  return [...builds].sort((a, b) => rank(a) - rank(b) || b.cachedAt - a.cachedAt).slice(MAX_CACHED_PER_REPO).map((b) => b.id);
+}
+
 // Saves a verified CRX build for repoKey, deduplicating by repoKey+crxHash and
-// pruning oldest entries beyond MAX_CACHED_PER_REPO.
-export async function saveRollbackBuild({ repoKey, extensionId, version, tag = null, digest = null, crxHash, bytes, cachedAt = Date.now() }) {
+// pruning entries beyond MAX_CACHED_PER_REPO (staleBuildIds). keepCrxHash: the
+// crxHash of the build the browser runs, which a mere attempt must not evict,
+// or null when it is not known.
+export async function saveRollbackBuild({ repoKey, extensionId, version, tag = null, digest = null, crxHash, bytes, cachedAt = Date.now(), keepCrxHash = null }) {
   if (!repoKey || !crxHash || !bytes) return null;
   const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   if (buf.byteLength === 0 || buf.byteLength > MAX_CACHE_BYTES_PER_ENTRY) return null;
@@ -69,22 +95,22 @@ export async function saveRollbackBuild({ repoKey, extensionId, version, tag = n
 
   if (!hasIndexedDb()) {
     memoryStore.set(id, entry);
-    const forRepo = [...memoryStore.values()]
-      .filter((e) => e.repoKey === repoKey)
-      .sort((a, b) => b.cachedAt - a.cachedAt);
-    for (const stale of forRepo.slice(MAX_CACHED_PER_REPO)) memoryStore.delete(stale.id);
+    const forRepo = [...memoryStore.values()].filter((e) => e.repoKey === repoKey);
+    for (const stale of staleBuildIds(forRepo, id, keepCrxHash)) memoryStore.delete(stale);
     return stripBytes(entry);
   }
 
   const db = await openDb();
   try {
-    const tx = db.transaction(ROLLBACK_STORE, "readwrite");
+    const tx = db.transaction(STORES, "readwrite");
     const store = tx.objectStore(ROLLBACK_STORE);
+    const metadata = tx.objectStore(METADATA);
     store.put(entry);
-    const existing = await reqPromise(store.index("byRepo").getAll(repoKey));
-    const sorted = existing.sort((a, b) => b.cachedAt - a.cachedAt);
-    for (const stale of sorted.slice(MAX_CACHED_PER_REPO)) {
-      if (stale.id !== id) store.delete(stale.id);
+    metadata.put(stripBytes(entry));
+    const existing = await reqPromise(metadata.index("byRepo").getAll(repoKey));
+    for (const stale of staleBuildIds(existing, id, keepCrxHash)) {
+      store.delete(stale);
+      metadata.delete(stale);
     }
     await txDone(tx);
     return stripBytes(entry);
@@ -104,12 +130,12 @@ export async function listRollbackBuilds(repoKey = null) {
   }
   const db = await openDb();
   try {
-    const tx = db.transaction(ROLLBACK_STORE, "readonly");
-    const store = tx.objectStore(ROLLBACK_STORE);
+    const tx = db.transaction(METADATA, "readonly");
+    const store = tx.objectStore(METADATA);
     const rows = repoKey
       ? await reqPromise(store.index("byRepo").getAll(repoKey))
       : await reqPromise(store.getAll());
-    return rows.sort((a, b) => b.cachedAt - a.cachedAt).map(stripBytes);
+    return rows.sort((a, b) => b.cachedAt - a.cachedAt);
   } finally {
     db.close();
   }
@@ -144,10 +170,14 @@ export async function deleteRollbackBuildsForRepo(repoKey) {
   }
   const db = await openDb();
   try {
-    const tx = db.transaction(ROLLBACK_STORE, "readwrite");
+    const tx = db.transaction(STORES, "readwrite");
     const store = tx.objectStore(ROLLBACK_STORE);
-    const rows = await reqPromise(store.index("byRepo").getAll(repoKey));
-    for (const row of rows) store.delete(row.id);
+    const metadata = tx.objectStore(METADATA);
+    const ids = await reqPromise(metadata.index("byRepo").getAllKeys(repoKey));
+    for (const id of ids) {
+      store.delete(id);
+      metadata.delete(id);
+    }
     await txDone(tx);
   } finally {
     db.close();
@@ -162,8 +192,9 @@ export async function clearAllRollbackBuilds() {
   }
   const db = await openDb();
   try {
-    const tx = db.transaction(ROLLBACK_STORE, "readwrite");
+    const tx = db.transaction(STORES, "readwrite");
     tx.objectStore(ROLLBACK_STORE).clear();
+    tx.objectStore(METADATA).clear();
     await txDone(tx);
   } finally {
     db.close();
