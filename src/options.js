@@ -1,7 +1,7 @@
 import {
-  addRepo, canBulkTrack, checkAll, checkRepo, chooseAsset, clearRollbackCache, clearUpdateHistory, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
-  getUpdateHistory, handOffState, importBackup, installFile, installRelease, installRollback, installUpdate, installedOverview, linkInstalledToGithub, listRollbackBuilds, previewAdd, refreshBadge,
-  removeRepo, saveBackup, setCheckInterval, setGithubToken, setPrereleases, setTags, setTemplate, takeUpdateRequest, trackAllUnmanaged, trackInstalled, trackInstalledFile, trackedView,
+  addRepo, applyProfile, canBulkTrack, checkAll, checkRepo, chooseAsset, clearRollbackCache, clearUpdateHistory, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
+  getPinnedExtensions, getProfiles, getUpdateHistory, handOffState, importBackup, installFile, installRelease, installRollback, installUpdate, installedOverview, linkInstalledToGithub, listRollbackBuilds, previewAdd, refreshBadge,
+  removeProfile, removeRepo, saveBackup, saveCurrentProfile, setCheckInterval, setExtensionEnabled, setGithubToken, setPrereleases, setTags, setTemplate, takeUpdateRequest, togglePinExtension, trackAllUnmanaged, trackInstalled, trackInstalledFile, trackedView,
   whenQueued, setMinReleaseAge, setPaused,
 } from "./lib/manager.js";
 import { getRepo, getSettings, MAX_TAG_LENGTH, MAX_TAGS_PER_RECORD, normalizeTags } from "./lib/store.js";
@@ -941,13 +941,16 @@ async function rowAct(id, button, fn) {
   await render();
 }
 
-function installedRow(x, trackedByKey) {
+function installedRow(x, trackedByKey, pinnedSet = new Set()) {
   const tracked = x.trackedKey ? trackedByKey.get(x.trackedKey) : null;
   const status = installedStatus.get(x.id) || {};
   const icon = x.icon;
   const initial = h("span", { className: "fallback", hidden: !!icon, "aria-hidden": "true" }, (x.name || "?").slice(0, 1));
   const img = icon ? h("img", { className: "icon", alt: "", width: 32, height: 32, src: icon, onerror: () => { img.hidden = true; initial.hidden = false; } }) : null;
   const nameId = `ext-name-${x.id}`;
+  const isSelf = x.id === chrome.runtime.id;
+  const canToggle = !isSelf && x.mayDisable !== false;
+  const pinned = pinnedSet.has(x.id);
 
   let action = null;
   if (x.kind === "tracked" && x.trackedKey) {
@@ -1011,15 +1014,47 @@ function installedRow(x, trackedByKey) {
           h("button", { className: "primary", "data-ctl": "link" }, "Link")))
     : null;
 
-  return h("li", { className: `ext-row${status.busy ? " busy" : ""}`, "data-id": x.id, "aria-labelledby": nameId },
+  const quickTools = h("div", { className: "ext-quick-actions" },
+    h("label", { className: "ext-toggle", title: canToggle ? (x.enabled ? "Disable extension" : "Enable extension") : "Cannot be disabled" },
+      h("input", {
+        type: "checkbox", checked: !!x.enabled, disabled: !canToggle, "data-ctl": "toggle-enabled",
+        "aria-label": `${x.enabled ? "Disable" : "Enable"} ${x.name}`,
+        onchange: (e) => {
+          const next = e.target.checked;
+          rowAct(x.id, null, async () => {
+            await setExtensionEnabled(x.id, next);
+            return `${x.name} ${next ? "enabled" : "disabled"}.`;
+          });
+        },
+      })),
+    x.optionsUrl ? h("button", {
+      type: "button", className: "btn-mini", "data-ctl": "ext-options", title: "Open extension options",
+      "aria-label": `Open options for ${x.name}`,
+      onclick: () => chrome.tabs.create({ url: x.optionsUrl }),
+    }, "Options") : null,
+    !isSelf ? h("button", {
+      type: "button", className: `btn-mini${pinned ? " is-pinned" : ""}`, "data-ctl": "pin",
+      "aria-pressed": String(pinned), title: pinned ? "Unpin from popup quick toggles" : "Pin to popup quick toggles",
+      onclick: () => rowAct(x.id, null, async () => {
+        const res = await togglePinExtension(x.id);
+        return res.pinned ? `Pinned ${x.name} to popup.` : `Unpinned ${x.name} from popup.`;
+      }),
+    }, pinned ? "Pinned" : "Pin") : null,
+    action);
+
+  const disabledLabel = x.enabled ? null
+    : x.disabledReason === "permissions_increase" ? " · disabled (needs permission review)"
+    : " · disabled";
+
+  return h("li", { className: `ext-row${status.busy ? " busy" : ""}${x.enabled ? "" : " is-disabled"}`, "data-id": x.id, "aria-labelledby": nameId },
     h("div", { className: "ext-main" },
       h("div", { className: "ext-icon" }, img, initial),
       h("div", { className: "row-text" },
         h("strong", { id: nameId }, x.name),
         h("span", { className: "meta" },
           h("span", { className: "version" }, x.version), " · ", installedSource(x, tracked),
-          x.enabled ? null : " · disabled")),
-      action),
+          disabledLabel)),
+      quickTools),
     linkForm,
     status.text ? h("p", { className: "card-status" }, status.busy ? h("span", { className: "spinner", "aria-hidden": "true" }) : null, status.text) : null,
     status.error ? errorLine("card-error", status.error) : null);
@@ -1030,9 +1065,67 @@ function renderInstalledNow() {
   installedRendering = installedRendering.then(renderInstalledInner, renderInstalledInner);
   return installedRendering;
 }
+async function renderProfilesBar() {
+  const sel = $("profileSelect");
+  if (!sel) return;
+  const profiles = await getProfiles();
+  const prev = sel.value;
+  sel.replaceChildren(
+    h("option", { value: "" }, profiles.length ? "Choose a profile…" : "No profiles saved yet"),
+    ...profiles.map((p) => h("option", { value: p.name }, `${p.name} (${p.enabledIds.length} enabled)`)),
+  );
+  if (profiles.some((p) => p.name === prev)) sel.value = prev;
+  if ($("profileApply")) $("profileApply").disabled = !sel.value;
+  if ($("profileDelete")) $("profileDelete").disabled = !sel.value;
+}
+if ($("profileSelect")) {
+  $("profileSelect").addEventListener("change", () => {
+    const v = $("profileSelect").value;
+    if ($("profileApply")) $("profileApply").disabled = !v;
+    if ($("profileDelete")) $("profileDelete").disabled = !v;
+  });
+}
+if ($("profileSaveForm")) {
+  $("profileSaveForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const name = $("profileName").value.trim();
+    act(e.submitter, async () => {
+      const saved = await saveCurrentProfile(name);
+      $("profileName").value = "";
+      await renderProfilesBar();
+      $("profileSelect").value = saved.name;
+      if ($("profileApply")) $("profileApply").disabled = false;
+      if ($("profileDelete")) $("profileDelete").disabled = false;
+      return `Saved profile "${saved.name}" (${saved.enabledIds.length} enabled).`;
+    }, "profileStatus");
+  });
+}
+if ($("profileApply")) {
+  $("profileApply").addEventListener("click", (e) => {
+    const name = $("profileSelect").value;
+    if (!name) return;
+    act(e.currentTarget, async () => {
+      const res = await applyProfile(name);
+      await renderInstalledNow();
+      return `Applied "${res.name}": enabled ${res.enabled.length}, disabled ${res.disabled.length}${res.skipped.length ? `, ${res.skipped.length} locked` : ""}.`;
+    }, "profileStatus");
+  });
+}
+if ($("profileDelete")) {
+  $("profileDelete").addEventListener("click", (e) => {
+    const name = $("profileSelect").value;
+    if (!name) return;
+    act(e.currentTarget, async () => {
+      await removeProfile(name);
+      await renderProfilesBar();
+      return `Deleted profile "${name}".`;
+    }, "profileStatus");
+  });
+}
+
 let lastInstalledList = [];
 async function renderInstalledInner() {
-  const [list, view] = await Promise.all([installedOverview(), trackedView()]);
+  const [list, view, pinned] = await Promise.all([installedOverview(), trackedView(), getPinnedExtensions(), renderProfilesBar()]);
   lastInstalledList = list;
   const unmanaged = list.filter(canBulkTrack);
   const trackAllBtn = $("trackAllUnmanaged");
@@ -1040,6 +1133,7 @@ async function renderInstalledInner() {
     trackAllBtn.hidden = unmanaged.length === 0;
     trackAllBtn.textContent = `Track all unmanaged (${unmanaged.length})`;
   }
+  const pinnedSet = new Set(pinned);
   const trackedByKey = new Map(view.map((v) => [v.key, v]));
   // Rows are rebuilt: focus goes back to the same control of the same row, or to its
   // replacement (Track -> Tracked, Link -> Link repo).
@@ -1054,7 +1148,7 @@ async function renderInstalledInner() {
     return h("section", { className: "ext-group", "aria-labelledby": headingId },
       h("h2", { id: headingId }, label, h("span", { className: "group-count" }, String(rows.length))),
       hint ? h("p", { className: "hint" }, hint) : null,
-      h("ul", { className: "ext-rows" }, rows.map((x) => installedRow(x, trackedByKey))));
+      h("ul", { className: "ext-rows" }, rows.map((x) => installedRow(x, trackedByKey, pinnedSet))));
   }).filter(Boolean);
   $("installedList").replaceChildren(...groups);
   $("installedInfo").textContent = list.length ? plural(list.length, "extension installed", "extensions installed") : "No other extensions are installed.";
@@ -1877,6 +1971,8 @@ chrome.management.onInstalled.addListener((info) => {
   render();
 });
 chrome.management.onUninstalled.addListener(() => render());
+chrome.management.onEnabled.addListener(() => render());
+chrome.management.onDisabled.addListener(() => render());
 
 // An Add handoff and an update request never run together, so a crafted URL
 // cannot pair an Add link with an update.

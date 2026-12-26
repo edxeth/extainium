@@ -1,4 +1,4 @@
-import { installUpdate, requestUpdates, trackedView, whenQueued } from "./lib/manager.js";
+import { applyProfile, getPinnedExtensions, getProfiles, installUpdate, installedOverview, requestUpdates, setExtensionEnabled, trackedView, whenQueued } from "./lib/manager.js";
 import { getSettings } from "./lib/store.js";
 import { friendly } from "./friendly.js";
 import { canReloadSelf, cardId, checkLine, notAppliedSuffix, plural, popupPageOffer, popupRowErrors, popupSummary, popupUpdates, updateQueue, updateTabHash, waitingForBrowser } from "./ui-logic.js";
@@ -202,6 +202,58 @@ async function renderNow() {
   const tracked = state === "current" ? `${plural(view.length, "extension", "extensions")} tracked · ` : "";
   $("lastCheck").textContent = state === "empty" ? "" : tracked + checkLine(lastCheck, view, when, settings.checkIntervalHours);
   $("lastCheck").hidden = !$("lastCheck").textContent;
+  await renderQuickPanel();
+}
+
+async function renderQuickPanel() {
+  const listEl = $("quickList");
+  const filterEl = $("quickFilter");
+  const profEl = $("quickProfile");
+  if (!listEl || !filterEl || typeof listEl.replaceChildren !== "function") return;
+  const [installed, pinned, profiles] = await Promise.all([installedOverview(), getPinnedExtensions(), getProfiles()]);
+  if (profEl && typeof profEl.replaceChildren === "function") {
+    profEl.hidden = !profiles.length;
+    profEl.replaceChildren(
+      h("option", { value: "" }, "Profile…"),
+      ...profiles.map((p) => h("option", { value: p.name }, p.name)),
+    );
+  }
+  const q = String(filterEl.value || "").trim().toLowerCase();
+  const pinnedSet = new Set(pinned);
+  const candidates = installed.filter((x) => x.id !== selfId);
+  const shown = q
+    ? candidates.filter((x) => x.name.toLowerCase().includes(q) || x.id.toLowerCase().includes(q)).slice(0, 12)
+    : candidates.filter((x) => pinnedSet.has(x.id));
+  listEl.replaceChildren(...shown.map((x) => h("li", { className: `quick-row${x.enabled ? "" : " is-disabled"}` },
+    h("div", { className: "row-text" },
+      h("strong", {}, x.name),
+      h("span", { className: "versions-line" }, x.version, x.enabled ? null : " · disabled")),
+    h("input", {
+      type: "checkbox", className: "quick-toggle", checked: !!x.enabled, disabled: x.mayDisable === false,
+      "aria-label": `${x.enabled ? "Disable" : "Enable"} ${x.name}`,
+      onchange: async (e) => {
+        try {
+          await setExtensionEnabled(x.id, e.target.checked);
+          await renderQuickPanel();
+        } catch (err) {
+          showErrors([err.message], "Toggle failed");
+        }
+      },
+    }))));
+}
+if ($("quickFilter")) $("quickFilter").addEventListener("input", () => renderQuickPanel());
+if ($("quickProfile")) {
+  $("quickProfile").addEventListener("change", async (e) => {
+    const name = e.target.value;
+    if (!name) return;
+    try {
+      await applyProfile(name);
+      e.target.value = "";
+      await renderQuickPanel();
+    } catch (err) {
+      showErrors([err.message], "Profile failed");
+    }
+  });
 }
 
 // #error is a persistent alert region; it is empty when there is nothing to say.
@@ -305,7 +357,7 @@ chrome.tabs.onUpdated.addListener((_id, _change, tab) => {
   if (tab.active) refreshPage();
 });
 chrome.windows.onFocusChanged.addListener(refreshPage);
-for (const event of ["onInstalled", "onUninstalled", "onEnabled", "onDisabled"]) chrome.management[event].addListener(refreshPage);
+for (const event of ["onInstalled", "onUninstalled", "onEnabled", "onDisabled"]) chrome.management[event].addListener(() => { refreshPage(); render(); });
 
 startTheme({ observe: false });
 render();

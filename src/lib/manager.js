@@ -42,6 +42,7 @@ import {
   saveRollbackBuild,
 } from "./rollback.js";
 import { appendHistoryLocked, clearHistoryLocked, listHistory } from "./history.js";
+import { deleteProfileRecord, diffProfile, listPinned, listProfiles, saveProfileRecord, togglePinnedId } from "./profiles.js";
 import {
   assetOrigin, downloadForgeAsset, fetchForgeReleases, forgeLabel, forgeName, forgeOrigins, forgeWebUrl, isForgeSource, isReleaseSource,
 } from "./forges.js";
@@ -450,6 +451,10 @@ export async function installedOverview() {
     return {
       id: ext.id, name: ext.name, version: ext.version, enabled: ext.enabled, icon: bestIcon(ext),
       installType: ext.installType || null, updateUrl: ext.updateUrl || null,
+      mayDisable: ext.mayDisable !== false,
+      disabledReason: ext.disabledReason || null,
+      optionsUrl: ext.optionsUrl || null,
+      homepageUrl: ext.homepageUrl || null,
       kind, trackedKey, canTrack, needsOrigins: await missingOriginsOf(needed), updateHost,
     };
   }));
@@ -3017,6 +3022,58 @@ export const setPaused = operation(async (key, paused) => {
   await refreshBadge();
   return record;
 });
+
+// ---- Extension quick toggle, profiles & pinned extensions ----
+
+export async function setExtensionEnabled(extensionId, enabled) {
+  await ready();
+  const id = String(extensionId || "").trim();
+  if (!id) throw new Error("extension ID is required");
+  if (id === chrome.runtime.id && !enabled) throw new Error("cannot disable Extainium from itself");
+  await chrome.management.setEnabled(id, !!enabled);
+  return { id, enabled: !!enabled };
+}
+
+export async function getProfiles() {
+  await ready();
+  return listProfiles();
+}
+
+export const saveCurrentProfile = operation(async (name) => {
+  const all = await chrome.management.getAll();
+  const enabledIds = all.filter((e) => e.enabled && e.id !== chrome.runtime.id).map((e) => e.id);
+  return withStateLock(() => saveProfileRecord(name, enabledIds));
+});
+
+export const removeProfile = operation(async (name) => withStateLock(() => deleteProfileRecord(name)));
+
+export const applyProfile = operation(async (name) => {
+  const profiles = await listProfiles();
+  const profile = profiles.find((p) => p.name.toLowerCase() === String(name || "").trim().toLowerCase());
+  if (!profile) throw new Error(`profile not found: ${name}`);
+  const all = await chrome.management.getAll();
+  const { toEnable, toDisable, skipped } = diffProfile(profile, all, chrome.runtime.id);
+  const enabled = [];
+  const disabled = [];
+  const errors = [];
+  for (const id of toEnable) {
+    try { await chrome.management.setEnabled(id, true); enabled.push(id); } catch (e) { errors.push(`${id}: ${e.message}`); }
+  }
+  for (const id of toDisable) {
+    try { await chrome.management.setEnabled(id, false); disabled.push(id); } catch (e) { errors.push(`${id}: ${e.message}`); }
+  }
+  return { name: profile.name, enabled, disabled, skipped, errors };
+});
+
+export async function getPinnedExtensions() {
+  await ready();
+  return listPinned();
+}
+
+export async function togglePinExtension(extensionId) {
+  await ready();
+  return withStateLock(() => togglePinnedId(extensionId));
+}
 
 // Sets the minimum release age (whole days, 0 = off; hold.js): an update
 // younger than that is not offered yet. Refreshes the badge.

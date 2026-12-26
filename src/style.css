@@ -557,3 +557,10 @@ html:has(.sheet[open]) { overflow: hidden; }
 .health-badge.err { background: var(--err-tint); color: var(--err); }
 .history-row { padding: 6px 0; border-bottom: 1px solid var(--border); font-size: var(--fs-sm); }
 .history-row:last-child { border-bottom: none; }
+.profiles-bar { margin-block-end: 16px; max-inline-size: 720px; }
+.ext-quick-actions { display: flex; align-items: center; gap: 6px; flex: none; flex-wrap: wrap; justify-content: flex-end; }
+.ext-toggle { display: inline-flex; align-items: center; cursor: pointer; padding: 4px; }
+.ext-toggle input { inline-size: 18px; block-size: 18px; accent-color: var(--accent); cursor: pointer; }
+.btn-mini { padding: 4px 8px; font-size: var(--fs-xs); min-block-size: 28px; border-radius: var(--r-sm); }
+.btn-mini.is-pinned { background: var(--accent-tint); color: var(--accent); border-color: transparent; }
+.ext-row.is-disabled .ext-icon, .ext-row.is-disabled .row-text { opacity: 0.65; }
