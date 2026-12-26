@@ -1,7 +1,7 @@
 import {
   addRepo, applyProfile, canBulkTrack, checkAll, checkRepo, chooseAsset, clearRollbackCache, clearUpdateHistory, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
   getPinnedExtensions, getProfiles, getUpdateHistory, handOffState, importBackup, installFile, installRelease, installRollback, installUpdate, installedOverview, linkInstalledToGithub, listRollbackBuilds, previewAdd, refreshBadge,
-  removeProfile, removeRepo, saveBackup, saveCurrentProfile, setCheckInterval, setExtensionEnabled, setForgeToken, setGithubToken, setPrereleases, setTags, setTemplate, setTrackRolling, takeUpdateRequest, togglePinExtension, trackAllUnmanaged, trackInstalled, trackInstalledFile, trackedView,
+  removeProfile, removeRepo, saveBackup, saveCurrentProfile, saveEncryptedBackup, setCheckInterval, setExtensionEnabled, setForgeToken, setGithubToken, setPrereleases, setTags, setTemplate, setTrackRolling, takeUpdateRequest, togglePinExtension, trackAllUnmanaged, trackInstalled, trackInstalledFile, trackedView,
   whenQueued, setMinReleaseAge, setPaused,
 } from "./lib/manager.js";
 import { getRepo, getSettings, MAX_TAG_LENGTH, MAX_TAGS_PER_RECORD, normalizeTags } from "./lib/store.js";
@@ -9,10 +9,11 @@ import { isPackageAsset, matchAssets } from "./lib/releases.js";
 import { isReleaseSource } from "./lib/forges.js";
 import { friendly } from "./friendly.js";
 import {
-  addOrigins, askOrigins, canReloadSelf, cardId, checkLine, collectTags, extensionHealth, fileInstallStatus, filterAndSortView, hostOf, isConversionError, isFileInstallEvent, listFilter, lookupGate, notAppliedText,
+  addOrigins, askOrigins, requestOrigins, canReloadSelf, cardId, checkLine, collectTags, extensionHealth, fileInstallStatus, filterAndSortView, hostOf, isConversionError, isFileInstallEvent, listFilter, lookupGate, notAppliedText,
   cardErrors, installLabelFor, runUpdateBatch, plural, popupUpdateOrigins, noPromptText, restartTip, updateTabToken, notesOf, noteSegments, nextHoldEnd, previewAfterLookup,
   isReleasePreview, linkOrigins, previewChoice, previewTitle, sourceLatest,
 } from "./ui-logic.js";
+import { bindSyncForm } from "./sync-form.js";
 import { setTheme, startTheme } from "./theme.js";
 import { pageListing } from "./lib/pages.js";
 import { PAGE_BUTTON_PERMISSIONS, PAGE_NATIVE_KEY, getPageButtonNative, pageButtonGranted } from "./page-button.js";
@@ -264,11 +265,7 @@ const uninstallChoice = new Map();
 // Remove with uninstall and a signing key needs a second tap: key -> timer.
 const removeArmed = new Map();
 
-// chrome.permissions.request needs the user gesture: call this synchronously in the click
-// handler, before any await, and await the promise it returns inside the action.
-// origins: the lib's needsOrigins for the record or the installed extension ([] when granted).
-// required: a decline rejects (see askOrigins in ui-logic.js).
-const requestOrigins = (origins, required) => askOrigins((req) => chrome.permissions.request(req), origins, { required });
+
 
 // ---- asset picker ----
 
@@ -1836,10 +1833,28 @@ $("importInput").addEventListener("change", (e) =>
     if (!file) return;
     $("importResult").replaceChildren();
     const text = await file.text();
-    const res = await whenQueued(wait, () => importBackup(text));
+    const pass = $("syncPassphrase").value;
+    const res = await whenQueued(wait, () => importBackup(text, pass));
     await showImportResult(res); // shown under the Import button
   }, "backupStatus")
 );
+
+bindSyncForm($, act, say, showImportResult);
+
+if ($("exportEncrypted")) {
+  $("exportEncrypted").addEventListener("click", (e) =>
+    act(e.currentTarget, async () => {
+      const pass = $("syncPassphrase").value;
+      const day = new Date().toISOString().slice(0, 10);
+      const { saved, error } = await saveEncryptedBackup(`extainium-backup-${day}.enc.json`, pass);
+      if (!saved) {
+        say("syncStatus", "Encrypted backup was not saved.", true, error);
+        return;
+      }
+      return "Encrypted backup saved to Downloads.";
+    }, "syncStatus")
+  );
+}
 
 // Conflicts, warnings and check errors of the last import stay under Backup
 // until the next import.

@@ -33,6 +33,7 @@
 
 import { base64Decode, extensionIdFromSpki, importSigningKey } from "./crx.js";
 import { NOTES_MAX_LENGTH, deriveTemplate, parseRepo, validateTemplate, VERSION_TOKEN } from "./releases.js";
+import { decryptPayload, isEncryptedEnvelope, validateWebDavUrl } from "./crypto-sync.js";
 import { checkMinReleaseAge } from "./hold.js";
 import { forgeKey, isForgeSource, isReleaseSource, parseForgeKey, parseForgeInput } from "./forges.js";
 import { parseCustomSourceInput } from "./custom-source.js";
@@ -361,6 +362,30 @@ export async function getSettings() {
 export function setSettings(patch) {
   return withStateLock(async () => {
     await chrome.storage.local.set({ settings: { ...(await getSettings()), ...patch } });
+  });
+}
+
+export const DEFAULT_SYNC_CONFIG = {
+  provider: "gist",
+  gistId: "",
+  webdavUrl: "",
+  webdavUser: "",
+  lastSyncAt: null,
+  lastSyncAction: null,
+};
+
+export async function getSyncConfig() {
+  const { syncConfig } = await chrome.storage.local.get("syncConfig");
+  return { ...DEFAULT_SYNC_CONFIG, ...(syncConfig || {}) };
+}
+
+export function setSyncConfig(patch) {
+  return withStateLock(async () => {
+    const syncConfig = { ...(await getSyncConfig()), ...patch };
+    if (syncConfig.provider === "webdav" || syncConfig.webdavUrl) {
+      syncConfig.webdavUrl = validateWebDavUrl(syncConfig.webdavUrl);
+    }
+    await chrome.storage.local.set({ syncConfig });
   });
 }
 
@@ -808,6 +833,14 @@ function parseCustomSources(list, seen) {
   });
 }
 
+function backupJson(text) {
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    throw new Error(`import backup: not JSON (${e.message})`);
+  }
+}
+
 // Validates a backup (format 1, 2, 3, 4, 5 or 6) against the full schema and returns
 // { repos: [records without caches: GitHub, (version 4) the store and
 //   update-URL sources, (version 5) the GitLab and Forgejo projects,
@@ -817,13 +850,9 @@ function parseCustomSources(list, seen) {
 // Version 3 adds fileKeys; each must derive the ID it is filed under.
 // Version 4 adds sources, version 5 forges, version 6 customSources (makeBackup).
 // Throws "import backup: ..." naming the entry, field and value on the first problem.
-export async function parseBackup(text) {
-  let data;
-  try {
-    data = JSON.parse(text);
-  } catch (e) {
-    throw new Error(`import backup: not JSON (${e.message})`);
-  }
+export async function parseBackup(text, passphrase) {
+  const file = backupJson(text);
+  const data = isEncryptedEnvelope(file) ? backupJson(await decryptPayload(file, passphrase)) : file;
   if (!data || typeof data !== "object" || data.format !== BACKUP_FORMAT || ![1, 2, 3, 4, 5, 6].includes(data.version)) {
     throw new Error(`import backup: not an ${BACKUP_FORMAT} version 1, 2, 3, 4, 5 or 6 file`);
   }
