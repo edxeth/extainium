@@ -687,6 +687,7 @@ async function checkCustomNow(key, record) {
 // the extension lacks: without the file host's permission it throws naming it
 // (error.neededOrigins) and remembers it (redirectOrigins). Both remember the
 // origins a failed fetch names, [] after an answer, so the card asks for them.
+// A forge record's token goes only to files on its own instance (downloadForgeAsset).
 async function assetBytes(key, record, asset, { head = false } = {}) {
   if (!isForgeSource(record.source) && record.source !== "customUrl") {
     return rememberingOrigins(key, () => (head ? downloadAssetHead(asset) : downloadAsset(asset)));
@@ -699,7 +700,7 @@ async function assetBytes(key, record, asset, { head = false } = {}) {
     await rememberOrigins(key, missing);
     throw Object.assign(new Error(`download ${asset.name}: no host permission for ${missing.join(", ")}`), { neededOrigins: missing });
   }
-  return rememberingOrigins(key, () => downloadForgeAsset(asset, { head, source: record.source, token }));
+  return rememberingOrigins(key, () => downloadForgeAsset(asset, { head, source: record.source, host: record.host, token }));
 }
 
 // download()'s bytes; record key's redirectOrigins become the origins its
@@ -1139,16 +1140,20 @@ async function checkNewRepo(key, undo = null, after = null) {
 // installed state or caches. An operation that writes nothing: it waits for a
 // running add, whose record may still be provisional (rolled back on
 // failure, its template set after the first check), and reads records, keys
-// and token in one locked snapshot. The token and every signing and file key
-// are secrets no entry may carry (makeShareList omits such an entry, naming
-// only its key). The name is the installed extension's, else the record's.
+// and tokens in one locked snapshot. The GitHub token, every forge token and
+// every signing and file key are secrets no entry may carry (makeShareList
+// omits such an entry, naming only its key, and ignores an empty token). The
+// name is the installed extension's, else the record's.
 const listExport = operation(async () => {
   const exts = await installedExtensions();
   const nameOf = (r) => (r.extensionId && exts.has(r.extensionId) ? exts.get(r.extensionId).name : r.name) || null;
-  const { records, secrets } = await withStateLock(async () => ({
-    records: await listRepos(),
-    secrets: [(await getSettings()).githubToken, ...Object.values(await listSigningKeys()), ...Object.values(await listFileKeys())],
-  }));
+  const { records, secrets } = await withStateLock(async () => {
+    const { githubToken, forgeTokens = {} } = await getSettings();
+    return {
+      records: await listRepos(),
+      secrets: [githubToken, ...Object.values(forgeTokens), ...Object.values(await listSigningKeys()), ...Object.values(await listFileKeys())],
+    };
+  });
   const { list, omitted } = makeShareList(records, { nameOf, secrets });
   return { text: JSON.stringify(list, null, 2), omitted };
 });

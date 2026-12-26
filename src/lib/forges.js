@@ -174,8 +174,11 @@ function resetTime(headers, now) {
   return null;
 }
 
-function forgeAuthHeaders(source, token) {
-  if (!token) return {};
+// The headers that send token, the access token of the instance r ({ source,
+// host }), with a request of url: none unless url is on the instance's exact
+// origin (https, host and port), as a release may name files anywhere.
+function forgeAuthHeaders({ source, host }, url, token) {
+  if (!token || new URL(url).origin !== new URL(base({ host })).origin) return {};
   return source === "gitlab" ? { "PRIVATE-TOKEN": token } : { Authorization: `token ${token}` };
 }
 
@@ -186,7 +189,7 @@ async function apiGet(r, url, what, token = "") {
     return await fetchFrom(url, {
       credentials: "omit",
       cache: "no-store",
-      headers: { Accept: "application/json", ...forgeAuthHeaders(r.source, token) },
+      headers: { Accept: "application/json", ...forgeAuthHeaders(r, url, token) },
     });
   } catch (e) {
     if (e.status === 429) {
@@ -308,15 +311,16 @@ export async function fetchForgeReleases(r, { enough = () => true, maxPages = 5,
 
 // Downloads a release file (asset: { name, url }) through fetchFrom; head:
 // only the first 64 KiB, enough for a CRX header (a server that ignores the
-// Range header sends it all). Errors read "download <name>: ..." and carry
-// neededOrigins.
-export async function downloadForgeAsset(asset, { head = false, token = "", source = "" } = {}) {
+// Range header sends it all). token: the access token of the instance source
+// and host name, sent only to that instance (forgeAuthHeaders). Errors read
+// "download <name>: ..." and carry neededOrigins.
+export async function downloadForgeAsset(asset, { head = false, token = "", source = "", host = "" } = {}) {
   const what = `download ${asset.name}`;
   if (!isHttps(asset.url)) throw Object.assign(new Error(`${what}: not an https URL: ${asset.url}`), { neededOrigins: [] });
   try {
     const headers = {
       ...(head ? { Range: "bytes=0-65535" } : {}),
-      ...forgeAuthHeaders(source, token),
+      ...forgeAuthHeaders({ source, host }, asset.url, token),
     };
     const res = await fetchFrom(asset.url, Object.keys(headers).length ? { headers } : {});
     return new Uint8Array(await res.arrayBuffer());
