@@ -607,10 +607,24 @@ export function accessReviewOf(v) {
   return v.canInstall && v.latest && sameVersion(v.latest.version, r.version) ? r : null;
 }
 
-// True when v's latest build waits for an access review (accessReviewOf).
+export function securityReviewOf(v) {
+  const r = v.record && v.record.securityReview;
+  if (!r || v.state === "identity-change") return null;
+  if ((v.state === "paused" || v.state === "waiting") && !r.explicit) return null;
+  if (isReleaseSource(v.source)) return (v.record.releases || []).some((rel) => rel.tag === r.tag) ? r : null;
+  return v.canInstall && v.latest && (!r.version || sameVersion(v.latest.version, r.version)) ? r : null;
+}
+
+// True when v's latest build waits for an access or security review.
 function heldLatest(v) {
-  const r = accessReviewOf(v);
-  return !!r && (isReleaseSource(v.source) ? !!v.latest && r.tag === v.latest.tag : true);
+  const ar = accessReviewOf(v);
+  if (ar && (isReleaseSource(v.source) ? !!v.latest && ar.tag === v.latest.tag : true)) return true;
+  const sr = securityReviewOf(v);
+  return !!sr && (isReleaseSource(v.source) ? !!v.latest && sr.tag === v.latest.tag : true);
+}
+
+export function securityReviewText(review) {
+  return `Security scanner flagged ${String(review.riskLevel || "high").toUpperCase()} risk (score ${review.score ?? "?"}).`;
 }
 
 // review's new access in one sentence: "Wants new access: <phrase>; <phrase>."
