@@ -164,6 +164,17 @@ const lastAccess = fc.option(fc.record({
   extensionId: id, version: fc.string({ maxLength: 64 }), permissions: fc.array(accessText, { maxLength: 3 }), hosts: fc.array(accessText, { maxLength: 3 }),
   scripts: fc.array(accessText, { maxLength: 3 }),
 }, { requiredKeys: ["extensionId", "version", "permissions", "hosts"] }).map((a) => ({ ...a })), { nil: null });
+test("an oversized release label cannot make the backup unreadable or shorten the installed tag", async () => {
+  for (const length of [256, 257]) {
+    const tag = "x".repeat(length);
+    const record = { ...newCustomSourceRecord("https://example.org/latest.json"),
+      latestNotes: { tag, text: null }, installed: { tag, digest: null, version: "1.0" } };
+    const { repos: [restored] } = await parseBackup(JSON.stringify(makeBackup([record], {})));
+    assert.equal(restored.installed.tag, tag);
+    assert.deepEqual(restored.latestNotes, length === 256 ? record.latestNotes : undefined);
+  }
+});
+
 const notes = fc.option(fc.record({ tag: fc.string({ maxLength: 256 }), text: fc.option(fc.string({ maxLength: 2000 }), { nil: null }) }), { nil: undefined });
 const record = fc.record({
   owner: name, repo: name,

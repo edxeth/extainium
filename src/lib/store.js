@@ -484,6 +484,10 @@ export function migrateStorage() {
 // Optional in every version (older versions ignore them): trackRolling on
 // release records (GitHub, forge, custom URL), which this version always
 // writes, also false, and installed.publishedAt (installedOf).
+// Cached notes are optional. Never truncate their tag: that could attach them
+// to a different build. The installed tag is kept separately, in full.
+const NOTES_TAG_MAX = 256;
+
 export function makeBackup(records, keys, now = new Date(), fileKeys = {}, settings = null) {
   const paused = (r) => (r.paused ? { paused: true } : {});
   const releaseFields = (r) => ({
@@ -494,7 +498,7 @@ export function makeBackup(records, keys, now = new Date(), fileKeys = {}, setti
     addedAt: r.addedAt,
     trackRolling: !!r.trackRolling,
     ...paused(r),
-    ...(r.latestNotes ? { latestNotes: { tag: r.latestNotes.tag, text: r.latestNotes.text } } : {}),
+    ...(r.latestNotes && r.latestNotes.tag.length <= NOTES_TAG_MAX ? { latestNotes: { tag: r.latestNotes.tag, text: r.latestNotes.text } } : {}),
     ...lastAccessOf(r),
   });
   const forges = records.filter((r) => isForgeSource(r.source));
@@ -625,7 +629,7 @@ function checkLastAccess(where, a) {
 function checkLatestNotes(where, notes) {
   if (notes === undefined) return {};
   const ok = notes && typeof notes === "object" && !Array.isArray(notes)
-    && typeof notes.tag === "string" && notes.tag.length <= 256
+    && typeof notes.tag === "string" && notes.tag.length <= NOTES_TAG_MAX
     && (notes.text === null || (typeof notes.text === "string" && notes.text.length <= NOTES_MAX_LENGTH));
   if (!ok) throw new Error(`${where}: latestNotes is not { tag, text }: ${show(notes)}`);
   return { latestNotes: { tag: notes.tag, text: notes.text } };
