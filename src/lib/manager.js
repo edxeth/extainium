@@ -21,7 +21,7 @@ import {
 } from "./releases.js";
 import {
   INSTALL_PREFIX, findRepo, getFileKey, getRepo, getSettings, getSigningKey, listFileKeys, listInstalls,
-  listKeyDeletions, listRepos, listSigningKeys, makeBackup, markKeyForDeletion, migrateStorage, newForgeRecord, newRecord,
+  listKeyDeletions, listRepos, listSigningKeys, makeBackup, markKeyForDeletion, migrateStorage, newCustomSourceRecord, newForgeRecord, newRecord,
   newSourceRecord, parseBackup, patchRepo, putFileKeyIfAbsent, putInstall, putRepo, putSigningKeyIfAbsent, removeFileKey,
   removeInstall, removeKeyDeletion, removeRepoRecord, removeSigningKey, repoKey, setSettings, sourceOf, updateRepo, withOpLock,
   withStateLock,
@@ -39,6 +39,7 @@ import { accessIncrease, accessOf, accessOfInstalled, coversAccess, isEmptyAcces
 import {
   assetOrigin, downloadForgeAsset, fetchForgeReleases, forgeLabel, forgeName, forgeOrigins, forgeWebUrl, isForgeSource, isReleaseSource,
 } from "./forges.js";
+import { checkCustomSource, customSourceOrigins } from "./custom-source.js";
 
 // Migrates stored state once per context before the first operation.
 let migrated = null;
@@ -106,6 +107,11 @@ async function idOfKey(pkcs8) {
 // redirect destinations.
 function neededOrigins(record) {
   const redirects = record.redirectOrigins || [];
+  if (record.source === "customUrl") {
+    const latest = record.template && record.releases ? latestFor(record) : null;
+    const file = latest && latest.asset ? assetOrigin(latest.asset) : null;
+    return [...new Set([...customSourceOrigins(record), ...(file ? [file] : []), ...redirects])];
+  }
   if (isForgeSource(record.source)) return forgeNeededOrigins(record);
   if (sourceOf(record) === "github") return githubNeededOrigins(record);
   if (record.source === "cws") {
@@ -169,6 +175,7 @@ const EDGE_LABEL = "Microsoft Edge Add-ons";
 // "GitHub", "Chrome Web Store", "Microsoft Edge Add-ons" or the update URL's host.
 const sourceLabelOf = (record) => {
   const source = sourceOf(record);
+  if (source === "customUrl") return new URL(record.url).host;
   if (isForgeSource(source)) return forgeLabel(record);
   if (source === "updateUrl" && record.updateUrl === EDGE_UPDATE_URL) return EDGE_LABEL;
   return SOURCE_LABELS[source] || new URL(record.updateUrl).host;
@@ -222,11 +229,12 @@ export async function trackedView() {
     const source = sourceOf(record);
     const github = source === "github";
     const forge = isForgeSource(source);
-    const releases = github || forge;
+    const custom = source === "customUrl";
+    const releases = github || forge || custom;
     const edge = source === "updateUrl" && record.updateUrl === EDGE_UPDATE_URL;
     const latest = releases ? latestFor(record) : record.latest;
     const ext = (record.extensionId && exts.get(record.extensionId)) || null;
-    let state = record.identityChange ? "identity-change" : releases ? updateState({ latest, installed: record.installed }, ext) : sourceState(record, ext);
+    let state = record.identityChange ? "identity-change" : releases ? updateState({ latest, installed: record.installed, trackRolling: !!record.trackRolling }, ext) : sourceState(record, ext);
     // After a browser start that may have applied another build of the running
     // version (buildUnknown), record.installed is only the last build
     // confirmed, no evidence of the running one: the latest is then current
@@ -274,11 +282,12 @@ export async function trackedView() {
       hasKey: key in keys,
       pendingInstall,
       source,
-      title: github ? (ext ? ext.name : record.repo) : forge ? (ext ? ext.name : forgeName(record)) : (ext && ext.name) || record.name || record.id,
+      title: github ? (ext ? ext.name : record.repo) : forge ? (ext ? ext.name : forgeName(record)) : custom ? (ext ? ext.name : record.name || new URL(record.url).hostname) : (ext && ext.name) || record.name || record.id,
       sourceLabel: sourceLabelOf(record),
-      repoName: github ? `${record.owner}/${record.repo}` : forge ? record.path : null,
+      repoName: github ? `${record.owner}/${record.repo}` : forge ? record.path : custom ? record.url : null,
       sourceUrl: github ? `https://github.com/${record.owner}/${record.repo}`
         : forge ? forgeWebUrl(record)
+        : custom ? record.url
         : source === "cws" ? `https://chromewebstore.google.com/detail/${record.id}`
         : edge ? `https://microsoftedge.microsoft.com/addons/detail/${record.id}` : record.updateUrl,
       needsOrigins: await missingOriginsOf(neededOrigins(record)),
@@ -564,6 +573,7 @@ export const checkRepo = operation(checkRepoNow);
 
 async function checkRepoNow(key) {
   const record = await getRepo(key);
+  if (record.source === "customUrl") return checkCustomNow(key, record);
   if (isForgeSource(record.source)) return checkForgeNow(key, record);
   if (sourceOf(record) !== "github") {
     const error = (await checkSourcesNow([record])).get(key);
@@ -623,11 +633,13 @@ function notesOf(record, releases) {
 // permission) replace redirectOrigins, [] after an answer.
 async function checkForgeNow(key, record) {
   const checkedAt = Date.now();
+  const { forgeTokens = {} } = await getSettings();
+  const token = forgeTokens[record.host] || "";
   let res;
   try {
     const missing = await missingOriginsOf(forgeOrigins(record));
     if (missing.length) throw new Error(`check ${key}: no host permission for ${missing.join(", ")}`);
-    res = await fetchForgeReleases(record, { enough: (releases) => hasEligible(record, releases), maxPages: MAX_RELEASE_PAGES });
+    res = await fetchForgeReleases(record, { enough: (releases) => hasEligible(record, releases), maxPages: MAX_RELEASE_PAGES, token });
   } catch (e) {
     await patchRepo(key, { error: e.message, checkedAt });
     if (e.neededOrigins) await rememberOrigins(key, e.neededOrigins);
@@ -644,6 +656,30 @@ async function checkForgeNow(key, record) {
   });
 }
 
+async function checkCustomNow(key, record) {
+  const checkedAt = Date.now();
+  let res;
+  try {
+    const missing = await missingOriginsOf(customSourceOrigins(record));
+    if (missing.length) throw Object.assign(new Error(`check ${key}: no host permission for ${missing.join(", ")}`), { neededOrigins: missing });
+    res = await checkCustomSource(record);
+  } catch (e) {
+    await patchRepo(key, { error: e.message, checkedAt });
+    if (e.neededOrigins) await rememberOrigins(key, e.neededOrigins);
+    throw e;
+  }
+  const firstAsset = res.releases[0] && res.releases[0].assets[0];
+  const template = record.template || (firstAsset ? firstAsset.name : null);
+  return patchRepo(key, {
+    latestNotes: notesOf({ ...record, template }, res.releases),
+    releases: res.releases.map(({ notes, ...r }) => r),
+    template,
+    redirectOrigins: [],
+    error: null,
+    checkedAt,
+  });
+}
+
 // A release file of record key (asset: { name, url, ... }; head: the first
 // 64 KiB), through fetchFrom: GitHub's with downloadAsset / downloadAssetHead
 // (fetchFrom refuses a file URL that is not https or whose host has no
@@ -652,16 +688,18 @@ async function checkForgeNow(key, record) {
 // (error.neededOrigins) and remembers it (redirectOrigins). Both remember the
 // origins a failed fetch names, [] after an answer, so the card asks for them.
 async function assetBytes(key, record, asset, { head = false } = {}) {
-  if (!isForgeSource(record.source)) {
+  if (!isForgeSource(record.source) && record.source !== "customUrl") {
     return rememberingOrigins(key, () => (head ? downloadAssetHead(asset) : downloadAsset(asset)));
   }
+  const { forgeTokens = {} } = await getSettings();
+  const token = isForgeSource(record.source) ? (forgeTokens[record.host] || "") : "";
   const origin = assetOrigin(asset);
   const missing = origin ? await missingOriginsOf([origin]) : [];
   if (missing.length) {
     await rememberOrigins(key, missing);
     throw Object.assign(new Error(`download ${asset.name}: no host permission for ${missing.join(", ")}`), { neededOrigins: missing });
   }
-  return rememberingOrigins(key, () => downloadForgeAsset(asset, { head }));
+  return rememberingOrigins(key, () => downloadForgeAsset(asset, { head, source: record.source, token, host: record.host || "" }));
 }
 
 // download()'s bytes; record key's redirectOrigins become the origins its
@@ -912,7 +950,10 @@ export const addRepo = originOperation(async (input, assetChoice = null) => {
     const ext = (await installedExtensions()).get(parsed.id) || null;
     return addSourceRecordNow(sourceRecordOf(parsed, ext, sourceNameHint(input)), "add repo", { keepForPermissions: false });
   }
-  const fresh = isForgeSource(parsed.source) ? newForgeRecord(parsed.source, parsed.host, parsed.path) : newRecord(parsed.owner, parsed.repo);
+  const fresh = parsed.source === "customUrl"
+    ? newCustomSourceRecord(parsed.url, { mode: parsed.mode })
+    : isForgeSource(parsed.source) ? newForgeRecord(parsed.source, parsed.host, parsed.path)
+    : newRecord(parsed.owner, parsed.repo);
   const key = repoKey(fresh);
   let template = null;
   if (assetChoice !== null) {
@@ -1007,6 +1048,17 @@ export async function previewAdd(input) {
     };
   }
   if (isForgeSource(parsed.source)) return previewForge(parsed, records);
+  if (parsed.source === "customUrl") {
+    const record = newCustomSourceRecord(parsed.url, { mode: parsed.mode });
+    const key = repoKey(record);
+    if (records.some((r) => repoKey(r) === key)) return { kind: "existing", key };
+    const origins = customSourceOrigins(record);
+    const preview = { kind: "customUrl", key, url: parsed.url, mode: parsed.mode, title: new URL(parsed.url).hostname, sourceLabel: new URL(parsed.url).host, sourceUrl: parsed.url, needsOrigins: await missingOriginsOf(origins), release: null };
+    if (preview.needsOrigins.length) return preview;
+    const res = await checkCustomSource(record);
+    const release = previewReleaseOf(res.releases);
+    return { ...preview, release: release && { tag: release.tag, publishedAt: release.publishedAt, htmlUrl: release.htmlUrl, prerelease: false, assets: release.assets.map((a) => ({ name: a.name, size: a.size, package: isPackageAsset(a.name) })) } };
+  }
   const ext = (await installedExtensions()).get(parsed.id) || null;
   const hint = ext ? null : sourceNameHint(input);
   const record = sourceRecordOf(parsed, ext, hint);
@@ -1046,9 +1098,11 @@ async function previewForge(parsed, records) {
     needsOrigins: await missingOriginsOf(forgeOrigins(record)), release: null,
   };
   if (preview.needsOrigins.length) return preview;
+  const { forgeTokens = {} } = await getSettings();
+  const token = forgeTokens[parsed.host] || "";
   let res;
   try {
-    res = await fetchForgeReleases(record, { enough: (releases) => releases.some((r) => !r.prerelease && r.assets.some((a) => isPackageAsset(a.name))) });
+    res = await fetchForgeReleases(record, { enough: (releases) => releases.some((r) => !r.prerelease && r.assets.some((a) => isPackageAsset(a.name))), token });
   } catch (e) {
     if (e.neededOrigins && e.neededOrigins.length) return { ...preview, needsOrigins: e.neededOrigins };
     throw e;
@@ -1091,10 +1145,18 @@ async function checkNewRepo(key, undo = null, after = null) {
 const listExport = operation(async () => {
   const exts = await installedExtensions();
   const nameOf = (r) => (r.extensionId && exts.has(r.extensionId) ? exts.get(r.extensionId).name : r.name) || null;
-  const { records, secrets } = await withStateLock(async () => ({
-    records: await listRepos(),
-    secrets: [(await getSettings()).githubToken, ...Object.values(await listSigningKeys()), ...Object.values(await listFileKeys())],
-  }));
+  const { records, secrets } = await withStateLock(async () => {
+    const settings = await getSettings();
+    return {
+      records: await listRepos(),
+      secrets: [
+        settings.githubToken,
+        ...Object.values(settings.forgeTokens || {}),
+        ...Object.values(await listSigningKeys()),
+        ...Object.values(await listFileKeys()),
+      ],
+    };
+  });
   const { list, omitted } = makeShareList(records, { nameOf, secrets });
   return { text: JSON.stringify(list, null, 2), omitted };
 });
@@ -1297,6 +1359,28 @@ export const setPrereleases = operation(async (key, includePrereleases) => {
     await patchRepo(key, { includePrereleases: before });
     throw e;
   }
+});
+
+export const setTrackRolling = operation(async (key, trackRolling) => {
+  if (typeof trackRolling !== "boolean") throw new Error(`set rolling tag tracking of ${key}: not true/false: ${trackRolling}`);
+  await requireGithub(key, `set rolling tag tracking of ${key}`);
+  const r = await patchRepo(key, { trackRolling });
+  await refreshBadge();
+  return r;
+});
+
+export const setForgeToken = operation(async (host, token) => {
+  const h = String(host || "").trim().toLowerCase();
+  if (!h) throw new Error("set forge token: host is required");
+  if (h === "__proto__" || h === "constructor" || h === "prototype" || /[\s/]/.test(h)) {
+    throw new Error(`set forge token: invalid host "${h}"`);
+  }
+  const { forgeTokens = {} } = await getSettings();
+  const next = Object.assign(Object.create(null), forgeTokens);
+  const t = String(token || "").trim();
+  if (t) next[h] = t;
+  else delete next[h];
+  await setSettings({ forgeTokens: next });
 });
 
 // ---- Hand-off to the browser and download cleanup ----
@@ -2404,7 +2488,7 @@ async function installReleaseNow(key, record, tag, onProgress = () => {}, { acce
   onProgress("Handing the CRX to the browser…");
   const { token } = await handOff(crx, {
     repoKey: key, extensionId, manifest,
-    installed: { tag: release.tag, digest: asset.digest, version: manifest.version },
+    installed: { tag: release.tag, digest: asset.digest, version: manifest.version, ...(record.trackRolling && release.publishedAt ? { publishedAt: release.publishedAt } : {}) },
     claim: { key, keyPkcs8, change: { tag: release.tag, asset: asset.name } },
   });
   return { extensionId, version: manifest.version, name: manifest.name, token };
@@ -2539,15 +2623,17 @@ export const trackInstalled = originOperation(async (id) => {
   throw new Error(`track ${id}: ${ext.name} cannot be tracked through its own update server: ${why}`);
 });
 
-// Starts tracking GitHub repo text (owner/repo or a GitHub URL) for an
-// installed extension without an update URL ("unmanaged"), linked to its ID.
-// Identity rules as for any GitHub record: an asset that installs as another
-// ID leads to an identity change once an asset is chosen. Returns the key.
+// Starts tracking a GitHub, GitLab, or Forgejo repo for an installed extension
+// without an update URL ("unmanaged"), linked to its ID.
 export const linkInstalledToGithub = originOperation(async (id, text) => {
   const parsed = parseSourceInput(text);
-  if (parsed.source !== "github") throw new Error(`link ${id}: not a GitHub repository: "${String(text).trim()}"`);
-  const { owner, repo } = parsed;
-  const key = repoKey({ owner, repo });
+  if (parsed.source !== "github" && !isForgeSource(parsed.source)) {
+    throw new Error(`link ${id}: not a GitHub repository: "${String(text).trim()}"`);
+  }
+  const fresh = isForgeSource(parsed.source)
+    ? newForgeRecord(parsed.source, parsed.host, parsed.path)
+    : newRecord(parsed.owner, parsed.repo);
+  const key = repoKey(fresh);
   const what = `link ${id} to ${key}`;
   const ext = (await installedExtensions()).get(id);
   if (!ext) throw new Error(`${what}: no installed extension has this ID`);
@@ -2555,7 +2641,7 @@ export const linkInstalledToGithub = originOperation(async (id, text) => {
   if (kind !== "unmanaged" && !(kind === "selfUpdating" && !isHttpsUrl(ext.updateUrl))) {
     throw new Error(`${what}: ${ext.name} ${kind === "browser" ? "is provided by the browser" : `updates from its own update URL ${ext.updateUrl}; track it instead`}`);
   }
-  return addSourceRecordNow({ ...newRecord(owner, repo), extensionId: id }, what);
+  return addSourceRecordNow({ ...fresh, extensionId: id }, what);
 });
 
 // runtime.onInstalled of Extainium itself (details): an update of Extainium
@@ -2961,19 +3047,22 @@ export const importBackup = originOperation(async (text) => {
     for (const rec of repos) {
       const k = repoKey(rec);
       const current = existing.get(k) || null;
+      const rolling = rec.trackRolling ? { trackRolling: true } : (current && current.trackRolling ? { trackRolling: true } : {});
       let next;
-      if (!isReleaseSource(rec.source)) {
+      if (!isReleaseSource(rec.source) && rec.source !== "customUrl") {
         // A tracked one keeps its state, except the backup's Pause updates
         // and an earlier sighting of the version it knows (restoredSeen).
-        next = current ? { ...current, paused: !!rec.paused, latestSeen: restoredSeen(current, rec.latestSeen) } : rec;
+        next = current ? { ...current, paused: !!rec.paused, ...rolling, latestSeen: restoredSeen(current, rec.latestSeen) } : rec;
       } else {
         const kept = keptIds.get(k);
         const base = current || { ...rec, extensionId: null, installed: null };
         next = {
           ...base,
-          template: rec.template,
-          includePrereleases: rec.includePrereleases,
+          ...(rec.source === "customUrl"
+            ? { mode: rec.mode, versionPath: rec.versionPath ?? null, urlPath: rec.urlPath ?? null }
+            : { template: rec.template, includePrereleases: rec.includePrereleases }),
           paused: !!rec.paused,
+          ...rolling,
           // Notes a tracked repo fetched are newer than the backup's.
           latestNotes: base.latestNotes ?? rec.latestNotes ?? null,
           extensionId: base.extensionId ?? (kept ? kept.keptId : rec.extensionId),

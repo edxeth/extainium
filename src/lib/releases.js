@@ -370,6 +370,12 @@ export function updateState(repo, ext) {
   if (order < 0) return "current";
   // Same release (or no comparable versions): a rebuild has another digest.
   if (mine && mine.digest && repo.latest.asset.digest) return mine.digest === repo.latest.asset.digest ? "current" : "update";
+  // Rolling / mutable tags (e.g. "nightly", "latest"): when opted in, compare publish timestamp.
+  if (repo.trackRolling && mine && mine.publishedAt && repo.latest.release?.publishedAt) {
+    const latestPub = Date.parse(repo.latest.release.publishedAt);
+    const installedPub = Date.parse(mine.publishedAt);
+    if (Number.isFinite(latestPub) && Number.isFinite(installedPub) && latestPub > installedPub) return "update";
+  }
   if (mine && mine.tag) return mine.tag === repo.latest.tag ? "current" : "update";
   return order === 0 ? "current" : "unknown";
 }

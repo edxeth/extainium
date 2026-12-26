@@ -42,7 +42,7 @@ export const KEY_DELETE_PREFIX = "keydelete:";
 export const FILE_KEY_PREFIX = "filekey:";
 export const SCHEMA = 2;
 export const BACKUP_FORMAT = "extainium-backup";
-export const BACKUP_VERSION = 5;
+export const BACKUP_VERSION = 6;
 const LOCK_NAME = "extainium-state";
 const OP_LOCK_NAME = "extainium-op";
 
@@ -52,7 +52,7 @@ const OP_LOCK_NAME = "extainium-op";
 // "forgejo:<host>/<owner>/<repo>" (lowercase, forges.js forgeKey) for forge
 // projects. GitHub names never hold ":", so the kinds never collide.
 export const repoKey = (r) => (r.source === "cws" ? `cws:${r.id}` : r.source === "updateUrl" ? `url:${r.id}`
-  : isForgeSource(r.source) ? forgeKey(r) : `${r.owner}/${r.repo}`.toLowerCase());
+  : r.source === "customUrl" ? `custom:${r.url}` : isForgeSource(r.source) ? forgeKey(r) : `${r.owner}/${r.repo}`.toLowerCase());
 export const sourceOf = (r) => r.source || "github";
 
 // Runs fn() while holding the state lock in this browser profile.
@@ -167,6 +167,28 @@ export function newForgeRecord(source, host, path, { addedAt = Date.now() } = {}
     identityChange: null,
     releases: null,
     pages: null,
+    redirectOrigins: [],
+    checkedAt: null,
+    error: null,
+    addedAt,
+  };
+}
+
+export function newCustomSourceRecord(url, { mode = "json", name = null, versionPath = null, urlPath = null, addedAt = Date.now() } = {}) {
+  return {
+    source: "customUrl",
+    url,
+    mode,
+    name,
+    versionPath,
+    urlPath,
+    template: null,
+    includePrereleases: false,
+    trackRolling: true,
+    extensionId: null,
+    installed: null,
+    identityChange: null,
+    releases: null,
     redirectOrigins: [],
     checkedAt: null,
     error: null,
@@ -298,7 +320,7 @@ export function patchRepo(key, patch) {
 // while theme is "system".
 export async function getSettings() {
   const { settings } = await chrome.storage.local.get("settings");
-  return { githubToken: "", theme: "system", observedScheme: null, minReleaseAgeDays: 0, ...settings };
+  return { githubToken: "", forgeTokens: {}, theme: "system", observedScheme: null, minReleaseAgeDays: 0, ...settings };
 }
 
 export function setSettings(patch) {
@@ -456,11 +478,15 @@ export function makeBackup(records, keys, now = new Date(), fileKeys = {}, setti
   const paused = (r) => (r.paused ? { paused: true } : {});
   const notes = (r) => (r.latestNotes ? { latestNotes: { tag: r.latestNotes.tag, text: r.latestNotes.text } } : {});
   const forges = records.filter((r) => isForgeSource(r.source));
+  const customSources = records.filter((r) => r.source === "customUrl");
+  const hasCustomKey = Object.keys(keys).some((k) => k.startsWith("custom:"));
+  // Version 6 adds customSources.
+  const v6 = customSources.length > 0 || hasCustomKey;
   // A retained forge signing key (its record removed) needs version 5 too.
-  const v5 = forges.length > 0 || Object.keys(keys).some((k) => parseForgeKey(k));
+  const v5 = v6 || forges.length > 0 || Object.keys(keys).some((k) => parseForgeKey(k));
   return {
     format: BACKUP_FORMAT,
-    version: v5 ? BACKUP_VERSION : 4,
+    version: v6 ? BACKUP_VERSION : v5 ? 5 : 4,
     exportedAt: now.toISOString(),
     repos: records.filter((r) => sourceOf(r) === "github").map((r) => ({
       owner: r.owner,
@@ -470,6 +496,7 @@ export function makeBackup(records, keys, now = new Date(), fileKeys = {}, setti
       extensionId: r.extensionId,
       installed: r.installed,
       addedAt: r.addedAt,
+      ...(r.trackRolling ? { trackRolling: true } : {}),
       ...paused(r),
       ...notes(r),
       ...lastAccessOf(r),
@@ -483,21 +510,38 @@ export function makeBackup(records, keys, now = new Date(), fileKeys = {}, setti
       extensionId: r.extensionId,
       installed: r.installed,
       addedAt: r.addedAt,
+      ...(r.trackRolling ? { trackRolling: true } : {}),
       ...paused(r),
       ...notes(r),
       ...lastAccessOf(r),
     })) } : {}),
-    sources: records.filter((r) => sourceOf(r) !== "github" && !isForgeSource(r.source)).map((r) => ({
+    sources: records.filter((r) => sourceOf(r) !== "github" && !isForgeSource(r.source) && r.source !== "customUrl").map((r) => ({
       source: r.source,
       id: r.id,
       ...(r.source === "updateUrl" ? { updateUrl: r.updateUrl } : {}),
       name: r.name,
       installed: r.installed,
       addedAt: r.addedAt,
+      ...(r.trackRolling ? { trackRolling: true } : {}),
       ...paused(r),
       ...(r.latestSeen ? { latestSeen: { version: r.latestSeen.version, at: r.latestSeen.at } } : {}),
       ...lastAccessOf(r),
     })),
+    ...(customSources.length ? { customSources: customSources.map((r) => ({
+      source: "customUrl",
+      url: r.url,
+      mode: r.mode === "direct" ? "direct" : "json",
+      ...(r.versionPath ? { versionPath: r.versionPath } : {}),
+      ...(r.urlPath ? { urlPath: r.urlPath } : {}),
+      name: r.name ?? null,
+      extensionId: r.extensionId ?? null,
+      installed: r.installed ?? null,
+      addedAt: r.addedAt,
+      ...(r.trackRolling ? { trackRolling: true } : {}),
+      ...paused(r),
+      ...notes(r),
+      ...lastAccessOf(r),
+    })) } : {}),
     keys,
     fileKeys,
     ...(settings ? { settings: { minReleaseAgeDays: settings.minReleaseAgeDays } } : {}),
@@ -536,6 +580,12 @@ function checkInstalled(where, inst) {
 function checkPaused(where, paused) {
   if (paused !== undefined && typeof paused !== "boolean") throw new Error(`${where}: paused is not true/false: ${show(paused)}`);
   return paused ? { paused: true } : {};
+}
+
+// { trackRolling: true } for a backup record with trackRolling true, {} for false or none.
+function checkTrackRolling(where, trackRolling) {
+  if (trackRolling !== undefined && typeof trackRolling !== "boolean") throw new Error(`${where}: trackRolling is not true/false: ${show(trackRolling)}`);
+  return trackRolling ? { trackRolling: true } : {};
 }
 
 // latestSeen of a backup source record: absent, or { version, at }. Throws naming where.
@@ -608,6 +658,7 @@ function parseSources(list, seen) {
         updateUrl, name: s.name ?? null, installed: checkInstalled(where, s.installed), addedAt: s.addedAt ?? Date.now(),
       }),
       ...checkPaused(where, s.paused),
+      ...checkTrackRolling(where, s.trackRolling),
       ...checkLatestSeen(where, s.latestSeen),
       ...checkLastAccess(where, s.lastAccess),
     };
@@ -651,10 +702,66 @@ function parseForges(list, seen) {
       extensionId: f.extensionId,
       installed: checkInstalled(where, f.installed),
       ...checkPaused(where, f.paused),
+      ...checkTrackRolling(where, f.trackRolling),
       ...checkLatestNotes(where, f.latestNotes),
       ...checkLastAccess(where, f.lastAccess),
     };
   });
+}
+
+// The customUrl records of a version 6 backup, as records.
+function parseCustomSources(list, seen) {
+  if (list === undefined) return [];
+  if (!Array.isArray(list)) throw new Error("import backup: customSources is not a list");
+  return list.map((c, i) => {
+    let where = `import backup: customSources #${i + 1}`;
+    if (!c || typeof c !== "object" || Array.isArray(c)) throw new Error(`${where}: not an object: ${show(c)}`);
+    if (c.source !== "customUrl") throw new Error(`${where}: source is not "customUrl": ${show(c.source)}`);
+    let u = null;
+    try {
+      u = typeof c.url === "string" && c.url.length <= 2048 ? new URL(c.url) : null;
+    } catch {
+      u = null;
+    }
+    if (!u || u.protocol !== "https:") throw new Error(`${where}: url is not an https URL: ${show(c.url)}`);
+    const key = repoKey({ source: "customUrl", url: u.href });
+    where += ` (${key})`;
+    if (seen.has(key)) throw new Error(`${where}: listed twice`);
+    seen.add(key);
+    const mode = c.mode === "direct" ? "direct" : "json";
+    if (c.extensionId !== null && c.extensionId !== undefined && !(typeof c.extensionId === "string" && ID_RE.test(c.extensionId))) {
+      throw new Error(`${where}: extensionId is not null or 32 letters a-p: ${show(c.extensionId)}`);
+    }
+    if (c.name !== null && c.name !== undefined && !(typeof c.name === "string" && c.name.length <= 200)) {
+      throw new Error(`${where}: name is not null or a text of at most 200 characters: ${show(c.name)}`);
+    }
+    if (c.addedAt !== undefined && !Number.isFinite(c.addedAt)) throw new Error(`${where}: addedAt is not a number: ${show(c.addedAt)}`);
+    return {
+      ...newCustomSourceRecord(u.href, {
+        mode,
+        name: c.name ?? null,
+        versionPath: typeof c.versionPath === "string" ? c.versionPath : null,
+        urlPath: typeof c.urlPath === "string" ? c.urlPath : null,
+        addedAt: c.addedAt ?? Date.now(),
+      }),
+      extensionId: c.extensionId ?? null,
+      installed: checkInstalled(where, c.installed),
+      ...checkPaused(where, c.paused),
+      trackRolling: Boolean(checkTrackRolling(where, c.trackRolling).trackRolling),
+      ...checkLatestNotes(where, c.latestNotes),
+      ...checkLastAccess(where, c.lastAccess),
+    };
+  });
+}
+
+function isCustomKey(k) {
+  if (typeof k !== "string" || !k.startsWith("custom:")) return false;
+  try {
+    const u = new URL(k.slice("custom:".length));
+    return u.protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
 // Validates a backup (format 1, 2, 3, 4 or 5) against the full schema and returns
@@ -672,8 +779,8 @@ export async function parseBackup(text) {
   } catch (e) {
     throw new Error(`import backup: not JSON (${e.message})`);
   }
-  if (!data || typeof data !== "object" || data.format !== BACKUP_FORMAT || ![1, 2, 3, 4, 5].includes(data.version)) {
-    throw new Error(`import backup: not an ${BACKUP_FORMAT} version 1, 2, 3, 4 or 5 file`);
+  if (!data || typeof data !== "object" || data.format !== BACKUP_FORMAT || ![1, 2, 3, 4, 5, 6].includes(data.version)) {
+    throw new Error(`import backup: not an ${BACKUP_FORMAT} version 1, 2, 3, 4, 5 or 6 file`);
   }
   if (!Array.isArray(data.repos)) throw new Error("import backup: repos is not a list");
   const keys = {};
@@ -692,8 +799,8 @@ export async function parseBackup(text) {
     for (const [k, b64] of Object.entries(data.keys)) {
       const [owner, repo] = k.split("/");
       try {
-        // Version 5: also the key of a forge record.
-        if (!(data.version >= 5 && parseForgeKey(k)) && repoKey(parseRepo(`${owner}/${repo}`)) !== k) throw new Error("not lowercase owner/repo");
+        // Version 5: also the key of a forge record. Version 6: also custom:<https-url>.
+        if (!(data.version >= 6 && isCustomKey(k)) && !(data.version >= 5 && parseForgeKey(k)) && repoKey(parseRepo(`${owner}/${repo}`)) !== k) throw new Error("not lowercase owner/repo");
       } catch {
         throw new Error(`import backup: keys: invalid repo name ${show(k)}`);
       }
@@ -749,12 +856,14 @@ export async function parseBackup(text) {
       installed,
       addedAt: r.addedAt ?? Date.now(),
       ...paused,
+      ...checkTrackRolling(where, r.trackRolling),
       ...latestNotes,
       ...checkLastAccess(where, r.lastAccess),
     });
   }
   if (data.version >= 4) repos.push(...parseSources(data.sources, seen));
   if (data.version >= 5) repos.push(...parseForges(data.forges, seen));
+  if (data.version >= 6) repos.push(...parseCustomSources(data.customSources, seen));
   // A key need not derive the repo's extension ID: a retained zip key stays
   // after an explicit switch to the author's CRX. A pairing that does not fit
   // the installed extension ends in an identity change at the next link.
