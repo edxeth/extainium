@@ -279,6 +279,20 @@ export function friendly(err, ctx = {}) {
   const raw = String((err && err.message) || err || "");
   // mcp-bridge.js validatePort (Files & settings > MCP server)
   if (err && err.code === "MCP_PORT_INVALID") return { text: "The MCP port is not valid. Enter a whole number from 1024 to 65535 under Local port, then tap Save.", detail: raw };
+  if (err?.code === "VT_NETWORK") {
+    return { text: "Cannot reach VirusTotal. Check your connection and site access, then try again.", detail: raw };
+  }
+  if (err?.code === "VT_HTTP") {
+    if (err.status === 401) return { text: "VirusTotal rejected the API key. Check it in Files & settings.", detail: raw };
+    if (err.status === 429) return { text: "VirusTotal’s request limit was reached. Try again later.", detail: raw };
+    return { text: "VirusTotal could not complete the lookup. Try again later.", detail: raw };
+  }
+  if (err?.code === "VT_BUILD_CHANGED") {
+    return { text: "The installed build could not be confirmed. Check the current scan before trying again.", detail: raw };
+  }
+  if (err?.code === "VT_ANALYSIS_UNAVAILABLE") {
+    return { text: "VirusTotal analysis unavailable. Try again later.", detail: raw };
+  }
   if (Object.hasOwn(SYNC_ERRORS, err?.code)) return { text: SYNC_ERRORS[err.code], detail: raw };
   if (err?.code === "INVALID_CHECK_INTERVAL") return { text: "Choose a check frequency from the list.", detail: raw };
   for (const [re, say] of RULES) {

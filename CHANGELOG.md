@@ -13,11 +13,19 @@ contributed the new source and update options in
 [#26](https://github.com/edxeth/extainium/pull/26),
 encrypted sync in [#27](https://github.com/edxeth/extainium/pull/27),
 extension profiles, quick toggles and popup search in
-[#28](https://github.com/edxeth/extainium/pull/28), and the local MCP bridge in
-[#30](https://github.com/edxeth/extainium/pull/30).
+[#28](https://github.com/edxeth/extainium/pull/28), the security scanner and
+optional VirusTotal checks in [#29](https://github.com/edxeth/extainium/pull/29),
+and the local MCP bridge in [#30](https://github.com/edxeth/extainium/pull/30).
 
 ### Added
 
+- Extainium scans packages locally before installation and tells you when
+  it couldn't check every script. A critical finding pauses a tracked
+  install or rollback for confirmation. A high score alone does not.
+- With your own VirusTotal API key, choose **Check VirusTotal** on a card
+  to look up the installed build by its SHA-256 hash. The file stays on
+  your device. A saved malicious detection also pauses reinstallation of
+  that exact build for confirmation.
 - You can link installed extensions to GitLab and Forgejo projects and
   save a separate access token for each server. Tokens stay on that server’s
   origin, even when release files are hosted elsewhere.

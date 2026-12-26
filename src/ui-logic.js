@@ -260,7 +260,7 @@ export function popupRowErrors(v, live, shownCheck = null) {
 // "attention" | "not-applied" | "failed" | "current", updates, attention (entries that
 // need a look in Extainium: an identity change, a server that offers no
 // build to this browser, or an update whose latest build waits for an access
-// review on its card), notApplied (handed off, not applied by the browser
+// or security review on its card), notApplied (handed off, not applied by the browser
 // yet: trackedView's "not-applied"), held (updates held back: trackedView's
 // "paused" and "waiting"; the headline does not count them), headline,
 // heldLine ("<n> updates held back", "" when none), results (the other
@@ -325,7 +325,7 @@ export async function runUpdateBatch(keys, platform, { cardAct, installUpdate, h
         throw error;
       }
       if (!done) skipped++;
-      else if (done.accessReview) held++;
+      else if (done.accessReview || done.securityReview) held++;
       else token = done.token;
     }, "Update");
     // A matching CRX may already run, or an earlier same-version event may
@@ -430,7 +430,8 @@ export function popupUpdates({ install, openTab, onChange = () => {} }) {
             set(v.key, { busy: true, text: "Waiting for another action…" });
             return () => set(v.key, { busy: true, text: "" });
           });
-        set(v.key, done ? (done.accessReview ? { text: "It wants new access. Review it in Extainium." } : null) : { text: "Nothing to update any more." });
+        set(v.key, done ? (done.accessReview ? { text: "It wants new access. Review it in Extainium." }
+          : done.securityReview ? { text: "Its security scan needs your review in Extainium." } : null) : { text: "Nothing to update any more." });
       } catch (error) {
         set(v.key, { error });
       }
@@ -618,7 +619,8 @@ export function listImportCounts(items) {
   return counts;
 }
 
-// ---- An update that asks for more access (lib manager.js reviewAccessNow) ----
+// ---- An update that asks for more access or whose scan needs a
+// confirmation (lib manager.js reviewBuildNow) ----
 
 // The accessReview of trackedView entry v that its card shows, or null: the
 // review is of the extension that runs now, at the version it was compared
@@ -630,9 +632,21 @@ export function listImportCounts(items) {
 // while held; the update itself starts none while held (the lib skips it).
 // A GitHub review needs its own release listed, not an installable latest
 // (a pre-release picked by hand may be the only one).
-export function accessReviewOf(v) {
-  const r = v.record && v.record.accessReview;
-  if (!r || v.state === "identity-change" || !v.ext || v.ext.id !== r.extensionId || !sameVersion(v.ext.version, r.fromVersion)) return null;
+export const accessReviewOf = (v) => shownReview(v, v.record?.accessReview);
+
+// The same for its securityReview, which can also be of a first install.
+export const securityReviewOf = (v) => shownReview(v, v.record?.securityReview);
+
+export const isSecurityReview = (review) => "riskLevel" in review;
+
+// True while v's extension is as it was when review was made: at the version
+// it names, or not installed for a review without one.
+const stillRuns = (v, review) => (v.ext
+  ? v.ext.id === review.extensionId && sameVersion(v.ext.version, review.fromVersion)
+  : (review.fromVersion ?? null) === null);
+
+function shownReview(v, r) {
+  if (!r || v.state === "identity-change" || !stillRuns(v, r)) return null;
   if ((v.state === "paused" || v.state === "waiting") && !r.explicit) return null;
   if (isReleaseSource(v.source)) return (v.record.releases || []).some((rel) => rel.tag === r.tag) ? r : null;
   return v.canInstall && v.latest && sameVersion(v.latest.version, r.version) ? r : null;
@@ -650,26 +664,36 @@ export function rollbackBlocked(v, build, selfId) {
     : `${why} To go back, uninstall the extension on the browser's extensions page first, which deletes its data, then roll back here. Remove on this card would delete the cached builds too.`;
 }
 
-// review (installRollback's accessReview, or undefined) while v's card shows
-// it, else null: the extension still runs the version it was compared with and
-// its build is still in builds (listRollbackBuilds of v).
+// review (installRollback's accessReview or securityReview, or undefined)
+// while v's card shows it, else null: the extension still runs the version it
+// was compared with and its build is still in builds (listRollbackBuilds of v).
 export function rollbackReviewOf(v, review, builds) {
-  if (!review || v.state === "identity-change" || !v.ext || v.ext.id !== review.extensionId || !sameVersion(v.ext.version, review.fromVersion)) return null;
+  if (!review || v.state === "identity-change" || !stillRuns(v, review)) return null;
   return builds.some((b) => b.id === review.rollbackId) ? review : null;
 }
 
 // "Install anyway" on review, shown on v's card: installs the build it is
-// about, agreeing to its access. A rollback's is the cached build the user
-// picked, never the source's build of the same tag or version.
+// about, agreeing to what the review shows and nothing else. A rollback's is the
+// cached build the user picked, never the source's build of the same tag or version.
 export function resumeInstall(v, review, progress, { installRelease, installRollback }) {
-  if (review.rollbackId) return installRollback(v.key, review.rollbackId, progress, { acceptAccess: review });
-  return installRelease(v.key, isReleaseSource(v.source) ? review.tag : undefined, progress, { acceptAccess: review });
+  const accept = isSecurityReview(review) ? { acceptSecurityRisk: review } : { acceptAccess: review };
+  if (review.rollbackId) return installRollback(v.key, review.rollbackId, progress, accept);
+  return installRelease(v.key, isReleaseSource(v.source) ? review.tag : undefined, progress, accept);
 }
 
-// True when v's latest build waits for an access review (accessReviewOf).
+// True when v's latest build waits for a review (accessReviewOf, securityReviewOf).
 function heldLatest(v) {
-  const r = accessReviewOf(v);
+  const r = securityReviewOf(v) || accessReviewOf(v);
   return !!r && (isReleaseSource(v.source) ? !!v.latest && r.tag === v.latest.tag : true);
+}
+
+// Why review holds its build, in one or two sentences.
+export const reviewText = (review) => (isSecurityReview(review) ? securityReviewText(review) : accessReviewText(review));
+
+export function securityReviewText(review) {
+  const scan = review.riskLevel === "critical" ? [`The security scan found critical risk (score ${review.score}).`] : [];
+  const vt = review.malicious ? [`VirusTotal: ${plural(review.malicious, "engine flags", "engines flag")} this file as malicious.`] : [];
+  return [...scan, ...vt].join(" ");
 }
 
 // review's new access in one sentence: "Wants new access: <phrase>; <phrase>."

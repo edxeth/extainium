@@ -24,7 +24,9 @@
 //                      without a repo; written once, moved to "key:" when tracked
 //   "install:<token>"  a CRX handed to the browser, until its install is
 //                      confirmed and its downloaded copy deleted (manager.js)
-//   "settings"         { githubToken, theme, observedScheme, minReleaseAgeDays, checkIntervalHours }
+//   "securityReports"  { [extension ID]: report } of the last confirmed build
+//                      (scanner.js, manager.js "Security reports")
+//   "settings"         { githubToken, vtApiKey, theme, observedScheme, minReleaseAgeDays, checkIntervalHours }
 //   "schema"           storage format version (SCHEMA)
 // Every read-modify-write runs inside withStateLock, a Web Lock shared by the
 // service worker and the extension pages, so no write is based on a stale read.
@@ -356,7 +358,7 @@ export function normalizeTags(tags) {
 
 export async function getSettings() {
   const { settings } = await chrome.storage.local.get("settings");
-  return { githubToken: "", forgeTokens: {}, theme: "system", observedScheme: null, minReleaseAgeDays: 0, checkIntervalHours: 6, ...settings };
+  return { githubToken: "", vtApiKey: "", forgeTokens: {}, theme: "system", observedScheme: null, minReleaseAgeDays: 0, checkIntervalHours: 6, ...settings };
 }
 
 export function setSettings(patch) {

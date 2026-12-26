@@ -121,5 +121,39 @@ await until(() => !button.hasAttribute("aria-disabled"));
 const report = $("trackAllStatus").textContent;
 check(data["repo:url:" + good.id] && !data["repo:url:" + candidate.id] &&
   report.includes("Candidate") && report.includes("404") && report.includes("Not tracked"), "partial failure");
+// The actual options handlers must request VirusTotal access in the click.
+// Saving a key is optional-access; looking up a hash requires a grant.
+const hash = "a".repeat(64);
+data.runningCrx = { [first.id]: { version: first.version, crxHash: hash } };
+data.securityReports = { [first.id]: {
+  sha256: hash, riskLevel: "low", findings: [], externalDomains: [],
+  jsFileCount: 1, coverage: { oversized: 0, overLimit: 0, failed: 0 },
+} };
+let grant = false;
+let lookups = 0;
+const requests = [];
+chrome.permissions.request = async ({ origins }) => { requests.push(origins); return grant; };
+window.fetch = async (url, init) => {
+  lookups++;
+  check(url === "https://www.virustotal.com/api/v3/files/" + hash && init.headers["x-apikey"] === "dummy", "displayed hash and saved key");
+  return Response.json({ data: { attributes: { last_analysis_stats: { malicious: 0, suspicious: 0, harmless: 1, undetected: 0 } } } });
+};
+$("vtKey").value = "dummy";
+$("vtKeyForm").requestSubmit($("vtKeyForm").querySelector("button"));
+const lookup = () => document.querySelector('[data-ctl="vt-check"]');
+await until(() => data.settings.vtApiKey === "dummy" && lookup());
+const denied = lookup();
+denied.click();
+await until(() => !denied.isConnected && lookup());
+check(lookups === 0, "no lookup after denial");
+grant = true;
+lookup().click();
+await until(() => data.securityReports[first.id].vt?.found);
+check(lookups === 1 && requests.length === 3 && requests.every(origins =>
+  origins.length === 1 && origins[0] === "https://www.virustotal.com/*"), "VirusTotal access requests");
+$("vtKey").value = "";
+$("vtKeyForm").requestSubmit($("vtKeyForm").querySelector("button"));
+await until(() => !data.settings.vtApiKey && !lookup());
+check(requests.length === 3, "clearing the key needs no access");
 document.title = failures.length ? "FAIL: " + failures.join(", ") : "PASS";
 </script>
