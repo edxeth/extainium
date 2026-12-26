@@ -340,6 +340,26 @@ export function setSettings(patch) {
   });
 }
 
+export const DEFAULT_SYNC_CONFIG = {
+  provider: "gist",
+  gistId: "",
+  webdavUrl: "",
+  webdavUser: "",
+  lastSyncAt: null,
+  lastSyncAction: null,
+};
+
+export async function getSyncConfig() {
+  const { syncConfig } = await chrome.storage.local.get("syncConfig");
+  return { ...DEFAULT_SYNC_CONFIG, ...(syncConfig || {}) };
+}
+
+export function setSyncConfig(patch) {
+  return withStateLock(async () => {
+    await chrome.storage.local.set({ syncConfig: { ...(await getSyncConfig()), ...patch } });
+  });
+}
+
 export const THEMES = ["system", "light", "dark"];
 const SCHEMES = ["light", "dark"];
 

@@ -1,7 +1,9 @@
 import {
   addRepo, applyProfile, canBulkTrack, checkAll, checkRepo, chooseAsset, clearRollbackCache, clearUpdateHistory, confirmIdentityChange, dismissInstallBlocked, environment, fileKeysView, forgetFileKey,
-  getPinnedExtensions, getProfiles, getUpdateHistory, handOffState, importBackup, installFile, installRelease, installRollback, installUpdate, installedOverview, linkInstalledToGithub, listRollbackBuilds, previewAdd, refreshBadge,
-  removeProfile, removeRepo, saveBackup, saveCurrentProfile, setCheckInterval, setExtensionEnabled, setGithubToken, setPrereleases, setTags, setTemplate, takeUpdateRequest, togglePinExtension, trackAllUnmanaged, trackInstalled, trackInstalledFile, trackedView,
+  getPinnedExtensions, getProfiles, getSyncConfig, getUpdateHistory, handOffState, importBackup, importEncryptedBackup, installFile, installRelease, installRollback, installUpdate, installedOverview,
+  isEncryptedEnvelope, linkInstalledToGithub, listRollbackBuilds, previewAdd, previewSyncPull, refreshBadge,
+  removeProfile, removeRepo, saveBackup, saveCurrentProfile, saveEncryptedBackup, setCheckInterval, setExtensionEnabled, setGithubToken, setPrereleases, setSyncConfig, setTags, setTemplate,
+  syncOrigins, syncPull, syncPush, takeUpdateRequest, togglePinExtension, trackAllUnmanaged, trackInstalled, trackInstalledFile, trackedView,
   whenQueued, setMinReleaseAge, setPaused,
 } from "./lib/manager.js";
 import { getRepo, getSettings, MAX_TAG_LENGTH, MAX_TAGS_PER_RECORD, normalizeTags } from "./lib/store.js";
@@ -1816,10 +1818,137 @@ $("importInput").addEventListener("change", (e) =>
     if (!file) return;
     $("importResult").replaceChildren();
     const text = await file.text();
+    let parsed = null;
+    try { parsed = JSON.parse(text); } catch {}
+    if (isEncryptedEnvelope(parsed)) {
+      const pass = $("syncPassphrase")?.value || "";
+      if (!pass) throw new Error("Enter the encryption passphrase in Encrypted cross-device sync first, then import the encrypted file.");
+      const res = await whenQueued(wait, () => importEncryptedBackup(text, pass));
+      await showImportResult(res);
+      return;
+    }
     const res = await whenQueued(wait, () => importBackup(text));
     await showImportResult(res); // shown under the Import button
   }, "backupStatus")
 );
+
+function updateSyncProviderUI() {
+  const provider = $("syncProvider")?.value || "gist";
+  if ($("syncGistFields")) $("syncGistFields").hidden = provider !== "gist";
+  if ($("syncWebDavFields")) $("syncWebDavFields").hidden = provider !== "webdav";
+}
+
+function readSyncFormConfig() {
+  return {
+    provider: $("syncProvider").value,
+    gistId: $("syncGistId").value.trim(),
+    webdavUrl: $("syncWebDavUrl").value.trim(),
+    webdavUser: $("syncWebDavUser").value.trim(),
+  };
+}
+
+getSyncConfig().then((cfg) => {
+  if (!$("syncProvider")) return;
+  $("syncProvider").value = cfg.provider || "gist";
+  $("syncGistId").value = cfg.gistId || "";
+  $("syncWebDavUrl").value = cfg.webdavUrl || "";
+  $("syncWebDavUser").value = cfg.webdavUser || "";
+  updateSyncProviderUI();
+  if (cfg.lastSyncAt) {
+    say("syncStatus", `Last ${cfg.lastSyncAction || "sync"}: ${new Date(cfg.lastSyncAt).toLocaleString()}`);
+  }
+});
+
+if ($("syncProvider")) $("syncProvider").addEventListener("change", updateSyncProviderUI);
+if ($("syncForm")) {
+  $("syncForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    act(e.submitter, async () => {
+      await setSyncConfig(readSyncFormConfig());
+      return "Sync settings saved.";
+    }, "syncStatus");
+  });
+}
+if ($("syncPush")) {
+  $("syncPush").addEventListener("click", (e) => {
+    const cfg = readSyncFormConfig();
+    const origins = syncOrigins(cfg);
+    const asked = origins.length ? askOrigins(origins, true) : Promise.resolve(true);
+    act(e.currentTarget, async () => {
+      await asked;
+      await setSyncConfig(cfg);
+      if ($("syncConflictActions")) $("syncConflictActions").hidden = true;
+      const pass = $("syncPassphrase").value;
+      try {
+        const res = await syncPush(pass, { webdavPassword: $("syncWebDavPass").value });
+        if (res.gistId) $("syncGistId").value = res.gistId;
+        return res.gistId ? `Encrypted backup pushed to private Gist ${res.gistId}.` : "Encrypted backup pushed to WebDAV.";
+      } catch (err) {
+        if (err && err.conflict && $("syncConflictActions")) $("syncConflictActions").hidden = false;
+        throw err;
+      }
+    }, "syncStatus");
+  });
+}
+if ($("syncForcePush")) {
+  $("syncForcePush").addEventListener("click", (e) => {
+    const cfg = readSyncFormConfig();
+    const origins = syncOrigins(cfg);
+    const asked = origins.length ? askOrigins(origins, true) : Promise.resolve(true);
+    act(e.currentTarget, async () => {
+      await asked;
+      await setSyncConfig(cfg);
+      const pass = $("syncPassphrase").value;
+      const res = await syncPush(pass, { webdavPassword: $("syncWebDavPass").value, force: true });
+      if ($("syncConflictActions")) $("syncConflictActions").hidden = true;
+      if (res.gistId) $("syncGistId").value = res.gistId;
+      return res.gistId ? `Encrypted backup force-pushed to private Gist ${res.gistId}.` : "Encrypted backup force-pushed to WebDAV.";
+    }, "syncStatus");
+  });
+}
+if ($("syncPreview")) {
+  $("syncPreview").addEventListener("click", (e) => {
+    const cfg = readSyncFormConfig();
+    const origins = syncOrigins(cfg);
+    const asked = origins.length ? askOrigins(origins, true) : Promise.resolve(true);
+    act(e.currentTarget, async () => {
+      await asked;
+      await setSyncConfig(cfg);
+      const pass = $("syncPassphrase").value;
+      const p = await previewSyncPull(pass, { webdavPassword: $("syncWebDavPass").value });
+      return `Remote preview (${p.provider}): ${plural(p.totalRepos, "extension", "extensions")} (${p.newRepos} new, ${p.existingRepos} existing).`;
+    }, "syncStatus");
+  });
+}
+if ($("syncPull")) {
+  $("syncPull").addEventListener("click", (e) => {
+    const cfg = readSyncFormConfig();
+    const origins = syncOrigins(cfg);
+    const asked = origins.length ? askOrigins(origins, true) : Promise.resolve(true);
+    act(e.currentTarget, async () => {
+      await asked;
+      await setSyncConfig(cfg);
+      const pass = $("syncPassphrase").value;
+      const res = await syncPull(pass, { webdavPassword: $("syncWebDavPass").value });
+      await showImportResult(res);
+      return `Encrypted backup pulled from ${res.provider} (${plural(res.count, "extension", "extensions")} imported).`;
+    }, "syncStatus");
+  });
+}
+if ($("exportEncrypted")) {
+  $("exportEncrypted").addEventListener("click", (e) =>
+    act(e.currentTarget, async () => {
+      const pass = $("syncPassphrase").value;
+      const day = new Date().toISOString().slice(0, 10);
+      const { saved, error } = await saveEncryptedBackup(`extainium-backup-${day}.enc.json`, pass);
+      if (!saved) {
+        say("syncStatus", "Encrypted backup was not saved.", true, error);
+        return;
+      }
+      return "Encrypted backup saved to Downloads.";
+    }, "syncStatus")
+  );
+}
 
 // Conflicts, warnings and check errors of the last import stay under Backup
 // until the next import.

@@ -187,6 +187,43 @@
         <div id="importResult" class="import-result" role="status"></div>
       </section>
 
+      <section class="group" aria-labelledby="syncHeading">
+        <h2 id="syncHeading">Encrypted cross-device sync</h2>
+        <p class="hint">Encrypts your full backup (including signing keys) locally with AES-256-GCM + PBKDF2 before uploading to a private GitHub Gist or HTTPS WebDAV server, or saving an encrypted file. Your passphrase never leaves this browser.</p>
+        <form id="syncForm">
+          <label for="syncProvider" class="label">Sync provider</label>
+          <select id="syncProvider">
+            <option value="gist">GitHub Gist (private, uses GitHub token with gist scope)</option>
+            <option value="webdav">WebDAV (HTTPS URL)</option>
+          </select>
+          <div id="syncGistFields">
+            <label for="syncGistId" class="label">Gist ID (leave blank to create a new private Gist on first push)</label>
+            <input type="text" id="syncGistId" placeholder="auto-created on first push" autocapitalize="off" autocomplete="off" spellcheck="false">
+          </div>
+          <div id="syncWebDavFields" hidden>
+            <label for="syncWebDavUrl" class="label">WebDAV file URL (HTTPS)</label>
+            <input type="url" id="syncWebDavUrl" placeholder="https://cloud.example.com/remote.php/dav/files/user/extainium-sync.enc.json" autocapitalize="off" autocomplete="off" spellcheck="false">
+            <label for="syncWebDavUser" class="label">WebDAV username (optional)</label>
+            <input type="text" id="syncWebDavUser" autocomplete="off">
+            <label for="syncWebDavPass" class="label">WebDAV password (optional, not stored)</label>
+            <input type="password" id="syncWebDavPass" autocomplete="off">
+          </div>
+          <label for="syncPassphrase" class="label">Encryption passphrase (not stored)</label>
+          <input type="password" id="syncPassphrase" placeholder="Strong passphrase" autocomplete="off">
+          <div class="actions">
+            <button type="submit" id="syncSave" class="btn">Save settings</button>
+            <button type="button" id="syncPush" class="btn primary">Push sync</button>
+            <button type="button" id="syncPreview" class="btn">Preview pull</button>
+            <button type="button" id="syncPull" class="btn">Pull sync</button>
+            <button type="button" id="exportEncrypted" class="btn">Export encrypted file</button>
+          </div>
+          <div id="syncConflictActions" class="actions" hidden>
+            <button type="button" id="syncForcePush" class="btn">Force push (overwrite remote)</button>
+          </div>
+        </form>
+        <p id="syncStatus" class="inline-status"></p>
+      </section>
+
       <section class="group list-share" aria-labelledby="listShareHeading">
         <h2 id="listShareHeading">Share list</h2>
         <p class="hint">The tracked extensions without signing keys, token or install state: to track the same ones in another browser, or to give to someone. Extensions packed from a .zip get a new extension ID there.</p>
