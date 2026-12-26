@@ -16,6 +16,12 @@ const asKey = (key) => (/^(?:cws|url|gitlab|forgejo):/.test(key) ? "" : ` as ${k
 const retryHint = ({ retry }) => retry === null ? "See the details below." : `Tap ${retry || "Update"} to retry.`;
 
 const RULES = [
+  [/^HTTP (\d+) from (\S+)$/, (m) =>
+    `The request to ${m[2]} failed (HTTP ${m[1]}). Check the URL and try again.`],
+  [/^read file name of /, () =>
+    "Use a URL with a valid .crx or .zip file name, or provide filename in the JSON feed."],
+  [/^fetch custom JSON /, () =>
+    "The custom feed did not provide valid release details. Check the JSON feed."],
   // sharelist.js parseShareList / manager.js addListEntry, saveList. First: an
   // invalid line's message quotes the line, which may hold any words.
   [/^line \d+: longer than \d+ characters/, () => "This line is too long for a link, owner/repo or extension ID."],
@@ -157,15 +163,15 @@ const RULES = [
   [/^track \S+: (.+) cannot be tracked through its own update server: the browser provides it/, (m) =>
     `${m[1]} is provided by the browser, so Extainium does not update it.`],
   [/^track \S+: (.+) cannot be tracked through its own update server: it has no update URL/, (m) =>
-    `${m[1]} has no update server of its own. Use Link repo to follow its GitHub releases instead.`],
+    `${m[1]} has no update server of its own. Use Link repo to follow its releases instead.`],
   [/^track \S+: (.+) cannot be tracked through its own update server: its update URL is not https/, (m) =>
-    `${m[1]} updates over plain http, which Extainium does not trust. Use Link repo to follow its GitHub releases instead.`],
+    `${m[1]} updates over plain http, which Extainium does not trust. Use Link repo to follow its releases instead.`],
   [/^link \S+ to \S+: (.+) is provided by the browser$/, (m) =>
     `${m[1]} is provided by the browser, so it cannot be linked to a repo.`],
   [/^link \S+ to \S+: (.+) updates from its own update URL \S+; track it instead/, (m) =>
     `${m[1]} updates from its own server. Use Track instead.`],
-  [/^link \S+: not a GitHub repository:/, () =>
-    "Enter the extension's GitHub repository as owner/repo or a github.com link."],
+  [/^link \S+: not a supported repository:/, () =>
+    "Enter the extension's repository as owner/repo for GitHub, or paste a GitHub, GitLab or Forgejo link."],
   [/(?:^|: )read browser version:/, () =>
     "Extainium could not read this browser's version, which the Chrome Web Store check needs. Report this with the details below."],
   // ---- end of Sources ----

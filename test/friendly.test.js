@@ -20,6 +20,9 @@ test("a popup row without a retry action does not direct users to a missing Upda
 });
 
 const CASES = [
+  ["HTTP 404 from builds.example", "The request to builds.example failed (HTTP 404). Check the URL and try again."],
+  ["read file name of https://builds.example/get: expected a .crx or .zip filename", "Use a URL with a valid .crx or .zip file name, or provide filename in the JSON feed."],
+  ["fetch custom JSON https://builds.example/latest: missing version field", "The custom feed did not provide valid release details. Check the JSON feed."],
   // install/update failures kept on the record (manager.js installError)
   ["download o/r 1.0: interrupted", "The download was interrupted, so nothing was installed. Check the connection, then try again."],
   ["download o/r: the download did not start", "The download did not start, so nothing was installed. Try the update again."],
@@ -112,7 +115,7 @@ const CASES = [
   [`install o/r: extension ${ID} is already tracked as a/b`,
     "This file belongs to an extension that is already tracked as a/b, so nothing was installed. Install a different file, or remove that card first."],
   [`track ${ID}: no installed extension has this ID`, "This extension is no longer installed, so nothing was tracked."],
-  [`link ${ID}: not a GitHub repository: "abc"`, "Enter the extension's GitHub repository as owner/repo or a github.com link."],
+  [`link ${ID}: not a supported repository: "abc"`, "Enter the extension's repository as owner/repo for GitHub, or paste a GitHub, GitLab or Forgejo link."],
   [`install url:${ID}: check url:${ID}: example.org lists no update for this extension`,
     "example.org does not list this extension in its update feed. The author may have moved it; check the extension's homepage."],
   [`preview cws:${ID}: read browser version: no Chrome/<version> in the user agent "x"`,

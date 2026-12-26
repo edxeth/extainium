@@ -235,11 +235,12 @@ Extainium updates outside the Chrome Web Store.
   Select **Install file**. You can then track the extension with a GitHub repo.
 - **Backup:** **Files & settings** > **Export** saves the list and signing keys;
   **Import** restores the list and keys. The backup also saves the minimum
-  update age, but not your GitHub token or theme. Extainium uses format 5
-  for GitLab and Forgejo projects, including Codeberg and Gitea. A retained
-  signing key for one of these projects also requires format 5, even after
-  you remove the project. Older versions without these sources cannot import
-  format 5. All other backups use format 4. If another entry already tracks
+  update age and rolling tracking settings, but not access tokens or your theme.
+  Backups with custom URL sources use format 6. Otherwise, GitLab and Forgejo
+  projects (including Codeberg and Gitea) require format 5. Retained signing
+  keys require the same format as their sources, even after removal. Other
+  backups use format 4. Older apps cannot import formats they don't support.
+  If another entry already tracks
   the same extension ID, Extainium skips the imported entry and tells you why.
 - **Share list:** **Files & settings** > **Share list** > **Export list**
   saves only what tracking needs (each extension's source, file name

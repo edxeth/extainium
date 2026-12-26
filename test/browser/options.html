@@ -27,7 +27,7 @@ for (const x of [first, second]) {
 }
 const listeners = [];
 const event = { addListener() {} };
-let requested;
+let requested, notifyDisabled;
 window.chrome = {
   storage: {
     onChanged: { addListener: (fn) => listeners.push(fn) },
@@ -39,7 +39,8 @@ window.chrome = {
     },
   },
   runtime: { id: self.id, onMessage: event, getPlatformInfo: async () => ({ os: "linux" }), getManifest: () => ({ version: "1" }) },
-  management: { getAll: async () => [first, second, candidate, good, self], onInstalled: event, onUninstalled: event },
+  management: { getAll: async () => [first, second, candidate, good, self], onInstalled: event, onUninstalled: event, onEnabled: event,
+    onDisabled: { addListener: (fn) => { notifyDisabled = fn; } } },
   permissions: {
     contains: async () => false, request: async ({ origins }) => { requested = origins; return false; },
     onAdded: event, onRemoved: event,
@@ -67,7 +68,18 @@ data.settings = { checkIntervalHours: 12 };
 const previous = document.querySelector("#list .card");
 for (const notify of listeners) notify({ settings: { newValue: data.settings } }, "local");
 await until(() => !previous.isConnected);
+const draft = document.querySelector('[name="tags"]');
+draft.closest("details").open = true;
+draft.focus();
+draft.value = "first, work, unsav";
+draft.dispatchEvent(new Event("input"));
+const toggle = () => document.querySelector(`[data-id="${second.id}"] [data-ctl="toggle-enabled"]`);
+check(toggle().checked, "initially enabled");
+second.enabled = false;
+notifyDisabled(second);
+await until(() => !toggle().checked);
 const tags = document.querySelector('[name="tags"]');
+check(tags.value === "first, work, unsav" && document.activeElement === tags, "keep tag draft on external toggle");
 tags.value = "x".repeat(33);
 tags.form.requestSubmit();
 check(!tags.validity.valid, "oversize tag");

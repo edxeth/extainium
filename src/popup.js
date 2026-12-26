@@ -1,4 +1,5 @@
-import { installUpdate, requestUpdates, trackedView, whenQueued } from "./lib/manager.js";
+import { applyProfile, getPinnedExtensions, getProfiles, installUpdate, installedOverview, requestUpdates, setExtensionEnabled, trackedView, whenQueued } from "./lib/manager.js";
+import { PINNED_KEY, PROFILES_KEY } from "./lib/profiles.js";
 import { getSettings } from "./lib/store.js";
 import { friendly } from "./friendly.js";
 import { canReloadSelf, cardId, checkLine, notAppliedSuffix, plural, popupPageOffer, popupRowErrors, popupSummary, popupUpdates, updateQueue, updateTabHash, waitingForBrowser } from "./ui-logic.js";
@@ -204,8 +205,133 @@ async function renderNow() {
   $("lastCheck").hidden = !$("lastCheck").textContent;
 }
 
+// The quick toggles: the last snapshot loaded, drawn with the filter's text. Typing
+// only redraws; what changes the snapshot (the listeners below) loads it again.
+let quick = { installed: [], pinned: [], profiles: [] };
+const pendingToggles = new Map(); // extension ID -> the state asked for
+let quickLoad = null; // the load that runs now
+let quickStale = false; // something changed since it started
+
+// Loads one at a time; a change during a load repeats it before anything is drawn.
+function refreshQuick() {
+  quickStale = true;
+  quickLoad ??= loadQuick();
+  return quickLoad;
+}
+
+async function loadQuick() {
+  try {
+    let results;
+    while (quickStale) {
+      quickStale = false;
+      results = await Promise.allSettled([installedOverview(), getPinnedExtensions(), getProfiles()]);
+    }
+    // One part that cannot be read leaves the others usable, and offers nothing old.
+    const [installed, pinned, profiles] = results.map((r) => (r.status === "fulfilled" ? r.value : []));
+    quick = { installed, pinned, profiles };
+    drawProfiles();
+    drawQuick();
+    showQuickLoadError(results.filter((r) => r.status === "rejected").map((r) => r.reason.message).join("; "));
+  } finally {
+    quickLoad = null;
+  }
+}
+
+// Says a load failure once, not again at every refresh over a newer error.
+const QUICK_LOAD_FAILED = "Quick toggles could not be loaded";
+let quickLoadError = "";
+function showQuickLoadError(message) {
+  if (message === quickLoadError) return;
+  quickLoadError = message;
+  if (message) showQuickError(QUICK_LOAD_FAILED, message);
+  else clearError(QUICK_LOAD_FAILED);
+}
+
+function drawProfiles() {
+  const select = $("quickProfile");
+  const chosen = select.value; // kept while its profile is being applied
+  select.hidden = !quick.profiles.length;
+  select.replaceChildren(
+    h("option", { value: "" }, "Profile…"),
+    ...quick.profiles.map((p) => h("option", { value: p.name }, p.name)),
+  );
+  select.value = quick.profiles.some((p) => p.name === chosen) ? chosen : "";
+}
+
+function drawQuick() {
+  const list = $("quickList");
+  const q = $("quickFilter").value.trim().toLowerCase();
+  const candidates = quick.installed.filter((x) => x.id !== selfId);
+  const shown = q
+    ? candidates.filter((x) => x.name.toLowerCase().includes(q) || x.id.includes(q)).slice(0, 12)
+    : candidates.filter((x) => quick.pinned.includes(x.id));
+  // Rows are rebuilt: focus goes back to the same extension's toggle.
+  const active = document.activeElement;
+  const focusId = list.contains(active) ? active.dataset.id : null;
+  list.replaceChildren(...shown.map(quickRow));
+  if (focusId) focusToggle(focusId);
+}
+
+const focusToggle = (id) => [...$("quickList").children].map((li) => li.lastChild).find((el) => el.dataset.id === id)?.focus({ preventScroll: true });
+
+function quickRow(x) {
+  const pending = pendingToggles.has(x.id);
+  return h("li", { className: `quick-row${x.enabled ? "" : " is-disabled"}` },
+    h("div", { className: "row-text" },
+      h("strong", {}, x.name),
+      h("span", { className: "versions-line" }, x.version, x.enabled ? null : " · disabled")),
+    h("input", {
+      type: "checkbox", className: "quick-toggle", "data-id": x.id,
+      checked: pending ? pendingToggles.get(x.id) : x.enabled, disabled: pending || !x.mayDisable,
+      "aria-label": `${x.enabled ? "Disable" : "Enable"} ${x.name}`,
+      onchange: (e) => toggleExtension(x.id, e.target),
+    }));
+}
+
+async function toggleExtension(id, input) {
+  const focused = document.activeElement === input;
+  pendingToggles.set(id, input.checked);
+  input.disabled = true;
+  await quickChange("Toggle failed", () => setExtensionEnabled(id, input.checked));
+  pendingToggles.delete(id);
+  drawQuick();
+  // Disabling it dropped its focus; focus the user moved elsewhere stays there.
+  if (focused && document.activeElement === document.body) focusToggle(id);
+}
+
+// Runs a change, says why it failed, and loads what it left, also after a failure.
+async function quickChange(failed, change) {
+  clearError(failed);
+  try {
+    await change();
+  } catch (e) {
+    showQuickError(failed, e.message);
+  }
+  await refreshQuick();
+}
+
+$("quickFilter").addEventListener("input", drawQuick);
+$("quickProfile").addEventListener("change", async (e) => {
+  const select = e.target;
+  if (!select.value) return;
+  const focused = document.activeElement === select;
+  select.disabled = true;
+  await quickChange("Profile failed", () => applyProfile(select.value));
+  select.value = "";
+  select.disabled = false;
+  if (focused && document.activeElement === document.body) select.focus({ preventScroll: true });
+});
+
 // #error is a persistent alert region; it is empty when there is nothing to say.
+let errorTitle = "";
+const clearError = (title) => { if (errorTitle === title) showErrors([]); };
+// Browser toggle errors aren't update or uninstall errors, even on cancellation.
+function showQuickError(title, message) {
+  errorTitle = title;
+  $("error").replaceChildren(h("strong", {}, title), h("span", {}, message));
+}
 function showErrors(errors, title = "Check failed") {
+  errorTitle = errors.length ? title : "";
   if (!errors.length) return $("error").replaceChildren();
   if (errors.length > 1) {
     return $("error").replaceChildren(
@@ -298,6 +424,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
   render();
   if (listingIdentityChanged(changes)) refreshPage();
+  if (changes[PINNED_KEY] || changes[PROFILES_KEY]) refreshQuick();
 });
 // Navigation, another tab or window, and installs change the page's label.
 chrome.tabs.onActivated.addListener(refreshPage);
@@ -305,10 +432,14 @@ chrome.tabs.onUpdated.addListener((_id, _change, tab) => {
   if (tab.active) refreshPage();
 });
 chrome.windows.onFocusChanged.addListener(refreshPage);
-for (const event of ["onInstalled", "onUninstalled", "onEnabled", "onDisabled"]) chrome.management[event].addListener(refreshPage);
+for (const event of ["onInstalled", "onUninstalled", "onEnabled", "onDisabled"]) {
+  chrome.management[event].addListener(refreshPage);
+  chrome.management[event].addListener(refreshQuick);
+}
 
 startTheme({ observe: false });
 render();
+refreshQuick();
 // The worker writes the tab's badge; through activeTab it now sees the URL too.
 activeTab().then((tab) => tab && chrome.runtime.sendMessage({ type: "refresh-tab-badge", tabId: tab.id }))
   .catch((e) => console.error("[Extainium] tab badge:", e));
