@@ -236,6 +236,8 @@ const RULES = [
 // friendly(error or message, { retry: label of the retry button }) -> { text, detail }
 export function friendly(err, ctx = {}) {
   const raw = String((err && err.message) || err || "");
+  // mcp-bridge.js validatePort (Files & settings > MCP server)
+  if (err && err.code === "MCP_PORT_INVALID") return { text: "The MCP port is not valid. Enter a whole number from 1024 to 65535 under Local port, then tap Save.", detail: raw };
   for (const [re, say] of RULES) {
     const m = raw.match(re);
     if (m) return { text: say(m, ctx, raw), detail: raw };

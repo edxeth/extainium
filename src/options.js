@@ -16,7 +16,7 @@ import {
 import { setTheme, startTheme } from "./theme.js";
 import { pageListing } from "./lib/pages.js";
 import { PAGE_BUTTON_PERMISSIONS, PAGE_NATIVE_KEY, getPageButtonNative, pageButtonGranted } from "./page-button.js";
-import { MCP_SETTINGS_KEY, getMcpSettings, regenerateMcpToken, setMcpSettings } from "./lib/mcp-bridge.js";
+import { MCP_SETTINGS_KEY, getMcpSettings, regenerateMcpToken, setMcpSettings, validatePort } from "./lib/mcp-bridge.js";
 import { addListEntry, previewList, saveList } from "./lib/manager.js";
 import { checkListFileSize, entryLabel, entrySourceLabel } from "./lib/sharelist.js";
 import { listImportCounts, listImportOrigins, listImportSession } from "./ui-logic.js";
@@ -1740,6 +1740,20 @@ function formatMcpStatus(st, mcp) {
     : `Waiting for local MCP adapter on 127.0.0.1:${st.port}.`;
 }
 
+// The bridge's status line; an enabled bridge with an invalid stored port says how to repair it.
+function sayMcpStatus(st, mcp, isError = false) {
+  if (mcp.enabled) {
+    try {
+      validatePort(mcp.port);
+    } catch (e) {
+      const f = friendly(e);
+      say("mcpStatus", f.text, true, f.detail);
+      return;
+    }
+  }
+  say("mcpStatus", formatMcpStatus(st, mcp), isError);
+}
+
 async function showMcpSettings() {
   const mcp = await getMcpSettings();
   $("mcpEnabled").checked = mcp.enabled;
@@ -1756,13 +1770,20 @@ async function showMcpSettings() {
   } catch {
     st = null;
   }
-  say("mcpStatus", formatMcpStatus(st, mcp), false);
+  sayMcpStatus(st, mcp);
 }
 
 $("mcpEnabled").addEventListener("change", (e) => {
-  const on = e.currentTarget.checked;
+  const box = e.currentTarget;
+  const on = box.checked;
   act(null, async () => {
-    const mcp = await setMcpSettings({ enabled: on });
+    let mcp;
+    try {
+      mcp = await setMcpSettings({ enabled: on });
+    } catch (error) {
+      box.checked = !on; // nothing was saved
+      throw error;
+    }
     await showMcpSettings();
     return mcp.enabled ? `MCP bridge enabled on 127.0.0.1:${mcp.port}.` : "MCP bridge disabled.";
   }, "mcpStatus");
@@ -1805,9 +1826,10 @@ $("mcpRegenToken").addEventListener("click", () => {
 
 $("mcpReconnect").addEventListener("click", () => {
   act(null, async () => {
+    const mcp = await getMcpSettings();
+    validatePort(mcp.port);
     const st = await chrome.runtime.sendMessage({ type: "mcp-reconnect" });
     if (st && st.error) throw new Error(st.error);
-    const mcp = await getMcpSettings();
     return formatMcpStatus(st, mcp);
   }, "mcpStatus");
 });
@@ -1816,6 +1838,7 @@ $("mcpCopyConfig").addEventListener("click", () => {
   act(null, async () => {
     const mcp = await getMcpSettings();
     if (!mcp.token) throw new Error("Enable the MCP bridge first to generate a token.");
+    validatePort(mcp.port);
     const snippet = JSON.stringify({
       mcpServers: {
         extainium: {
@@ -1838,7 +1861,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg && msg.type === "mcp-status-changed") {
-    getMcpSettings().then((mcp) => say("mcpStatus", formatMcpStatus(msg.status, mcp), Boolean(msg.status && msg.status.lastError))).catch(() => {});
+    getMcpSettings().then((mcp) => sayMcpStatus(msg.status, mcp, Boolean(msg.status && msg.status.lastError))).catch(() => {});
   }
 });
 showMcpSettings().catch((e) => say("mcpStatus", e.message, true));

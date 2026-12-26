@@ -32,6 +32,7 @@ import { forgeOrigins, isForgeSource } from "./forges.js";
 import { missingOriginsOf } from "./net.js";
 import { parseSourceInput } from "./sources.js";
 import { getSettings, withStateLock } from "./store.js";
+import { MIN_RELEASE_AGE_MAX_DAYS, checkMinReleaseAge } from "./hold.js";
 
 export const MCP_SETTINGS_KEY = "mcpSettings";
 export const MCP_RECONNECT_ALARM = "mcp-reconnect";
@@ -50,10 +51,14 @@ export const DEFAULT_MCP_SETTINGS = Object.freeze({
   allowMutations: false,
 });
 
+// port as a number when it is a whole number from 1024 to 65535 (also as text,
+// from the Options field). Throws code MCP_PORT_INVALID, naming the value, otherwise.
 export function validatePort(port) {
   const n = typeof port === "string" && port.trim() !== "" ? Number(port) : port;
   if (!Number.isInteger(n) || n < MIN_PORT || n > MAX_PORT) {
-    throw new Error(`MCP port must be an integer between ${MIN_PORT} and ${MAX_PORT}`);
+    const error = new Error(`MCP port: not a whole number from ${MIN_PORT} to ${MAX_PORT}: ${JSON.stringify(port) ?? String(port)}`);
+    error.code = "MCP_PORT_INVALID";
+    throw error;
   }
   return n;
 }
@@ -64,17 +69,13 @@ export function generateMcpToken() {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+// Only an absent port becomes the default. An invalid one is kept as stored, so
+// Options can show and repair it; validatePort refuses it wherever it is used.
 export function normalizeMcpSettings(raw) {
   const obj = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
-  let port = MCP_DEFAULT_PORT;
-  try {
-    if (obj.port !== undefined) port = validatePort(obj.port);
-  } catch {
-    port = MCP_DEFAULT_PORT;
-  }
   return {
     enabled: !!obj.enabled,
-    port,
+    port: obj.port === undefined ? MCP_DEFAULT_PORT : obj.port,
     token: typeof obj.token === "string" ? obj.token : "",
     allowMutations: !!obj.allowMutations,
   };
@@ -92,6 +93,7 @@ export function setMcpSettings(patch) {
     if ("enabled" in patch) next.enabled = !!patch.enabled;
     if ("allowMutations" in patch) next.allowMutations = !!patch.allowMutations;
     if ("port" in patch) next.port = validatePort(patch.port);
+    if (patch.enabled) validatePort(next.port);
     if ("token" in patch) {
       if (typeof patch.token !== "string") throw new Error("MCP token must be a string");
       next.token = patch.token;
@@ -308,7 +310,7 @@ export const MCP_TOOLS = Object.freeze([
     inputSchema: {
       type: "object",
       properties: {
-        days: { type: "integer", minimum: 0, maximum: 365, description: "Number of days (0-365)." },
+        days: { type: "integer", minimum: 0, maximum: MIN_RELEASE_AGE_MAX_DAYS, description: `Number of days (0-${MIN_RELEASE_AGE_MAX_DAYS}).` },
       },
       required: ["days"],
       additionalProperties: false,
@@ -686,10 +688,7 @@ export async function dispatchTool(name, args = {}, deps = DEFAULT_DISPATCH_DEPS
       return { key, template };
     }
     case "set_min_release_age": {
-      const days = args && args.days;
-      if (!Number.isInteger(days) || days < 0 || days > 365) {
-        throw new Error("days must be an integer between 0 and 365");
-      }
+      const days = checkMinReleaseAge(args && args.days);
       await d.setMinReleaseAge(days);
       return { minReleaseAgeDays: days };
     }
@@ -894,6 +893,20 @@ export function createMcpBridge(overrides = {}) {
       return status();
     }
 
+    let port;
+    try {
+      port = validatePort(mcp.port);
+    } catch (e) {
+      // No retry: only a settings change repairs the port, and that syncs again.
+      generation++;
+      closeSocket();
+      state = "disconnected";
+      lastError = e.message;
+      emitStatus();
+      await clearAlarm();
+      return status();
+    }
+
     await ensureAlarm();
 
     if (!forceReconnect && ws && (ws.readyState === 0 || ws.readyState === 1) && state !== "disabled") {
@@ -906,7 +919,7 @@ export function createMcpBridge(overrides = {}) {
     lastError = null;
     emitStatus();
 
-    const url = `ws://127.0.0.1:${mcp.port}/extainium-mcp`;
+    const url = `ws://127.0.0.1:${port}/extainium-mcp`;
     let socket;
     try {
       socket = new WebSocketCtor(url);
@@ -947,7 +960,7 @@ export function createMcpBridge(overrides = {}) {
 
     socket.onerror = () => {
       if (gen !== generation || socket !== ws) return;
-      lastError = `Unable to reach local MCP adapter on 127.0.0.1:${mcp.port}`;
+      lastError = `Unable to reach local MCP adapter on 127.0.0.1:${port}`;
       emitStatus();
     };
 
