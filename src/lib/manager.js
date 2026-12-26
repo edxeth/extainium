@@ -597,7 +597,7 @@ async function checkRepoNow(key) {
     throw e;
   }
   if (res.rate) await chrome.storage.local.set({ rateLimit: res.rate });
-  return patchRepo(key, {
+  return patchReleaseRecord(key, {
     latestNotes: notesOf(record, res.releases),
     releases: res.releases.map(({ notes, ...r }) => r),
     pages: res.pages.map(({ releases, ...p }) => ({ ...p, count: releases.length })),
@@ -645,7 +645,7 @@ async function checkForgeNow(key, record) {
     if (e.neededOrigins) await rememberOrigins(key, e.neededOrigins);
     throw e;
   }
-  return patchRepo(key, {
+  return patchReleaseRecord(key, {
     // As a GitHub check: only the selected release's notes are kept (notesOf).
     latestNotes: notesOf(record, res.releases),
     releases: res.releases.map(({ notes, ...r }) => r),
@@ -670,7 +670,7 @@ async function checkCustomNow(key, record) {
   }
   const firstAsset = res.releases[0] && res.releases[0].assets[0];
   const template = record.template || (firstAsset ? firstAsset.name : null);
-  return patchRepo(key, {
+  return patchReleaseRecord(key, {
     latestNotes: notesOf({ ...record, template }, res.releases),
     releases: res.releases.map(({ notes, ...r }) => r),
     template,
@@ -1353,10 +1353,25 @@ export const setPrereleases = operation(async (key, includePrereleases) => {
   }
 });
 
+// Older installs have no publication date. Use the first observed matching
+// release as a baseline, either on opt-in or after the first successful check.
+function patchReleaseRecord(key, patch) {
+  return updateRepo(key, (record) => {
+    const next = { ...record, ...patch };
+    const installed = next.installed;
+    if (!next.trackRolling || !installed?.tag || installed.publishedAt) return next;
+    const latest = latestFor(next);
+    if (latest?.asset && latest.tag === installed.tag && Number.isFinite(Date.parse(latest.release.publishedAt))) {
+      next.installed = { ...installed, publishedAt: latest.release.publishedAt };
+    }
+    return next;
+  });
+}
+
 export const setTrackRolling = operation(async (key, trackRolling) => {
   if (typeof trackRolling !== "boolean") throw new Error(`set rolling tag tracking of ${key}: not true/false: ${trackRolling}`);
   await requireGithub(key, `set rolling tag tracking of ${key}`);
-  const r = await patchRepo(key, { trackRolling });
+  const r = await patchReleaseRecord(key, { trackRolling });
   await refreshBadge();
   return r;
 });
@@ -2477,7 +2492,7 @@ async function installReleaseNow(key, record, tag, onProgress = () => {}, { acce
   onProgress("Handing the CRX to the browser…");
   const { token } = await handOff(crx, {
     repoKey: key, extensionId, manifest,
-    installed: { tag: release.tag, digest: asset.digest, version: manifest.version, ...(record.trackRolling && release.publishedAt ? { publishedAt: release.publishedAt } : {}) },
+    installed: { tag: release.tag, digest: asset.digest, version: manifest.version, ...(release.publishedAt ? { publishedAt: release.publishedAt } : {}) },
     claim: { key, keyPkcs8, change: { tag: release.tag, asset: asset.name } },
   });
   return { extensionId, version: manifest.version, name: manifest.name, token };
