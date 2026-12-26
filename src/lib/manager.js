@@ -3060,8 +3060,9 @@ function restoredSeen(current, backup) {
 // Imports a backup (validated as a whole first). A stored signing key is never
 // replaced: a backup key that differs is reported in conflicts and the current
 // key, ID and installation stay. Tracked repos take the backup's template,
-// pre-release setting and Pause updates (tracked store and update-URL
-// records keep their state). A backup with settings sets the minimum release age. One record follows an extension ID (as in
+// pre-release setting, Pause updates and, when it names it (older backups do
+// not), rolling tag tracking (tracked store and update-URL records keep their
+// state). A backup with settings sets the minimum release age. One record follows an extension ID (as in
 // addSourceRecordNow): a backup record of an ID that an existing or earlier
 // imported record follows is skipped with a warning. Which records are
 // imported is decided first, before any key moves. A key lives in one place:
@@ -3102,6 +3103,7 @@ export const importBackup = originOperation(async (text) => {
           template: rec.template,
           includePrereleases: rec.includePrereleases,
           paused: !!rec.paused,
+          ...(rec.trackRolling === undefined ? {} : { trackRolling: rec.trackRolling }),
           // Notes a tracked repo fetched are newer than the backup's.
           latestNotes: base.latestNotes ?? rec.latestNotes ?? null,
           extensionId: base.extensionId ?? (kept ? kept.keptId : rec.extensionId),

@@ -7,8 +7,9 @@ import { packCrx3 } from "../src/lib/crx.js";
 import {
   confirmIdentityChange, exportBackup, importBackup, installRelease, setPrereleases, setTemplate, trackedView,
 } from "../src/lib/manager.js";
-import { makeBackup, newForgeRecord, newRecord, newSourceRecord, parseBackup } from "../src/lib/store.js";
+import { makeBackup, newCustomSourceRecord, newForgeRecord, newRecord, newSourceRecord, parseBackup } from "../src/lib/store.js";
 import { fakeChrome, fakeGithub, v1Backup } from "./helpers/fake-chrome.js";
+import { fakeForge, forgejoApiRelease } from "./helpers/fake-forge.js";
 
 const pkcs8 = () => nodeCrypto.generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "der" }).toString("base64");
 const v1Record = (extra = {}) => ({
@@ -152,7 +153,11 @@ const installed = fc.option(fc.record({
   tag: fc.option(fc.string({ maxLength: 20 }), { nil: null }),
   digest: fc.option(hex64.map((h) => "sha256:" + h), { nil: null }),
   version: fc.string({ maxLength: 64 }),
-}).map((i) => ({ ...i })), { nil: null });
+  // Optional: when the installed rolling build was published.
+  publishedAt: fc.date({ min: new Date(0), max: new Date("2100-01-01T00:00:00Z"), noInvalidDate: true }).map((d) => d.toISOString()),
+}, { requiredKeys: ["tag", "digest", "version"] }).map((i) => ({ ...i })), { nil: null });
+// Rolling tag tracking: on, off, or never set (off for GitHub and forge records).
+const trackRolling = fc.constantFrom(true, false, undefined);
 // Optional since the access review: the access of the confirmed package.
 const accessText = fc.string({ maxLength: 30 });
 const lastAccess = fc.option(fc.record({
@@ -171,6 +176,7 @@ const record = fc.record({
   // Optional in version 4: the notes kept of the selected release (review F6).
   latestNotes: notes,
   lastAccess,
+  trackRolling,
 });
 const lowerKey = (r) => `${r.owner}/${r.repo}`.toLowerCase();
 const records = fc.uniqueArray(record, { maxLength: 5, selector: lowerKey });
@@ -196,12 +202,25 @@ const forgeRecord = fc.tuple(
   fc.constantFrom("gitlab.com", "codeberg.org", "git.example.org", "code.example.net:8443"),
   fc.array(segment, { minLength: 2, maxLength: 4 }),
   fc.record({ template: fc.option(template, { nil: null }), includePrereleases: fc.boolean(), extensionId: fc.option(id, { nil: null }), installed, addedAt: fc.integer({ min: 0, max: 2 ** 45 }),
-    paused: fc.boolean(), latestNotes: notes, lastAccess }),
+    paused: fc.boolean(), latestNotes: notes, lastAccess, trackRolling }),
 ).map(([source, host, parts, rest]) => ({ source, host, path: (source === "forgejo" ? parts.slice(0, 2) : parts).join("/"), ...rest }))
   .filter((f) => !/\.git$/i.test(f.path) && !["-", "api", "admin", "assets", "explore", "groups", "help", "projects", "search", "users", "uploads", "dashboard", "oauth",
     "attachments", "avatars", "notifications", "org", "repo", "user", "login"].includes(f.path.split("/")[0].toLowerCase()));
 const forgeKeyOf = (f) => `${f.source}:${f.host}/${f.path}`.toLowerCase();
 const forgeRecords = fc.uniqueArray(forgeRecord, { maxLength: 4, selector: forgeKeyOf });
+// Version 6: custom URL records (key "custom:<https URL>"), a package URL
+// ("direct") or a JSON one ("json"); rolling tag tracking is on or off, never unset.
+const customRecord = fc.tuple(
+  fc.constantFrom("example.com", "dl.example.org:8443"),
+  fc.stringMatching(/^[A-Za-z0-9_~-]{1,8}$/),
+  fc.constantFrom([".crx", "direct"], [".zip", "direct"], [".json", "json"], ["", "json"]),
+  fc.constantFrom("", "?channel=beta", "?a=1&b=2"),
+  fc.record({ name: fc.option(fc.string({ maxLength: 200 }), { nil: null }), versionPath: fc.constantFrom(null, "release.tag"), urlPath: fc.constantFrom(null, "release.url"),
+    template: fc.option(template, { nil: null }), includePrereleases: fc.boolean(), extensionId: fc.option(id, { nil: null }), installed, addedAt: fc.integer({ min: 0, max: 2 ** 45 }),
+    paused: fc.boolean(), latestNotes: notes, lastAccess, trackRolling: fc.boolean() }),
+).map(([host, file, [ext, mode], query, rest]) => ({ source: "customUrl", url: `https://${host}/${file}${ext}${query}`, mode, ...rest }));
+const customKeyOf = (c) => `custom:${c.url}`;
+const customRecords = fc.uniqueArray(customRecord, { maxLength: 3, selector: customKeyOf });
 // Keys for some tracked repos and for some repos that are no longer tracked (retained).
 const backupInput = fc.tuple(records, fc.array(fc.tuple(name, name), { maxLength: 2 }), fc.array(fc.nat(), { maxLength: 10 }), fc.array(fc.nat(), { maxLength: 3 }))
   .map(([recs, retained, picks, filePicks]) => {
@@ -212,25 +231,31 @@ const backupInput = fc.tuple(records, fc.array(fc.tuple(name, name), { maxLength
   });
 
 // Item 5: version 3 adds the file keys; version 4 (sources contract) the CWS
-// and update-URL records; version 5 the GitLab and Forgejo records with their signing keys.
+// and update-URL records; version 5 the GitLab and Forgejo records with their
+// signing keys; version 6 the custom URL records with theirs.
 test("property: a generated valid backup round-trips through export and parse", async () => {
   await fc.assert(
-    fc.asyncProperty(backupInput, sourceRecords, settings, forgeRecords, fc.array(fc.nat(), { maxLength: 4 }), async ({ recs, keys: repoKeys, fileKeys }, srcs, set, forgeList, picks) => {
+    fc.asyncProperty(backupInput, sourceRecords, settings, forgeRecords, fc.array(fc.nat(), { maxLength: 4 }), customRecords, fc.array(fc.nat(), { maxLength: 3 }), async ({ recs, keys: repoKeys, fileKeys }, srcs, set, forgeList, picks, customList, customPicks) => {
       // Some forge projects are tracked, others only have a retained key.
       const forges = forgeList.filter((f, i) => (picks[i] ?? 0) % 3 !== 2);
       const keys = { ...repoKeys };
       forgeList.forEach((f, i) => { if (picks[i] !== undefined && picks[i] % 3) keys[forgeKeyOf(f)] = KEY_POOL[picks[i] % KEY_POOL.length]; });
-      const exported = makeBackup([...recs, ...srcs, ...forges], keys, new Date(0), fileKeys, set);
-      // User decision: version 5 only with forge records or forge keys, else version 4 without forges.
-      const hasForge = forges.length > 0 || Object.keys(keys).some((k) => k.includes(":"));
-      assert.equal(exported.version, hasForge ? 5 : 4);
+      const customs = customList.filter((c, i) => (customPicks[i] ?? 0) % 3 !== 2);
+      customList.forEach((c, i) => { if (customPicks[i] !== undefined && customPicks[i] % 3) keys[customKeyOf(c)] = KEY_POOL[customPicks[i] % KEY_POOL.length]; });
+      const exported = makeBackup([...recs, ...srcs, ...forges, ...customs], keys, new Date(0), fileKeys, set);
+      // User decision: version 6 only with custom URL records or their keys,
+      // version 5 only with forge records or forge keys, else version 4 without either list.
+      const hasCustom = customs.length > 0 || Object.keys(keys).some((k) => k.startsWith("custom:"));
+      const hasForge = hasCustom || forges.length > 0 || Object.keys(keys).some((k) => /^(gitlab|forgejo):/.test(k));
+      assert.equal(exported.version, hasCustom ? 6 : hasForge ? 5 : 4);
       assert.equal("forges" in exported, hasForge);
+      assert.equal("customSources" in exported, hasCustom);
       assert.equal(exported.sources.length, srcs.length);
       // Each forge record's fields as the format lists them; the optional ones only when set.
       if (hasForge) {
         assert.deepEqual(exported.forges, forges.map((f) => ({
           source: f.source, host: f.host, path: f.path, template: f.template, includePrereleases: f.includePrereleases,
-          extensionId: f.extensionId, installed: f.installed, addedAt: f.addedAt,
+          extensionId: f.extensionId, installed: f.installed, addedAt: f.addedAt, trackRolling: f.trackRolling === true,
           ...(f.paused ? { paused: true } : {}), ...(f.latestNotes ? { latestNotes: { ...f.latestNotes } } : {}), ...(f.lastAccess ? { lastAccess: f.lastAccess } : {}),
         })));
       }
@@ -239,6 +264,14 @@ test("property: a generated valid backup round-trips through export and parse", 
       assert.deepEqual(parsed.fileKeys, fileKeys);
       assert.deepEqual(parsed.warnings, []);
       assert.deepEqual(parsed.settings, set);
+      // What decides the rolling comparison comes back as it was in the profile.
+      const rolling = (list) => list.map((r) => [r.trackRolling === true, r.installed]);
+      assert.deepEqual(rolling(parsed.repos.filter((r) => r.owner)), rolling(recs));
+      assert.deepEqual(rolling(parsed.repos.filter((r) => r.host)), rolling(forges));
+      // A custom URL record comes back whole, without its release cache.
+      assert.deepEqual(parsed.repos.filter((r) => r.url), customs.map(({ url, paused, latestNotes, lastAccess: access, ...c }) => ({
+        ...newCustomSourceRecord(url), ...c, ...(paused ? { paused } : {}), ...(latestNotes ? { latestNotes: { ...latestNotes } } : {}), ...(access ? { lastAccess: access } : {}),
+      })));
       assert.deepEqual(makeBackup(parsed.repos, parsed.keys, new Date(0), parsed.fileKeys, parsed.settings), exported);
     }),
     { numRuns: 150 }
@@ -286,10 +319,12 @@ const BAD = {
   repo: ["", 7, "a:b", ["r"]],
   includePrereleases: ["false", 1, null],
   extensionId: ["A".repeat(32), "abc", 5, "q".repeat(32)],
-  installed: ["yes", 3, [], { tag: 1, digest: null, version: "1" }, { tag: null, digest: "md5:00", version: "1" }, { tag: null, digest: null, version: 1 }, { tag: null, digest: null, version: "x".repeat(65) }],
+  installed: ["yes", 3, [], { tag: 1, digest: null, version: "1" }, { tag: null, digest: "md5:00", version: "1" }, { tag: null, digest: null, version: 1 }, { tag: null, digest: null, version: "x".repeat(65) },
+    ...["yesterday", "", 5, null, "2026-01-01T00:00:00Z" + " ".repeat(64)].map((publishedAt) => ({ tag: null, digest: null, version: "1", publishedAt }))],
   addedAt: ["1", null, {}],
   template: ["", 5, "a/b.zip", "ext-{ver}.zip", "x".repeat(201), "a\u0001b"],
   paused: ["true", 1, null],
+  trackRolling: ["true", 1, null],
 };
 const BAD_V1 = { pattern: [5, {}, true], keyPkcs8: [false, 5, "bm90IGEga2V5", "not base64!"] };
 const BAD_KEYS = [["Bad Name", null], ["o/r/x", null], [null, "bm90IGEga2V5"], [null, "%%%"], [null, 5]];
@@ -395,7 +430,7 @@ test("a backup with a Codeberg record is format 5 with forges and keys, and rest
   const backup = JSON.parse(text);
   assert.equal(backup.version, 5);
   assert.deepEqual(backup.forges.map(({ addedAt, ...f }) => f), [{
-    source: "forgejo", host: "codeberg.org", path: "o/r", template: "y-{version}.crx", includePrereleases: false, extensionId: "d".repeat(32), installed: null,
+    source: "forgejo", host: "codeberg.org", path: "o/r", template: "y-{version}.crx", includePrereleases: false, extensionId: "d".repeat(32), installed: null, trackRolling: false,
     paused: true, latestNotes: NOTES, lastAccess: { ...ACCESS, extensionId: "d".repeat(32) },
   }]);
   assert.equal(backup.keys["forgejo:codeberg.org/o/r"], KEY_POOL[0]);
@@ -417,4 +452,109 @@ test("a backup whose only forge data is a retained forge signing key is format 5
   const backup = JSON.parse(await exportBackup());
   assert.deepEqual([backup.version, backup.forges, backup.keys["gitlab:gitlab.com/g/p"]], [5, [], KEY_POOL[1]]);
   assert.equal((await parseBackup(JSON.stringify(backup))).keys["gitlab:gitlab.com/g/p"], KEY_POOL[1]);
+});
+
+// ---- Format 6 (user decision 2026-12-26): only when the backup holds custom URL data; rolling tag tracking ----
+
+const CUSTOM_URL = "https://example.com/ext/latest.json";
+const [GH, CB, CU] = ["o/r", "forgejo:codeberg.org/o/r", `custom:${CUSTOM_URL}`];
+const ROLLING_IDS = { [GH]: "a".repeat(32), [CB]: "d".repeat(32), [CU]: "e".repeat(32) };
+const INSTALLED = { tag: "nightly", digest: null, version: "1.0", publishedAt: "2026-06-01T00:00:00Z" };
+// A browser that runs version 1.0 of three extensions, whose GitHub, Codeberg
+// and custom URL sources all republished their "nightly" build (no digest) a
+// day after INSTALLED. records: tracked with these fields each, or none.
+function rollingBrowser(records = null) {
+  const env = fakeChrome({ extensions: Object.values(ROLLING_IDS).map((id) => ({ id, version: "1.0", name: "Example", enabled: true })) });
+  env.store.schema = 2;
+  for (const host of ["codeberg.org", "example.com"]) env.granted.add(`https://${host}/*`);
+  const publishedAt = "2026-06-02T00:00:00Z";
+  fakeGithub([{ tag: "nightly", publishedAt, assets: [{ name: "ext.crx", bytes: new Uint8Array(1) }] }]);
+  fakeForge({
+    api: "https://codeberg.org/api/v1/repos/o/r/releases",
+    pages: [[forgejoApiRelease({ tag: "nightly", publishedAt, assets: [{ name: "ext.crx" }] })]],
+    files: { [CUSTOM_URL]: () => new Response(JSON.stringify({ version: "nightly", url: "https://example.com/ext/ext.crx", published_at: publishedAt })) },
+  });
+  for (const r of records ? [newRecord("o", "r"), newForgeRecord("forgejo", "codeberg.org", "o/r"), newCustomSourceRecord(CUSTOM_URL)] : []) {
+    const key = r.source === "customUrl" ? CU : r.source ? CB : GH;
+    env.store[`repo:${key}`] = { ...r, template: "ext.crx", extensionId: ROLLING_IDS[key], installed: INSTALLED, ...records };
+  }
+  return env;
+}
+const states = async () => Object.fromEntries((await trackedView()).map((v) => [v.key, v.state]));
+const every = (value) => ({ [GH]: value, [CB]: value, [CU]: value });
+const rollingOf = (env) => Object.fromEntries([GH, CB, CU].map((k) => [k, env.store[`repo:${k}`].trackRolling]));
+
+test("after a restore a republished rolling build is an update where rolling tracking was on, and none where it was off", async () => {
+  for (const [trackRolling, state] of [[true, "update"], [false, "current"]]) {
+    rollingBrowser({ trackRolling });
+    const text = await exportBackup();
+    assert.equal(JSON.parse(text).version, 6);
+    const env = rollingBrowser();
+    const { count, errors, warnings } = await importBackup(text);
+    assert.deepEqual({ count, errors, warnings }, { count: 3, errors: [], warnings: [] });
+    assert.deepEqual(rollingOf(env), every(trackRolling));
+    for (const k of [GH, CB, CU]) assert.deepEqual(env.store[`repo:${k}`].installed, INSTALLED, k);
+    assert.deepEqual(await states(), every(state));
+  }
+});
+
+test("import over tracked records takes the backup's rolling setting; a backup from before that setting keeps theirs", async () => {
+  rollingBrowser({ trackRolling: false });
+  const text = await exportBackup();
+  const env = rollingBrowser({ trackRolling: true });
+  await importBackup(text);
+  assert.deepEqual(rollingOf(env), every(false));
+
+  const legacy = JSON.parse(text);
+  for (const r of [...legacy.repos, ...legacy.forges]) {
+    delete r.trackRolling;
+    delete r.installed.publishedAt;
+  }
+  delete legacy.customSources;
+  const older = rollingBrowser({ trackRolling: true });
+  assert.equal((await importBackup(JSON.stringify({ ...legacy, version: 5 }))).count, 2);
+  assert.deepEqual(rollingOf(older), every(true));
+});
+
+test("a backup whose only custom URL data is a retained signing key is format 6 and restores the key", async () => {
+  const env = holdProfile();
+  env.store[`key:${CU}`] = KEY_POOL[2];
+  const text = await exportBackup();
+  const backup = JSON.parse(text);
+  assert.deepEqual([backup.version, backup.forges, backup.customSources], [6, [], []]);
+  const fresh = holdProfile();
+  await importBackup(text);
+  assert.ok(fresh.store[`key:${CU}`] === KEY_POOL[2], "the retained key is restored");
+});
+
+// A custom URL's JSON names any text as its date, and a server's ETag is no
+// digest: neither may make the whole backup, with its keys, unreadable.
+test("an installed build with an unreadable date or a digest that is not SHA-256 is exported without them, and the backup imports", async () => {
+  rollingBrowser({ installed: { ...INSTALLED, digest: "etag:abc", publishedAt: "yesterday" } });
+  const { repos } = await parseBackup(await exportBackup());
+  assert.deepEqual(repos.map((r) => r.installed), Array(3).fill({ tag: "nightly", digest: null, version: "1.0" }));
+});
+
+test("a version 6 backup with a malformed custom entry or key is refused naming it; version 5 knows no custom keys", async () => {
+  const base = { format: "extainium-backup", version: 6, exportedAt: "2026-12-26T00:00:00.000Z", repos: [], sources: [], forges: [], keys: {}, fileKeys: {} };
+  const ok = { url: CUSTOM_URL, name: null, versionPath: null, urlPath: null, template: null, includePrereleases: false, extensionId: null, installed: null, addedAt: 1, trackRolling: true };
+  const read = (extra) => parseBackup(JSON.stringify({ ...base, ...extra }));
+  for (const [entry, re] of [
+    [null, /customSources #1: not an object/],
+    [{ ...ok, url: 5 }, /customSources #1: url/],
+    [{ ...ok, url: "http://example.com/a.crx" }, /customSources #1: url/],
+    [{ ...ok, url: "https://user:pw@example.com/a.crx" }, /customSources #1: url/],
+    [{ ...ok, url: "https://EXAMPLE.com/a.crx" }, /customSources #1: url/],
+    [{ ...ok, name: 5 }, /customSources #1 \(custom:.*\): name/],
+    [{ ...ok, versionPath: 5 }, /customSources #1 \(custom:.*\): versionPath/],
+    [{ ...ok, urlPath: {} }, /customSources #1 \(custom:.*\): urlPath/],
+    [{ ...ok, trackRolling: "no" }, /customSources #1 \(custom:.*\): trackRolling/],
+    [{ ...ok, template: "a/b" }, /customSources #1 \(custom:.*\): template/],
+  ]) await assert.rejects(read({ customSources: [entry] }), re, JSON.stringify(entry));
+  await assert.rejects(read({ customSources: [ok, ok] }), /customSources #2 \(custom:.*\): listed twice/);
+  await assert.rejects(read({}), /customSources is not a list/);
+  for (const k of ["custom:http://example.com/a.crx", "custom:https://EXAMPLE.com/a.crx", `json:${CUSTOM_URL}`]) {
+    await assert.rejects(read({ customSources: [], keys: { [k]: KEY_POOL[0] } }), /keys: invalid/, k);
+  }
+  await assert.rejects(read({ version: 5, keys: { [CU]: KEY_POOL[0] } }), /keys: invalid/);
 });
