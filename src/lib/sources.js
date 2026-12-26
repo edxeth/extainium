@@ -11,6 +11,7 @@
 
 import { isExtensionVersion, parseRepo } from "./releases.js";
 import { parseForgeInput } from "./forges.js";
+import { parseCustomSourceInput } from "./custom-source.js";
 import { readEntry } from "./zip.js";
 
 export const CWS_UPDATE_URL = "https://clients2.google.com/service/update2/crx";
@@ -163,6 +164,8 @@ export function parseSourceInput(text) {
   if (/^[a-z]{32}$/i.test(raw)) throw new Error(`parse source: "${raw}" is not an extension ID: an ID has 32 letters a-p`);
   const forge = parseForgeInput(raw);
   if (forge) return forge;
+  const custom = parseCustomSourceInput(raw);
+  if (custom) return custom;
   let url = null;
   try {
     url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : "https://" + raw);

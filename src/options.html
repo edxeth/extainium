@@ -54,7 +54,7 @@
           <input type="text" id="addInput" aria-describedby="addHint addStatus" placeholder="owner/repo, link or store ID" autocapitalize="off" autocomplete="off" spellcheck="false" enterkeyhint="go" required>
           <button class="btn primary">Add</button>
         </div>
-        <p id="addHint" class="hint field-hint">owner/repo, a GitHub, GitLab, Codeberg, Chrome Web Store or Microsoft Edge Add-ons link, or a Chrome Web Store ID. Nothing is tracked before you confirm.</p>
+        <p id="addHint" class="hint field-hint">owner/repo, a GitHub, GitLab, Codeberg, Chrome Web Store, Microsoft Edge Add-ons, or <code>custom:https://…</code> link, or a Chrome Web Store ID. Nothing is tracked before you confirm.</p>
         <p id="addStatus" class="inline-status"></p>
       </form>
       <section id="addPreview" class="card preview" aria-labelledby="previewTitle" hidden></section>
@@ -82,6 +82,20 @@
     </div>
 
     <div id="panelInstalled" class="panel" role="tabpanel" aria-labelledby="tabInstalled" hidden>
+      <section class="group profiles-bar" aria-labelledby="profilesHeading">
+        <h2 id="profilesHeading">Extension profiles</h2>
+        <p class="hint">Save the current set of enabled extensions as a named profile and switch with one click (Extainium and browser-locked extensions are never disabled).</p>
+        <div class="field">
+          <select id="profileSelect" aria-label="Saved profile"><option value="">Choose a profile…</option></select>
+          <button type="button" id="profileApply" class="btn primary">Apply</button>
+          <button type="button" id="profileDelete" class="btn">Delete</button>
+        </div>
+        <form id="profileSaveForm" class="field" style="margin-block-start:8px;">
+          <input type="text" id="profileName" placeholder="Profile name (e.g. Everyday, Dev, Minimal)" maxlength="48" autocomplete="off" required>
+          <button type="submit" class="btn">Save current</button>
+        </form>
+        <p id="profileStatus" class="inline-status"></p>
+      </section>
       <div class="installed-bar">
         <p id="installedInfo" class="meta"></p>
         <button id="trackAllUnmanaged" class="btn" hidden>Track all unmanaged</button>
@@ -174,6 +188,20 @@
           <p id="vtKeyStatus" class="inline-status"></p>
         </form>
         <p class="hint">VirusTotal is off by default. Saving a key does not start a lookup. Choose Check VirusTotal on a card to send the installed package’s SHA-256 hash, not the file.</p>
+      </section>
+
+      <section class="group" aria-labelledby="forgeTokenHeading">
+        <h2 id="forgeTokenHeading">GitLab / Forgejo tokens</h2>
+        <form id="forgeTokenForm">
+          <label for="forgeTokenHost" class="label">Instance host (e.g. gitlab.com or codeberg.org)</label>
+          <div class="field">
+            <input type="text" id="forgeTokenHost" placeholder="gitlab.com" autocapitalize="off" autocomplete="off" spellcheck="false">
+            <input type="password" id="forgeTokenValue" placeholder="Personal access token (empty to remove)" autocomplete="off">
+            <button class="btn">Save</button>
+          </div>
+          <p id="forgeTokenStatus" class="inline-status"></p>
+        </form>
+        <p class="hint">Optional per-host tokens for private GitLab or Forgejo/Gitea repositories and higher API rate limits. Stored locally only.</p>
       </section>
 
       <section class="group" aria-labelledby="backupHeading">

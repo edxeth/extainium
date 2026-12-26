@@ -84,6 +84,12 @@
     content: ""; inline-size: 16px; block-size: 16px; border: 2px solid currentColor;
     border-inline-end-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite;
   }
+  .quick-section { display: grid; gap: 8px; }
+  .quick-head { display: flex; gap: 6px; align-items: center; }
+  .quick-head input { flex: 1 1 auto; min-inline-size: 0; font-size: var(--fs-xs); padding: 6px 10px; }
+  .quick-head select { flex: 0 1 120px; font-size: var(--fs-xs); padding: 6px 8px; }
+  .quick-toggle { inline-size: 18px; block-size: 18px; accent-color: var(--accent); cursor: pointer; flex: none; }
+  .quick-row.is-disabled .row-text { opacity: 0.6; }
   @media (prefers-reduced-motion: reduce) { .pop button[aria-busy="true"]::before { animation-duration: 2.4s; } }
 </style>
 </head>
@@ -105,6 +111,13 @@
   <button id="addPage" hidden></button>
   <p id="emptyHint" class="hint" hidden>Track a GitHub repo or a Chrome Web Store extension in Extainium to see its updates here.</p>
   <ul id="updates" class="rows" aria-label="Updates and items to review"></ul>
+  <section id="quickSection" class="quick-section" aria-label="Quick toggles">
+    <div class="quick-head">
+      <input type="search" id="quickFilter" placeholder="Quick toggle extensions…" autocomplete="off" spellcheck="false" aria-label="Filter extensions to toggle">
+      <select id="quickProfile" aria-label="Switch extension profile" hidden><option value="">Profile…</option></select>
+    </div>
+    <ul id="quickList" class="rows" aria-label="Installed extensions"></ul>
+  </section>
   <div id="error" class="error error-box" role="alert"></div>
   <div class="actions">
     <button id="updateAll" class="primary" hidden>Update all</button>

@@ -47,7 +47,7 @@ function entryOf(record, name) {
 }
 
 // True when the entry would carry one of secrets (non-empty texts: the
-// GitHub token, signing keys), as written or percent-decoded in its update URL.
+// GitHub token, forge tokens, signing keys), as written or percent-decoded in its update URL.
 function carries(entry, secrets) {
   const texts = Object.values(entry).filter((v) => typeof v === "string");
   if (entry.updateUrl) {
@@ -73,7 +73,7 @@ function redact(key, secrets) {
 
 // The list of records (store records of any source): { list, omitted }.
 // nameOf(record): the name shown for it (a string) or null; secrets: texts
-// that must never be in a list (the token, the signing keys); now: the export
+// that must never be in a list (the tokens, the signing keys); now: the export
 // time. An entry that carries a secret, or credentials in its update URL (a
 // record restored from a backup can have them), or that the import would
 // refuse (checkListEntry), is left out: omitted lists [{ key, reason:
@@ -83,6 +83,11 @@ export function makeShareList(records, { nameOf = () => null, secrets = [], now 
   const entries = [];
   const omitted = [];
   for (const r of records) {
+    // Custom sources are not shareable. Even the record key contains the full URL.
+    if (r.source === "customUrl") {
+      omitted.push({ key: "Custom URL", reason: hasCredentials(r.url) ? "credentials" : "invalid" });
+      continue;
+    }
     const name = nameOf(r);
     const entry = entryOf(r, typeof name === "string" && name ? name.slice(0, NAME_MAX) : null);
     const key = repoKey(r);

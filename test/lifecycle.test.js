@@ -56,7 +56,7 @@ test("an install the browser has not confirmed leaves the update pending; onInst
   await browserInstalls(env, key.id, "1.0");
   [view] = await trackedView();
   assert.equal(view.state, "current");
-  assert.deepEqual(view.record.installed, { tag: "v1", digest: sha256(crx), version: "1.0" });
+  assert.deepEqual(view.record.installed, { tag: "v1", digest: sha256(crx), version: "1.0", publishedAt: "2026-01-01T00:00:00Z" });
   assert.equal(env.badge, "");
   assert.deepEqual(env.removed, [1], "the CRX copy is deleted after the confirmed install");
 });

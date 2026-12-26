@@ -1,8 +1,8 @@
 // net.js fetchFrom's hop rules, checked against an independent model of them:
 // a URL is requested only when it is https and its host is approved; a
-// redirect is followed only to a destination webRequest reports; the
-// Authorization header reaches only the first URL's origin, until the first
-// hop to another origin. And each redirect event belongs to its own request.
+// redirect is followed only to a destination webRequest reports; a credential
+// header (Authorization, GitLab's PRIVATE-TOKEN) reaches only the first URL's
+// origin, until the first hop to another origin. And each redirect event belongs to its own request.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -24,7 +24,7 @@ const caseArb = fc.record({
   hops: fc.array(hopArb, { minLength: 0, maxLength: 6 }),
   granted: fc.subarray(HOSTS),
   anyHttps: fc.boolean(),
-  headerName: fc.constantFrom("Authorization", "authorization", "AUTHORIZATION"),
+  headerName: fc.constantFrom("Authorization", "authorization", "AUTHORIZATION", "PRIVATE-TOKEN", "private-token", "Private-Token"),
   asHeaders: fc.boolean(),
 });
 
@@ -60,8 +60,9 @@ test("fetchFrom requests only approved https hops, follows only reported redirec
     let id = 0;
     globalThis.fetch = async (input, init = {}) => {
       const url = String(input);
-      const auth = new Headers(init.headers || {}).get("authorization");
-      sent.push([url, auth === "Bearer t0k"]);
+      const headers = new Headers(init.headers || {});
+      assert.equal(headers.get("accept"), "x", "the other headers go to every hop");
+      sent.push([url, [...headers.values()].some((v) => v.includes("t0k"))]);
       const i = urls.indexOf(url);
       assert.notEqual(i, -1, `not a URL of the chain: ${url}`);
       if (i === urls.length - 1) return new Response("done", { status: 200 });

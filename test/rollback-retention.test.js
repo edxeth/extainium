@@ -81,6 +81,26 @@ test("the installed build survives a cancelled and a successful update and can b
   assert.equal(sha256(env.handedOff.at(-1)), BUILDS.A.hash);
 });
 
+test("rolling back a same-version build without a digest still offers the newer publication", async () => {
+  const env = setup();
+  env.store["repo:o/r"].trackRolling = true;
+  const publish = async (build, publishedAt) => {
+    fakeGithub([{ tag: "nightly", publishedAt, assets: [{ name: "example.crx", bytes: BUILDS[build].crx }] }]);
+    await manager.checkRepo(K);
+    await attempt("nightly");
+    await accept(env, build);
+  };
+  await publish("B", "2026-01-01T00:00:00Z");
+  const [older] = await manager.listRollbackBuilds(K);
+  await publish("B2", "2026-02-01T00:00:00Z");
+  assert.equal((await manager.trackedView())[0].state, "current");
+  await manager.installRollback(K, older.id);
+  await accept(env, "B");
+  await manager.checkRepo(K);
+  assert.equal((await manager.trackedView())[0].state, "update");
+  assert.equal(env.store["repo:o/r"].installed.publishedAt, "2026-01-01T00:00:00Z");
+});
+
 test("a build saved after the clock was set back is cached, beside the installed one", async () => {
   const save = (crxHash, cachedAt, keepCrxHash) => saveRollbackBuild({ repoKey: K, extensionId: id, version: "1.0", crxHash, bytes: new Uint8Array([1]), cachedAt, keepCrxHash });
   await save("installed", 100);

@@ -67,11 +67,15 @@ async function reportedHop(watch) {
   return watch.hops[0] ?? null;
 }
 
-// The request headers of init without Authorization, as the Fetch standard
-// sends them after a redirect to another origin.
-function withoutAuthorization(headers = {}) {
+// Request headers that carry a credential: Authorization, and GitLab's
+// PRIVATE-TOKEN, which the Fetch standard does not know as one.
+const CREDENTIAL_HEADERS = new Set(["authorization", "private-token"]);
+
+// The request headers of init without its credentials, for a redirect to
+// another origin.
+function withoutCredentials(headers = {}) {
   const entries = headers instanceof Headers ? [...headers] : Array.isArray(headers) ? headers : Object.entries(headers);
-  return Object.fromEntries(entries.filter(([name]) => name.toLowerCase() !== "authorization"));
+  return Object.fromEntries(entries.filter(([name]) => !CREDENTIAL_HEADERS.has(name.toLowerCase())));
 }
 
 // An HTTP error of host's answer res: status, headers and the unread response
@@ -94,9 +98,9 @@ function httpError(host, res) {
 // whose destination the browser does not report (no webRequest, or no event
 // within redirectTiming.waitMs) is not followed: a chain the browser follows
 // itself could pass an http hop unseen.
-// An Authorization header of init goes only to hops on url's origin: it is
-// dropped from the first hop to another origin on (as the Fetch standard does
-// for a followed redirect).
+// A credential header of init (CREDENTIAL_HEADERS) goes only to hops on url's
+// origin: it is dropped from the first hop to another origin on (as the Fetch
+// standard does with Authorization for a followed redirect).
 export async function fetchFrom(url, init = {}) {
   let request = { credentials: "omit", ...init, redirect: "manual" };
   const host = new URL(url).host;
@@ -121,7 +125,7 @@ export async function fetchFrom(url, init = {}) {
     if (insecure) throw insecure;
     const missing = await missingOriginsOf([originOf(next)]);
     if (missing.length) throw needing(`${host} redirects to ${new URL(next).host}, and there is no host permission for ${missing.join(", ")}`, missing);
-    if (new URL(next).origin !== new URL(current).origin) request = { ...request, headers: withoutAuthorization(request.headers) };
+    if (new URL(next).origin !== new URL(current).origin) request = { ...request, headers: withoutCredentials(request.headers) };
     current = next;
   }
 }
