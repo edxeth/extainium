@@ -7,10 +7,22 @@ import {
   HOLD_ALARM, SWEEP_ALARM, checkAll, confirmOwnInstall, handleExtensionInstalled, handleExtensionUninstalled, noteDownloadChanged, reconcileInstalls, refreshBadge,
   releaseUnusedOrigins, sweepDownloads, trackSelf,
 } from "./lib/manager.js";
-import { getSettings } from "./lib/store.js";
+import { getSettings, INSTALL_PREFIX, REPO_PREFIX } from "./lib/store.js";
+import { MCP_RECONNECT_ALARM, MCP_SETTINGS_KEY, createMcpBridge } from "./lib/mcp-bridge.js";
 
 const ALARM = "check-updates";
 const DEFAULT_PERIOD_MINUTES = 6 * 60;
+const mcpBridge = createMcpBridge({
+  onStatusChange: (status) => {
+    try {
+      const p = chrome.runtime.sendMessage({ type: "mcp-status-changed", status });
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    } catch {
+      // No extension page listening.
+    }
+  },
+});
+const syncMcp = (opts) => step("sync MCP bridge", () => mcpBridge.sync(opts))();
 
 async function ensureAlarm(force = false) {
   const { checkIntervalHours = 6 } = await getSettings();
@@ -65,13 +77,25 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === ALARM) sweep().then(() => reconcile()).then(checkAll);
   else if (alarm.name === SWEEP_ALARM) sweep().then(() => reconcile());
   // A minimum-release-age wait ended: that update counts in the badge now.
-  else if (alarm.name === HOLD_ALARM) step("refresh badge", refreshBadge)();
+  else if (alarm.name === HOLD_ALARM) {
+    mcpBridge.notifyResourceUpdated("extainium://tracked");
+    step("refresh badge", refreshBadge)();
+  } else if (alarm.name === MCP_RECONNECT_ALARM) syncMcp();
 });
 
 // The popup closes while a check runs, so it asks the service worker.
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (msg && msg.type === "check" && fromOwnPage(sender)) {
+  if (!msg || !fromOwnPage(sender)) return undefined;
+  if (msg.type === "check") {
     checkAll().then(sendResponse, (e) => sendResponse({ error: e.message }));
+    return true;
+  }
+  if (msg.type === "mcp-status") {
+    sendResponse(mcpBridge.status());
+    return false;
+  }
+  if (msg.type === "mcp-reconnect") {
+    mcpBridge.sync({ forceReconnect: true }).then(sendResponse, (e) => sendResponse({ error: e.message }));
     return true;
   }
 });
@@ -127,7 +151,35 @@ chrome.permissions.onRemoved.addListener(discovery);
 // installed extensions.
 const listings = step("refresh store listing badges", refreshListingTabs);
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && listingIdentityChanged(changes)) listings();
+  if (area !== "local") return;
+  if (listingIdentityChanged(changes)) listings();
+  if ("settings" in changes || MCP_SETTINGS_KEY in changes || "installBlocked" in changes) mcpBridge.notifyResourceUpdated("extainium://environment");
+  if (MCP_SETTINGS_KEY in changes) syncMcp({ forceReconnect: true });
+  const keys = Object.keys(changes);
+  const reposChanged = keys.some((key) => key.startsWith(REPO_PREFIX));
+  if (reposChanged || keys.some((key) => key.startsWith(INSTALL_PREFIX)) ||
+      "lastCheck" in changes || "settings" in changes || "installBlocked" in changes || "runningCrx" in changes) {
+    mcpBridge.notifyResourceUpdated("extainium://tracked");
+  }
+  if (reposChanged) {
+    mcpBridge.notifyResourceUpdated("extainium://share-list");
+    mcpBridge.notifyResourceUpdated("extainium://installed");
+  }
 });
+function installedChanged() {
+  mcpBridge.notifyResourceUpdated("extainium://installed");
+  mcpBridge.notifyResourceUpdated("extainium://tracked");
+}
+chrome.management.onInstalled.addListener(installedChanged);
+chrome.management.onUninstalled.addListener(installedChanged);
+chrome.management.onEnabled.addListener(installedChanged);
+chrome.management.onDisabled.addListener(installedChanged);
+chrome.permissions.onAdded.addListener(installedChanged);
+chrome.permissions.onRemoved.addListener(installedChanged);
 chrome.management.onInstalled.addListener(listings);
 chrome.management.onUninstalled.addListener(listings);
+
+// Opt-in local MCP bridge: only connects when enabled in Options.
+chrome.runtime.onInstalled.addListener(() => syncMcp());
+chrome.runtime.onStartup.addListener(() => syncMcp());
+syncMcp();

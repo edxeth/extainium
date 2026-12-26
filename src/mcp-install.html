@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en" data-page="mcp-install">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Extainium</title>
+<script src="theme-boot.js"></script>
+<link rel="stylesheet" href="style.css">
+<style>
+  main { max-inline-size: 480px; margin-inline: auto; padding: 24px var(--pad); display: grid; gap: 12px; }
+  main p { overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Install requested over MCP</h1>
+  <p id="key" class="meta"></p>
+  <p id="status" role="status">Starting…</p>
+  <p id="error" class="error" role="alert"></p>
+  <p id="detail" class="meta"></p>
+  <p><a href="options.html">Open Extainium</a></p>
+</main>
+<script type="module" src="mcp-install.js"></script>
+</body>
+</html>

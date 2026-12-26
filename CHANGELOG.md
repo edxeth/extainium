@@ -13,8 +13,9 @@ contributed the new source and update options in
 [#26](https://github.com/edxeth/extainium/pull/26),
 encrypted sync in [#27](https://github.com/edxeth/extainium/pull/27),
 extension profiles, quick toggles and popup search in
-[#28](https://github.com/edxeth/extainium/pull/28), and the security scanner and
-optional VirusTotal checks in [#29](https://github.com/edxeth/extainium/pull/29).
+[#28](https://github.com/edxeth/extainium/pull/28), the security scanner and
+optional VirusTotal checks in [#29](https://github.com/edxeth/extainium/pull/29),
+and the local MCP bridge in [#30](https://github.com/edxeth/extainium/pull/30).
 
 ### Added
 
@@ -54,6 +55,11 @@ optional VirusTotal checks in [#29](https://github.com/edxeth/extainium/pull/29)
 - In **Files & settings**, choose how often to check for updates, from
   hourly to weekly, or select **Manual only**. The default is still every
   six hours. Backups include your choice.
+- Connect a local [MCP client](docs/mcp.md) to check tracked extensions,
+  follow changes and see pending permission reviews. The bridge is off by
+  default. Changes require a separate opt-in, and you still confirm
+  installations in the browser. Uninstall requests open the extension’s
+  removal controls in Options for you to review.
 - In **Installed**, turn extensions on or off and pin them to the popup.
   Search the popup by name or extension ID to switch an unpinned extension.
 - Save the set of enabled extensions as a profile in **Installed**. Apply

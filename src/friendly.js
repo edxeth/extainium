@@ -277,6 +277,8 @@ const SYNC_ERRORS = {
 // friendly(error or message, { retry: label of the retry button }) -> { text, detail }
 export function friendly(err, ctx = {}) {
   const raw = String((err && err.message) || err || "");
+  // mcp-bridge.js validatePort (Files & settings > MCP server)
+  if (err && err.code === "MCP_PORT_INVALID") return { text: "The MCP port is not valid. Enter a whole number from 1024 to 65535 under Local port, then tap Save.", detail: raw };
   if (err?.code === "VT_NETWORK") {
     return { text: "Cannot reach VirusTotal. Check your connection and site access, then try again.", detail: raw };
   }

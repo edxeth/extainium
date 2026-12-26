@@ -199,6 +199,7 @@ async function openOptions({ profiles } = {}) {
   const events = new Map();
   const event = (name) => ({ addListener: (l) => events.set(name, [...(events.get(name) || []), l]) });
   env.emit = (name, ...args) => { for (const l of events.get(name) || []) l(...args); };
+  chrome.runtime.onMessage = event("runtime.onMessage");
   chrome.storage.onChanged = event("storage");
   for (const name of ["onInstalled", "onUninstalled", "onEnabled", "onDisabled"]) chrome.management[name] = event(name);
   for (const name of ["onAdded", "onRemoved"]) chrome.permissions[name] = event(`permissions.${name}`);
