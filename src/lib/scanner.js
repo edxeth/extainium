@@ -293,17 +293,24 @@ export async function lookupVirusTotal(sha256, apiKey, { fetchImpl = fetch } = {
   const hash = String(sha256 || "").trim().toLowerCase();
   if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error("Invalid SHA-256 hash for VirusTotal lookup");
 
-  const res = await fetchImpl(`https://www.virustotal.com/api/v3/files/${hash}`, {
-    method: "GET",
-    credentials: "omit",
-    cache: "no-store",
-    redirect: "error",
-    headers: { "x-apikey": key, Accept: "application/json" },
-  });
+  let res;
+  try {
+    res = await fetchImpl(`https://www.virustotal.com/api/v3/files/${hash}`, {
+      method: "GET",
+      credentials: "omit",
+      cache: "no-store",
+      redirect: "error",
+      headers: { "x-apikey": key, Accept: "application/json" },
+    });
+  } catch (cause) {
+    throw Object.assign(new Error("Cannot reach VirusTotal.", { cause }), { code: "VT_NETWORK" });
+  }
   if (res.status === 404) {
     return { enabled: true, found: false, malicious: 0, suspicious: 0, harmless: 0, undetected: 0, permalink: `https://www.virustotal.com/gui/file/${hash}` };
   }
-  if (!res.ok) throw new Error(`VirusTotal lookup failed: HTTP ${res.status}`);
+  if (!res.ok) {
+    throw Object.assign(new Error(`VirusTotal lookup failed: HTTP ${res.status}`), { code: "VT_HTTP", status: res.status });
+  }
   const data = await res.json();
   const stats = data?.data?.attributes?.last_analysis_stats;
   if (!["malicious", "suspicious", "harmless", "undetected"].every(
@@ -325,7 +332,8 @@ export async function lookupVirusTotal(sha256, apiKey, { fetchImpl = fetch } = {
 // --- Storage helpers (chrome.storage.local) ---
 // SECURITY_REPORTS_KEY: { [extensionId]: report }, the report of the last
 // build of each extension the browser confirmed (manager.js "Security
-// reports" decides when one is stored, shown and deleted).
+// reports" decides when one is stored, shown and deleted). uncertainVersion
+// can stand alone if overlapping prompts preceded the first confirmed scan.
 // saveSecurityReport and deleteSecurityReport: call only inside withStateLock.
 
 export async function listSecurityReports() {

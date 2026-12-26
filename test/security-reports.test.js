@@ -103,6 +103,23 @@ test("three same-version prompts cannot identify the second accepted build by ve
   assert.deepEqual(asked, []);
 });
 
+for (const [initial, later, accepted] of [
+  [["v0", "v1", "v2"], "v0", 2],
+  [["v0", "v0", "v0"], "v1", 1],
+]) {
+  test(`a new hand-off cannot resolve older unanswered prompts (${initial.join(", ")} then ${later})`, async () => {
+    const env = await tracking(CLEAN1, REBUILT1, await build("1.0", "// third"), RISKY2);
+    for (const tag of initial) await installRelease(K, tag);
+    for (let i = 0; i < accepted; i++) await browserInstalls(env, "1.0");
+    await installRelease(K, later);
+    for (let i = accepted; i < initial.length; i++) await browserInstalls(env, "1.0");
+    assert.equal(await shown(), null);
+    await installRelease(K, "v3");
+    await browserInstalls(env, "2.0");
+    assert.equal((await shown()).sha256, sha256(RISKY2));
+  });
+}
+
 test("a failed report write surfaces the error and cannot show the old report on the new build", async () => {
   const env = await tracking(CLEAN1, RISKY2);
   await installRelease(K, "v0");

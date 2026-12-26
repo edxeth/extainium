@@ -1956,7 +1956,7 @@ export async function handleExtensionUninstalled(id) {
 // report (or null). A new scan of that same CRX keeps its diff and VirusTotal result.
 function comparedReport(report, prev) {
   if (prev && prev.sha256 === report.sha256) return { ...report, diff: prev.diff, vt: prev.vt };
-  return { ...report, diff: diffSecurityReports(prev, report) };
+  return { ...report, diff: diffSecurityReports(prev?.sha256 ? prev : null, report) };
 }
 
 // Of reports (listSecurityReports), the one of the CRX that installed
@@ -1964,7 +1964,7 @@ function comparedReport(report, prev) {
 function runningReport(reports, runningCrx, ext) {
   const running = ext && runningCrx[ext.id];
   const report = ext && reports[ext.id];
-  return running && report && !report.stale && report.sha256 === running.crxHash && sameVersion(ext.version, running.version) ? report : null;
+  return running && report && !report.uncertainVersion && report.sha256 === running.crxHash && sameVersion(ext.version, running.version) ? report : null;
 }
 
 // runningReport of record key's extension, read now. Throws, naming the
@@ -2007,16 +2007,18 @@ async function settleInstalled(info, ofVersion, applied, now, retry) {
   // An event that names no entry says nothing about which build of its version runs.
   const unknown = !applied.length && buildUnknown(await runningCrxOf(info.id), info);
   if (!unknown) await setRunningCrxLocked(info.id, crxHash ? { version: info.version, crxHash } : null);
-  // With three or more same-version prompts the next event could be for
-  // a middle prompt, even though only the newest remains pending. Keep the
-  // baseline but do not attribute either scan to an uncertain build.
-  const ambiguous = applied.some((e) => e.scanAmbiguous) || (!crxHash && applied.length > 2);
-  if (ambiguous) {
+  // Three or more prompts can leave middle prompts unanswered after only
+  // the newest is retained. Further events for that version cannot name a
+  // build reliably, even after another hand-off. Keep the last comparison
+  // baseline but withhold reports until a different version is confirmed.
+  if (applied.length) {
     const prev = await getSecurityReport(info.id);
-    if (prev && !prev.stale) await saveSecurityReport(info.id, { ...prev, stale: true });
-  } else if (crxHash) {
-    const scanned = applied.find((e) => e.securityReport);
-    if (scanned) await saveSecurityReport(info.id, comparedReport(scanned.securityReport, await getSecurityReport(info.id)));
+    if (applied.length > 2) {
+      await saveSecurityReport(info.id, { ...prev, uncertainVersion: info.version });
+    } else if (crxHash && !(prev?.uncertainVersion && sameVersion(prev.uncertainVersion, info.version))) {
+      const scanned = applied.find((e) => e.securityReport);
+      if (scanned) await saveSecurityReport(info.id, comparedReport(scanned.securityReport, prev));
+    }
   }
   // It may be a build of that version from outside Extainium, so the access
   // recorded for that version no longer says what runs.
@@ -2032,9 +2034,6 @@ async function settleInstalled(info, ofVersion, applied, now, retry) {
     const open = prompted.length
       ? [...(prompted.length > 1 ? newestPrompts(prompted) : []), ...applied.filter((e) => !e.downloadDone)]
       : applied.length > 1 ? applied : [];
-    if (ambiguous) {
-      for (const e of open) await putInstall({ ...e, scanAmbiguous: true });
-    }
     resolved = applied.filter((e) => !open.includes(e));
     await chrome.storage.local.remove("installBlocked");
     await chrome.storage.local.set({ installWorkedAt: now });

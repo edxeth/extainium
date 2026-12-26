@@ -1380,8 +1380,6 @@ function fileInstallAdded(info) {
 let fileResult = null;
 $("fileInstall").addEventListener("click", (e) =>
   act(e.currentTarget, async (wait) => {
-    $("fileScan").replaceChildren();
-    $("fileTrack").hidden = true;
     const file = $("fileInput").files[0];
     if (!file) {
       say("fileStatus", "Choose a .crx or .zip file first.", true);

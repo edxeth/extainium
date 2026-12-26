@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it, beforeEach } from "node:test";
 import { crc32 } from "node:zlib";
+import { friendly } from "../src/friendly.js";
 import { fakeChrome } from "./helpers/fake-chrome.js";
 import { buildZip } from "../src/lib/zip.js";
 import {
@@ -157,6 +158,26 @@ describe("local static security scanner & optional VirusTotal lookup", () => {
     assert.deepEqual(res, { enabled: false, skipped: true });
     assert.equal(called, false);
   });
+
+  for (const [status, code, advice] of [
+    [null, "VT_NETWORK", /connection/i],
+    [401, "VT_HTTP", /API key/i],
+    [429, "VT_HTTP", /limit/i],
+  ]) {
+    it(`identifies VirusTotal and offers the right next step for ${status ?? "network failure"}`, async () => {
+      const fetchImpl = async () => {
+        if (!status) throw new TypeError("Failed to fetch");
+        return new Response(null, { status });
+      };
+      await assert.rejects(lookupVirusTotal("a".repeat(64), "test", { fetchImpl }), (error) => {
+        assert.equal(error.code, code);
+        const { text } = friendly(error);
+        assert.match(text, /VirusTotal/);
+        assert.match(text, advice);
+        return true;
+      });
+    });
+  }
 
   it("distinguishes missing or invalid VirusTotal analysis from zero detections", async () => {
     const clean = { malicious: 0, suspicious: 0, harmless: 6, undetected: 2 };

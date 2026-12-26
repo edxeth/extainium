@@ -236,6 +236,14 @@ const RULES = [
 // friendly(error or message, { retry: label of the retry button }) -> { text, detail }
 export function friendly(err, ctx = {}) {
   const raw = String((err && err.message) || err || "");
+  if (err?.code === "VT_NETWORK") {
+    return { text: "Cannot reach VirusTotal. Check your connection and site access, then try again.", detail: raw };
+  }
+  if (err?.code === "VT_HTTP") {
+    if (err.status === 401) return { text: "VirusTotal rejected the API key. Check it in Files & settings.", detail: raw };
+    if (err.status === 429) return { text: "VirusTotal’s request limit was reached. Try again later.", detail: raw };
+    return { text: "VirusTotal could not complete the lookup. Try again later.", detail: raw };
+  }
   if (err?.code === "VT_BUILD_CHANGED") {
     return { text: "The installed build could not be confirmed. Check the current scan before trying again.", detail: raw };
   }
