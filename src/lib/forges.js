@@ -155,7 +155,7 @@ function webUrl(v) {
   if (typeof v !== "string" || v.length > 2048) return null;
   try {
     const u = new URL(v);
-    return /^https?:$/.test(u.protocol) && u.hostname && realHost(u.hostname) ? u.href : null;
+    return /^https?:$/.test(u.protocol) && u.hostname && realHost(u.hostname) && !u.username && !u.password ? u.href : null;
   } catch {
     return null;
   }

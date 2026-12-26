@@ -72,7 +72,7 @@ function isoDate(value) {
 // when value is no https URL: the UI links to it.
 function releasePage(value, url) {
   const page = typeof value === "string" ? URL.parse(value, url) : null;
-  return page && page.protocol === "https:" ? page.href : url;
+  return page && page.protocol === "https:" && !page.username && !page.password ? page.href : url;
 }
 
 // The digest a JSON answer announces (sha256: hex; digest: hex or
@@ -143,6 +143,9 @@ export async function checkCustomSource(record, { fetchFn = fetchFrom } = {}) {
     throw Object.assign(new Error(`fetch custom JSON ${url}: download url must use https`), { neededOrigins: [] });
   }
 
+  if (dl.username || dl.password) {
+    throw answerError(`fetch custom JSON ${url}: download url must not include credentials`, "CUSTOM_DOWNLOAD_CREDENTIALS");
+  }
   const digest = announcedDigest(data, url);
   const publishedAt = isoDate(data.published_at) ?? isoDate(data.publishedAt);
   const assetName = typeof data.filename === "string" && /\.(crx|zip)$/i.test(data.filename)

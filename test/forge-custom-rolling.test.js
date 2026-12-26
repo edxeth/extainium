@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
-import { parseCustomSourceInput, resolveJsonPath, customSourceOrigins } from "../src/lib/custom-source.js";
+import { beforeEach, describe, it } from "node:test";
+import { fakeChrome } from "./helpers/fake-chrome.js";
+import { checkCustomSource, parseCustomSourceInput, resolveJsonPath, customSourceOrigins } from "../src/lib/custom-source.js";
+import { fetchForgeReleases } from "../src/lib/forges.js";
+import { setForgeToken } from "../src/lib/manager.js";
+import { makeShareList } from "../src/lib/sharelist.js";
+import { BACKUP_VERSION, makeBackup, newCustomSourceRecord, parseBackup } from "../src/lib/store.js";
 import { parseSourceInput } from "../src/lib/sources.js";
 import { updateState } from "../src/lib/releases.js";
 
@@ -54,5 +59,90 @@ describe("rolling tag update detection", () => {
       installed: { ...base.installed, publishedAt: "2026-06-02T00:00:00Z" },
       trackRolling: true,
     }, ext), "current");
+  });
+});
+
+describe("custom source & forge hardening", () => {
+  beforeEach(() => {
+    fakeChrome();
+  });
+
+  it("checkCustomSource rejects credentialed download_url, sanitizes html_url, and preserves sha256", async () => {
+    const rec = { source: "customUrl", url: "https://ext.example.com/feed.json", mode: "json" };
+    await assert.rejects(
+      () => checkCustomSource(rec, {
+        fetchFn: async () => ({
+          ok: true,
+          json: async () => ({ version: "1.0.0", download_url: "https://user:secret@ext.example.com/app.crx" }),
+        }),
+      }),
+      /must not include credentials/i,
+    );
+
+    const hash = "a".repeat(64);
+    const okRes = await checkCustomSource(rec, {
+      fetchFn: async () => ({
+        ok: true,
+        json: async () => ({
+          version: "2.0.0",
+          download_url: "https://ext.example.com/app-2.0.0.crx",
+          sha256: hash,
+          html_url: "https://user:pass@ext.example.com/release",
+          published_at: "2026-06-01T12:00:00Z",
+        }),
+      }),
+    });
+    assert.equal(okRes.releases[0].assets[0].digest, `sha256:${hash}`);
+    assert.equal(okRes.releases[0].htmlUrl, "https://ext.example.com/feed.json");
+    assert.equal(okRes.releases[0].publishedAt, "2026-06-01T12:00:00.000Z");
+  });
+
+  it("setForgeToken rejects prototype-polluting or invalid host names", async () => {
+    await assert.rejects(() => setForgeToken("__proto__", "tok"), /invalid host/i);
+    await assert.rejects(() => setForgeToken("constructor", "tok"), /invalid host/i);
+    await assert.rejects(() => setForgeToken("bad/host", "tok"), /invalid host/i);
+  });
+
+  it("fetchForgeReleases drops asset URLs with embedded credentials", async () => {
+    const origFetch = globalThis.fetch;
+    try {
+      const env = fakeChrome();
+      env.granted.add("https://codeberg.org/*");
+      globalThis.fetch = async () => new Response(JSON.stringify([{
+        tag_name: "v1.0.0",
+        assets: [
+          { name: "bad.crx", browser_download_url: "https://u:p@codeberg.org/bad.crx", size: 10 },
+          { name: "good.crx", browser_download_url: "https://codeberg.org/good.crx", size: 20 },
+        ],
+      }]), { status: 200, headers: { "content-type": "application/json" } });
+      const res = await fetchForgeReleases({ source: "forgejo", host: "codeberg.org", path: "org/ext" });
+      assert.equal(res.releases.length, 1);
+      assert.equal(res.releases[0].assets.length, 1);
+      assert.equal(res.releases[0].assets[0].name, "good.crx");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("makeShareList redacts embedded URL credentials from omitted customUrl keys", () => {
+    const rec = newCustomSourceRecord("https://alice:s3cr3tPass@ext.example.com/app.crx", { mode: "direct" });
+    const { list, omitted } = makeShareList([rec], () => null, []);
+    assert.equal(list.entries.length, 0);
+    assert.equal(omitted.length, 1);
+    assert.equal(omitted[0].reason, "credentials");
+    assert.ok(!omitted[0].key.includes("alice"));
+    assert.ok(!omitted[0].key.includes("s3cr3tPass"));
+  });
+
+  it("backup v6 round-trips customSources and preserves trackRolling false/true", async () => {
+    const cFalse = { ...newCustomSourceRecord("https://ext.example.com/stable.json", { mode: "json" }), trackRolling: false };
+    const cTrue = { ...newCustomSourceRecord("https://ext.example.com/rolling.json", { mode: "json" }), trackRolling: true };
+    const backup = makeBackup([cFalse, cTrue], {}, new Date("2026-06-01T00:00:00Z"));
+    assert.equal(backup.version, BACKUP_VERSION);
+    const parsed = await parseBackup(JSON.stringify(backup));
+    const pFalse = parsed.repos.find((r) => r.url.includes("stable.json"));
+    const pTrue = parsed.repos.find((r) => r.url.includes("rolling.json"));
+    assert.equal(pFalse.trackRolling, false);
+    assert.equal(pTrue.trackRolling, true);
   });
 });

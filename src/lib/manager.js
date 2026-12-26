@@ -1416,8 +1416,11 @@ export const setTrackRolling = operation(async (key, trackRolling) => {
 export const setForgeToken = operation(async (host, token) => {
   const h = String(host || "").trim().toLowerCase();
   if (!h) throw new Error("set forge token: host is required");
+  if (h === "__proto__" || h === "constructor" || h === "prototype" || /[\s/]/.test(h)) {
+    throw new Error(`set forge token: invalid host "${h}"`);
+  }
   const { forgeTokens = {} } = await getSettings();
-  const next = { ...forgeTokens };
+  const next = Object.assign(Object.create(null), forgeTokens);
   const t = String(token || "").trim();
   if (t) next[h] = t;
   else delete next[h];

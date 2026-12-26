@@ -85,7 +85,7 @@ export function makeShareList(records, { nameOf = () => null, secrets = [], now 
   for (const r of records) {
     // Custom sources are not shareable. Even the record key contains the full URL.
     if (r.source === "customUrl") {
-      omitted.push({ key: "Custom URL", reason: "invalid" });
+      omitted.push({ key: "Custom URL", reason: hasCredentials(r.url) ? "credentials" : "invalid" });
       continue;
     }
     const name = nameOf(r);
