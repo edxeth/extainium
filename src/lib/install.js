@@ -12,7 +12,7 @@ import { CRX_MIME } from "./crx.js";
 // An extension-less name keeps no extension (DownloadTargetDeterminer's
 // GenerateSafeFileName adds none) and gets the default, not-dangerous type;
 // the browser still installs it, as it recognises a CRX by the Blob's MIME type
-// (extensions::IsExtensionDownload). Chromium 158 sources; see README.
+// (extensions::IsExtensionDownload). Chromium 158 sources.
 function crxFilename(base) {
   const cleaned = String(base)
     .replace(/\.(crx|zip)$/i, "")
