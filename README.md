@@ -39,16 +39,23 @@ If you already downloaded the file before changing the setting, download it agai
 
 **Already installed?** Open **Installed** to see where each extension gets
 its updates. Select **Track** next to one you want Extainium to check.
+If you see **Link repo** instead, enter the repository that publishes the extension.
 
 **Adding a new extension?** For example, to follow uBlock Origin on GitHub:
 
 1. On **Extensions**, enter `gorhill/uBlock` and select **Add**.
-2. In the preview, choose the Chromium build, not the Firefox build.
+2. In the preview, choose the `.crx` file. It keeps the author's extension ID;
+   a `.zip` gets a new one.
 3. Select **Add to Extainium**. Extainium remembers which file to look for in future releases.
 4. Select **Install** on the card and confirm in your browser.
 
 You can also open the Extainium toolbar menu on a supported page instead
 of copying the link. The preview contacts the source but doesn't start tracking.
+
+To show an **Add to Extainium** button on supported pages, turn on
+**Files & settings > Page button**. With **Use Add to Chrome** also on, the
+Chrome Web Store's own button opens Extainium's preview when Extainium
+recognizes it. Both are off by default, and some browsers block them on the store.
 
 | Source | What to enter |
 | --- | --- |
@@ -69,10 +76,11 @@ now. To change the schedule or switch to manual checks, open
 **Files & settings > Updates**.
 
 The toolbar badge counts available updates. Select **Update** for one
-extension or **Update all** for several. Confirm each install in the browser.
+extension. To update several, select **Update all** in the toolbar menu.
+Confirm each install in the browser.
 
 - **New permissions:** Review the list on the card. Choose **Not now** to
-  skip the update or **Install anyway** to continue.
+  decide later or **Install anyway** to continue.
 - **Different extension ID:** The browser treats the new build as a separate
   extension. Your existing data won't carry over.
 - **Not applied yet:** If you accepted the update, restart the browser.
@@ -110,6 +118,12 @@ Extainium contacts extension sources for previews, checks, and downloads.
 It asks for access to sites it doesn't already have permission to use.
 Optional GitLab, Forgejo, and Gitea tokens go only to the server you specify.
 The GitHub token goes only to `api.github.com`.
+
+To show the **+** or **✓** toolbar badge, Extainium reads the addresses of
+open tabs on GitHub. It does the same on the extension stores, GitLab.com, and
+Codeberg once it has access to them. Opening the toolbar menu also lets it read
+the current tab's address. Extainium doesn't tell the site whether you track or
+have installed its extension.
 
 Extainium scans packages locally before installation. VirusTotal is optional.
 Selecting **Check VirusTotal** sends a fingerprint of the installed package,
