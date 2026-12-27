@@ -3,7 +3,26 @@
 All notable changes to Extainium are listed here. Versions match the
 `version` in `src/manifest.json` and the GitHub releases.
 
-## [Unreleased]
+## [0.5.0] - 2026-12-27
+
+### New Features
+
+- **Package scanning**: Extainium scans packages on your device before
+  installation and asks you to confirm when it finds something critical.
+  You can also look up a build on VirusTotal with your own API key.
+- **More sources**: link installed extensions to GitLab and Forgejo
+  projects, track a direct HTTPS package or JSON feed, and follow builds
+  republished under the same tag.
+- **Encrypted sync**: keep an encrypted backup in a file, a secret GitHub
+  Gist or on a WebDAV server.
+- **Profiles and quick toggles**: turn extensions on or off from the popup,
+  and save sets of enabled extensions as profiles.
+- **Search, tags and check schedules**: find and sort tracked extensions,
+  and choose how often to check for updates.
+- **Cached builds**: reinstall a recent build without downloading it again.
+- **Local MCP bridge**: let an AI agent on your computer check your
+  extensions. It is off by default. See
+  [MCP setup and tools](docs/mcp.md).
 
 Thanks to [@hongkongkiwi](https://github.com/hongkongkiwi) for the checksum,
 rollback and history features in [#24](https://github.com/edxeth/extainium/pull/24)
@@ -17,13 +36,6 @@ extension profiles, quick toggles and popup search in
 optional VirusTotal checks in [#29](https://github.com/edxeth/extainium/pull/29),
 and the local MCP bridge in [#23](https://github.com/edxeth/extainium/pull/23)
 and [#30](https://github.com/edxeth/extainium/pull/30).
-
-### Breaking Changes
-
-- If you tried the preview MCP bridge, update the extension and local
-  adapter together. Protocol 2 prevents queued changes from starting
-  after the request deadline. If a call already started, check the
-  result in Extainium before retrying.
 
 ### Added
 
@@ -67,7 +79,10 @@ and [#30](https://github.com/edxeth/extainium/pull/30).
   follow changes and see pending permission reviews. The bridge is off by
   default. Changes require a separate opt-in, and you still confirm
   installations in the browser. Uninstall requests open the extension’s
-  removal controls in Options for you to review.
+  removal controls in Options for you to review. If you tried the preview
+  bridge, update the extension and local adapter together. Protocol 2
+  prevents queued changes from starting after the request deadline. If a
+  call already started, check the result in Extainium before retrying.
 - In **Installed**, turn extensions on or off and pin them to the popup.
   Search the popup by name or extension ID to switch an unpinned extension.
 - Save the set of enabled extensions as a profile in **Installed**. Apply
@@ -484,7 +499,8 @@ First public release. Extainium is a fork of jqssun's
 - Added self-updates from this repository's latest release.
 - Added clean-up of the downloaded `.crx` copies after each install.
 
-[Unreleased]: https://github.com/edxeth/extainium/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/edxeth/extainium/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/edxeth/extainium/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/edxeth/extainium/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/edxeth/extainium/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/edxeth/extainium/compare/v0.1.21...v0.2.0
